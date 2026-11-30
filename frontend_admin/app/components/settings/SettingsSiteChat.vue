@@ -1,46 +1,13 @@
 <script setup lang="ts">
 // 私信：站点级陌生人策略与按对限流（ADR-0018 / ADR-0029 拆页后的第四页）。
-import { NAlert, NButton, NCard, NForm, NFormItem, NInputNumber, NSwitch, useMessage } from 'naive-ui'
+import { NAlert, NButton, NCard, NForm, NFormItem, NInputNumber, NSwitch } from 'naive-ui'
 
-import { getSiteRuntimeConfig, updateSiteRuntimeConfig } from '~/services/admin'
-import type { SiteRuntimeConfig } from '~/types/api'
-import { applySiteSectionPatch } from '~/utils/siteSectionSave'
+import { useRuntimeSectionEditor } from '~/composables/useRuntimeSectionEditor'
 
-const message = useMessage()
-const loading = ref(false)
-const saving = ref(false)
-const config = ref({} as SiteRuntimeConfig)
-const loaded = ref(false)
-
-const OWNED_BLOCKS = ['chat'] as const
-
-async function load() {
-  loading.value = true
-  try {
-    config.value = await getSiteRuntimeConfig()
-    loaded.value = true
-  } catch {
-    message.error('私信配置加载失败')
-  } finally {
-    loading.value = false
-  }
-}
-
-async function save() {
-  saving.value = true
-  try {
-    const latest = await getSiteRuntimeConfig()
-    const merged = applySiteSectionPatch(latest, config.value, OWNED_BLOCKS)
-    await updateSiteRuntimeConfig(merged)
-    message.success('私信配置已保存')
-  } catch {
-    message.error('保存失败')
-  } finally {
-    saving.value = false
-  }
-}
-
-onMounted(load)
+const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor('site.chat', {
+  loadErrorMessage: '私信配置加载失败',
+  saveSuccessMessage: '私信配置已保存',
+})
 </script>
 
 <template>

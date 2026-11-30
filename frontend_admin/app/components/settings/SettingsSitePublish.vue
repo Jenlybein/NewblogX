@@ -17,29 +17,9 @@ import {
   NFormItem,
   NInputNumber,
   NSwitch,
-  useMessage,
 } from "naive-ui";
 
-import {
-  getSiteRuntimeConfig,
-  updateSiteRuntimeConfig,
-} from "~/services/admin";
-import type { SiteRuntimeConfig } from "~/types/api";
-import { applySiteBlockFieldPatch } from "~/utils/siteSectionSave";
-
-const message = useMessage();
-const loading = ref(false);
-const saving = ref(false);
-const config = ref({} as SiteRuntimeConfig);
-const loaded = ref(false);
-
-/** 本页拥有的 `article` 块内字段（保存时只覆盖这些）。 */
-const OWNED_ARTICLE_FIELDS = [
-  "allow_non_admin_publish",
-  "allow_non_admin_draft",
-  "show_non_admin_articles",
-  "max_tags_per_article",
-] as const;
+import { useRuntimeSectionEditor } from "~/composables/useRuntimeSectionEditor";
 
 /** 标签上限的兜底值与后端 site_default_settings.yaml 的默认值一致。 */
 const DEFAULT_MAX_TAGS = 5;
@@ -60,51 +40,25 @@ function clampTagLimit(value: number): number {
   return Math.trunc(value);
 }
 
-async function load() {
-  loading.value = true;
-  try {
-    config.value = await getSiteRuntimeConfig();
-    // 上限是后加的字段：老库合并默认值之前可能是 undefined。
-    maxTags.value = clampTagLimit(
-      config.value.article?.max_tags_per_article ?? DEFAULT_MAX_TAGS,
-    );
-    loaded.value = true;
-  } catch {
-    message.error("文章发布配置加载失败");
-  } finally {
-    loading.value = false;
-  }
-}
-
-async function save() {
-  saving.value = true;
-  try {
-    if (!config.value.article) {
-      message.error("配置未加载完成，请刷新页面后重试");
-      return;
-    }
-    // 读-改-写：取最新整段 → 只覆盖本页字段 → 写回。
-    // 本地 ref 在提交前写回配置：读出来的兜底值不能只活在前端。
-    config.value.article.max_tags_per_article = clampTagLimit(maxTags.value);
-    const latest = await getSiteRuntimeConfig();
-    const merged = applySiteBlockFieldPatch(
-      latest,
-      config.value,
-      "article",
-      OWNED_ARTICLE_FIELDS,
-    );
-    await updateSiteRuntimeConfig(merged);
-    message.success("文章发布配置已保存");
-  } catch (error) {
-    message.error(
-      error instanceof Error ? `保存失败：${error.message}` : "保存失败",
-    );
-  } finally {
-    saving.value = false;
-  }
-}
-
-onMounted(load);
+const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor(
+  "site.article.publish",
+  {
+    loadErrorMessage: "文章发布配置加载失败",
+    saveSuccessMessage: "文章发布配置已保存",
+    onLoad: (current) => {
+      maxTags.value = clampTagLimit(
+        current.article?.max_tags_per_article ?? DEFAULT_MAX_TAGS,
+      );
+    },
+    prepare: (draft) => ({
+      ...draft,
+      article: {
+        ...draft.article,
+        max_tags_per_article: clampTagLimit(maxTags.value),
+      },
+    }),
+  },
+);
 </script>
 
 <template>

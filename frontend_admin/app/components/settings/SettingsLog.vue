@@ -10,49 +10,17 @@ import {
   NSelect,
   NSpace,
   NSwitch,
-  useMessage,
 } from 'naive-ui'
-import { getLogRuntimeConfig, updateLogRuntimeConfig } from '~/services/admin'
-import type { LogRuntimeConfig } from '~/types/api'
+import { useRuntimeSectionEditor } from '~/composables/useRuntimeSectionEditor'
 
-const message = useMessage()
-const loading = ref(false)
-const saving = ref(false)
-// 初值只是占位：表单在 loaded 之前不渲染，这些字段值不会被看到。
-// 不用 `ref<T | null>(null)` 是因为 vue-tsc 在「可空 ref + v-model」下会
-// 丢掉 v-if 的窄化（第一次双向写之后就不再窄化），整份模板都会报可能为 null。
-const config = ref({} as LogRuntimeConfig)
-const loaded = ref(false)
+const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor('log', {
+  loadErrorMessage: '日志配置加载失败',
+  saveSuccessMessage: '日志配置已保存；级别即时生效，其余项下一次请求生效',
+})
 
 // 与 logrus 的级别名一致。写错不会报错，后端会静默退回 info——
 // 所以这里给下拉而不是自由输入。
 const levelOptions = ['trace', 'debug', 'info', 'warn', 'error'].map(v => ({ label: v, value: v }))
-
-async function load() {
-  loading.value = true
-  try {
-    config.value = await getLogRuntimeConfig()
-    loaded.value = true
-  } catch {
-    message.error('日志配置加载失败')
-  } finally {
-    loading.value = false
-  }
-}
-
-async function save() {
-  saving.value = true
-  try {
-    await updateLogRuntimeConfig(config.value)
-    message.success('日志配置已保存；级别即时生效，其余项下一次请求生效')
-  } catch {
-    message.error('保存失败')
-  } finally {
-    saving.value = false
-  }
-}
-
-onMounted(load)
 </script>
 
 <template>

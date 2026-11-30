@@ -1,42 +1,11 @@
 <script setup lang="ts">
-import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NInputNumber, NSpace, NSwitch, useMessage } from 'naive-ui'
-import { getSMSRuntimeConfig, updateSMSRuntimeConfig } from '~/services/admin'
-import type { SMSRuntimeConfig } from '~/types/api'
+import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NInputNumber, NSpace, NSwitch } from 'naive-ui'
+import { useRuntimeSectionEditor } from '~/composables/useRuntimeSectionEditor'
 
-const message = useMessage()
-const loading = ref(false)
-const saving = ref(false)
-// 初值只是占位：表单在 loaded 之前不渲染，这些字段值不会被看到。
-// 不用 `ref<T | null>(null)` 是因为 vue-tsc 在「可空 ref + v-model」下会
-// 丢掉 v-if 的窄化，整份模板都会报可能为 null。
-const config = ref({} as SMSRuntimeConfig)
-const loaded = ref(false)
-
-async function load() {
-  loading.value = true
-  try {
-    config.value = await getSMSRuntimeConfig()
-    loaded.value = true
-  } catch {
-    message.error('短信配置加载失败')
-  } finally {
-    loading.value = false
-  }
-}
-
-async function save() {
-  saving.value = true
-  try {
-    await updateSMSRuntimeConfig(config.value)
-    message.success('短信配置已保存')
-  } catch {
-    message.error('保存失败')
-  } finally {
-    saving.value = false
-  }
-}
-
-onMounted(load)
+const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor('sms', {
+  loadErrorMessage: '短信配置加载失败',
+  saveSuccessMessage: '短信配置已保存',
+})
 </script>
 
 <template>
@@ -109,4 +78,3 @@ onMounted(load)
     <div v-else class="admin-empty">{{ loading ? '配置加载中' : '配置加载失败，刷新页面重试' }}</div>
   </div>
 </template>
-

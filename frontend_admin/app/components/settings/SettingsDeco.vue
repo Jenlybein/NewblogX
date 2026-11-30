@@ -9,10 +9,8 @@ import {
   NRadioGroup,
   NSlider,
   NSwitch,
-  useMessage,
 } from 'naive-ui'
-import { getDecoRuntimeConfig, updateDecoRuntimeConfig } from '~/services/admin'
-import type { DecoRuntimeConfig } from '~/types/api'
+import { useRuntimeSectionEditor } from '~/composables/useRuntimeSectionEditor'
 import {
   DECO_NUMBER_PARAMS,
   HOME_TRAIL_OPTIONS,
@@ -25,14 +23,12 @@ import {
 /** 元数据数组的元素类型：`key` 是字面量联合，能直接索引 `DecoCharmConfig`。 */
 type DecoNumberParam = (typeof DECO_NUMBER_PARAMS)[number]
 
-const message = useMessage()
-const loading = ref(false)
-const saving = ref(false)
-// 初值只是占位：表单在 loaded 之前不渲染，这些字段值不会被看到。
-// 不用 `ref<T | null>(null)` 是因为 vue-tsc 在「可空 ref + v-model」下会
-// 丢掉 v-if 的窄化，整份模板都会报可能为 null。
-const config = ref({} as DecoRuntimeConfig)
-const loaded = ref(false)
+const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor('deco', {
+  hydrate: normalizeDecoConfig,
+  prepare: normalizeDecoConfig,
+  loadErrorMessage: '装饰配置加载失败',
+  saveSuccessMessage: '装饰配置已保存',
+})
 
 /**
  * 每个参数最近一次「数字被改过」的可见反馈（键是参数 key）。
@@ -74,45 +70,15 @@ function onNumberUpdate(param: DecoNumberParam, value: number | null) {
   setClampNotice(param.key, result.notice)
 }
 
-async function load() {
-  loading.value = true
-  try {
-    // 读回来也走一次归一化：旧库里可能存着越界值（钳位是后加的），
-    // 直接回填会让管理员看到一个不该存在的数字。
-    config.value = normalizeDecoConfig(await getDecoRuntimeConfig())
-    loaded.value = true
-  } catch {
-    message.error('装饰配置加载失败')
-  } finally {
-    loading.value = false
-  }
-}
-
-async function save() {
-  saving.value = true
-  try {
-    // 提交前再钳一次：NInputNumber 的 min/max 只是 UI 约束，粘贴与 devtools 都能绕过。
-    await updateDecoRuntimeConfig(normalizeDecoConfig(config.value))
-    message.success('装饰配置已保存')
-  } catch {
-    message.error('保存失败')
-  } finally {
-    saving.value = false
-  }
-}
-
 /**
  * 「恢复默认」：把整张表单填回规范的十三个默认值（开关 + 十二个数值）。
  *
  * 刻意**不自动保存** —— 恢复默认只是把表单改成一个已知良好的起点，
- * 是否落库仍由管理员按「保存装饰配置」决定。这里只写本地 ref，不碰接口；
- * 组件测试按源码断言 resetDefaults 函数体里没有 updateDecoRuntimeConfig。
+ * 是否落库仍由管理员按「保存装饰配置」决定。这里只写本地 ref，不碰接口。
  */
 function resetDefaults() {
   config.value = defaultDecoConfig()
 }
-
-onMounted(load)
 </script>
 
 <template>

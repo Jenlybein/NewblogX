@@ -1,46 +1,15 @@
 <script setup lang="ts">
-import { NAlert, NButton, NDivider, NForm, NFormItem, NInput, NInputNumber, NSpace, NSwitch, useMessage } from 'naive-ui'
-import { getAiRuntimeConfig, updateAiRuntimeConfig } from '~/services/admin'
-import type { AIRuntimeConfig } from '~/types/api'
+import { NAlert, NButton, NDivider, NForm, NFormItem, NInput, NInputNumber, NSpace, NSwitch } from 'naive-ui'
+import { useRuntimeSectionEditor } from '~/composables/useRuntimeSectionEditor'
 // 必须显式 import：components/ 下的子目录会带路径前缀注册成 `SettingsAiProviderList`，
 // 模板里写 `<AiProviderList />` 解析不到（不报错、不渲染，整块 UI 静默消失）。
 import AiProviderList from '~/components/settings/AiProviderList.vue'
 
-const message = useMessage()
-const loading = ref(false)
-const saving = ref(false)
-
-// 初值只是占位：表单在 loaded 之前不渲染，这些字段值不会被看到。
-// 不用 `ref<T | null>(null)` 是因为 vue-tsc 在「可空 ref + v-model」下会
-// 丢掉 v-if 的窄化（第一次双向写之后就不再窄化），整份模板都会报可能为 null。
-const config = ref({} as AIRuntimeConfig)
-const loaded = ref(false)
-
-async function load() {
-  loading.value = true
-  try {
-    config.value = await getAiRuntimeConfig()
-    loaded.value = true
-  } catch {
-    message.error('AI 配置加载失败')
-  } finally {
-    loading.value = false
-  }
-}
-
-async function save() {
-  saving.value = true
-  try {
-    await updateAiRuntimeConfig(config.value)
-    message.success('AI 助手配置已保存')
-  } catch {
-    message.error('保存失败')
-  } finally {
-    saving.value = false
-  }
-}
-
-onMounted(load)
+// 归属切片 `ai.assistant`：读-改-写只覆盖浮窗与额度字段，保留 `ai.enable`（站点基础页）与 `scene_skills`。
+const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor('ai.assistant', {
+  loadErrorMessage: 'AI 配置加载失败',
+  saveSuccessMessage: 'AI 助手配置已保存',
+})
 </script>
 
 <template>

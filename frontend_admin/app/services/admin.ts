@@ -7,7 +7,6 @@ import type {
   AdminCommentRemoveResult,
   AICallRecord,
   AIUsageResponseData,
-  AIRuntimeConfig,
   AIProviderItem,
   AIProviderPayload,
   VendorItem,
@@ -30,7 +29,6 @@ import type {
   CollectionAdminCard,
   CollectionCreatePayload,
   CollectionUpdatePayload,
-  DecoRuntimeConfig,
   GlobalNotifListItem,
   GrowthDataResponseData,
   OverviewData,
@@ -53,18 +51,9 @@ import type {
   ReplayLogRecord,
   LoginEventRecord,
   RuntimeLogRecord,
-  LogRuntimeConfig,
-  MailRuntimeConfig,
-  OAuthRuntimeConfig,
-  SMSRuntimeConfig,
-  SiteRuntimeConfig,
-  StorageRuntimeConfig,
   SumResponseData,
   TagListItem,
   TagWritePayload,
-  CaptchaRuntimeConfig,
-  ContentFilterRuntimeConfig,
-  ContentFilterRuntimeConfigPayload,
   ContentFilterHitListData,
   ContentFilterHandleResult,
   ContentFilterHandleBatchResult,
@@ -74,28 +63,6 @@ import type {
   GroupTreeData,
   ModerationAppealItem,
 } from '~/types/api'
-
-/**
- * 可读写的配置段。与后端段注册表（platform/config/registry.go）的十二段一一对应
- * （ADR-0020 / ADR-0032 / ADR-0033）。
- *
- * 这里必须是**全量**段清单，而不是"有编辑页的段"：`image_gc` 没有编辑页但仍有
- * 具名端点，漏掉它会让那一类调用点无处归类；新增一段时这条联合类型必须同步 +
- * 一行，否则 typecheck 会在真正用到它的页面里报错（比运行期 404 早得多）。
- */
-export type RuntimeSectionName =
-  | 'site'
-  | 'ai'
-  | 'mail'
-  | 'storage'
-  | 'oauth'
-  | 'sms'
-  | 'log'
-  | 'upload'
-  | 'deco'
-  | 'image_gc'
-  | 'content_filter'
-  | 'captcha'
 
 function api() {
   return useNuxtApp().$api
@@ -437,13 +404,6 @@ export function saveProjectOutline(id: string, nodes: OutlineNodePayload[]) {
   )
 }
 
-export function getSiteRuntimeConfig() {  return api().request<SiteRuntimeConfig>('/site/admin/site')
-}
-
-export function getAiRuntimeConfig() {
-  return api().request<AIRuntimeConfig>('/site/admin/ai')
-}
-
 /*
  * 模型配置列表。
  *
@@ -478,42 +438,6 @@ export function enableAiProvider(id: string) {
 
 export function removeAiProvider(id: string) {
   return api().request<unknown>(`/ai/providers/${id}`, { method: 'DELETE' })
-}
-
-/**
- * 「文章审核设置」的聚合保存（2026-11-28）。
- *
- * 两个子页共用一个端点：审核规则页传 `article`（整段 site.article，read-modify-write），
- * 关键词命中处理页传 `auto_dispose`（content_filter 段里的一个子对象，字段级补丁）。
- *
- * 两段都不传会被后端拒绝（1001）—— 一次"什么都没改"的保存不该变成一次写库。
- */
-/**
- * 「文章审核设置」的聚合保存（2026-11-28）。
- *
- * 两个子页共用一个端点：审核规则页传 `article`（整段 site.article，read-modify-write），
- * 关键词命中处理页传 `content_filter.auto_dispose`（该段的字段级补丁，词表不动）。
- * 两段都不传会被后端拒绝（1001）—— 一次"什么都没改"的保存不该变成一次写库。
- *
- * 返回值是**完整 site 快照**（与 PUT /site/site 同一个形状）：保存之后直接用响应
- * 对齐表单，不必再发一次 GET。
- */
-export function updateArticleReviewConfig(payload: {
-  article?: SiteRuntimeConfig["article"]
-  content_filter?: { auto_dispose?: ContentFilterRuntimeConfig["auto_dispose"] }
-}) {
-  return api().request<SiteRuntimeConfig>("/site/article-review", {
-    method: "PUT",
-    body: payload,
-  })
-}
-
-export function updateSiteRuntimeConfig(payload: SiteRuntimeConfig) {
-  return api().request<unknown, SiteRuntimeConfig>('/site/site', { method: 'PUT', body: payload })
-}
-
-export function updateAiRuntimeConfig(payload: AIRuntimeConfig) {
-  return api().request<unknown, AIRuntimeConfig>('/site/ai', { method: 'PUT', body: payload })
 }
 
 /** 管理端右栏卡片整表（含停用，按运营顺序）。 */
@@ -664,116 +588,6 @@ export function deleteDeadLetters(idList: string[]) {
 /** 回放日志：每次重投尝试的时间线（含跳过与不支持）。 */
 export function getReplayLogs(query: { page?: number; limit?: number; stream?: string; result?: string }) {
   return api().request<ListData<ReplayLogRecord>>('/logs/replay', { query })
-}
-
-// ── 其余配置段 ────────────────────────────────────────────────
-//
-// 十二段各有具名端点（`GET /site/admin/<段名>` / `PUT /site/<段名>`），
-// 请求体与响应形状按段固定（ADR-0020）。这里仍用泛型包一层再给出具名包装，
-// 让页面里的调用点能一眼看出在读写哪一段；类型由生成的 openapi.d.ts 派生。
-
-export function getRuntimeSection<T>(name: RuntimeSectionName) {
-  return api().request<T>(`/site/admin/${name}`)
-}
-
-/**
- * 同 `getRuntimeSection`，但可指定超时。
- *
- * 只有内容过滤段需要：它把整张词表随响应下发，6 万条时是 ~3.8MB JSON（gzip 后 ~1.2MB）。
- * 默认 15s 在慢链路上不够，调用方会收到一个"超时"而不是数据 —— 于是后台显示
- * 「配置加载失败」，看起来像配置坏了，其实只是在下载。
- */
-export function getRuntimeSectionWithTimeout<T>(name: RuntimeSectionName, timeoutMs: number) {
-  return api().request<T>(`/site/admin/${name}`, { timeoutMs })
-}
-
-export function updateRuntimeSection<T>(name: RuntimeSectionName, payload: T) {
-  return api().request<unknown, T>(`/site/${name}`, { method: 'PUT', body: payload })
-}
-
-/** 同 `updateRuntimeSection`，但可指定超时（上行也是整张词表，同样要放宽）。 */
-export function updateRuntimeSectionWithTimeout<T>(name: RuntimeSectionName, payload: T, timeoutMs: number) {
-  return api().request<unknown, T>(`/site/${name}`, { method: 'PUT', body: payload, timeoutMs })
-}
-
-export function getMailRuntimeConfig() {
-  return getRuntimeSection<MailRuntimeConfig>('mail')
-}
-
-export function updateMailRuntimeConfig(payload: MailRuntimeConfig) {
-  return updateRuntimeSection('mail', payload)
-}
-
-export function getStorageRuntimeConfig() {
-  return getRuntimeSection<StorageRuntimeConfig>('storage')
-}
-
-export function updateStorageRuntimeConfig(payload: StorageRuntimeConfig) {
-  return updateRuntimeSection('storage', payload)
-}
-
-export function getOAuthRuntimeConfig() {
-  return getRuntimeSection<OAuthRuntimeConfig>('oauth')
-}
-
-export function updateOAuthRuntimeConfig(payload: OAuthRuntimeConfig) {
-  return updateRuntimeSection('oauth', payload)
-}
-
-export function getSMSRuntimeConfig() {
-  return getRuntimeSection<SMSRuntimeConfig>('sms')
-}
-
-export function updateSMSRuntimeConfig(payload: SMSRuntimeConfig) {
-  return updateRuntimeSection('sms', payload)
-}
-
-export function getLogRuntimeConfig() {
-  return getRuntimeSection<LogRuntimeConfig>('log')
-}
-
-export function updateLogRuntimeConfig(payload: LogRuntimeConfig) {
-  return updateRuntimeSection('log', payload)
-}
-
-/** 装饰段（deco）：光标挂件的开关与十二个数值参数，形状来自具名契约。 */
-export function getDecoRuntimeConfig() {
-  return getRuntimeSection<DecoRuntimeConfig>('deco')
-}
-
-export function updateDecoRuntimeConfig(payload: DecoRuntimeConfig) {
-  return updateRuntimeSection('deco', payload)
-}
-
-/**
- * 内容过滤段（第 11 段，ADR-0032）：全站唯一的词表 + 白名单。
- *
- * 只有后台这一个出入口：读者站与匿名端点都不返回它。保存即生效 —— 后端把整段写进
- * 运行时配置并刷新缓存，过滤引擎按新词表重建，不需要重启。
- */
-// 6 万条词表整包下发，默认 15s 超时不够（见 getRuntimeSectionWithTimeout 的注释）。
-const CONTENT_FILTER_TIMEOUT_MS = 120_000
-
-export function getContentFilterRuntimeConfig() {
-  return getRuntimeSectionWithTimeout<ContentFilterRuntimeConfig>('content_filter', CONTENT_FILTER_TIMEOUT_MS)
-}
-
-export function updateContentFilterRuntimeConfig(payload: ContentFilterRuntimeConfigPayload) {
-  return updateRuntimeSectionWithTimeout('content_filter', payload, CONTENT_FILTER_TIMEOUT_MS)
-}
-
-/**
- * 图形验证码段（第 12 段，ADR-0033）：图形与时效参数。
- *
- * 只有后台这一个出入口。保存即生效：生成请求每次都按现值构建驱动、按现值写 TTL，
- * 没有"重建引擎"那一步。开关与入口闸门不在这里（见 site.login）。
- */
-export function getCaptchaRuntimeConfig() {
-  return getRuntimeSection<CaptchaRuntimeConfig>('captcha')
-}
-
-export function updateCaptchaRuntimeConfig(payload: CaptchaRuntimeConfig) {
-  return updateRuntimeSection('captcha', payload)
 }
 
 // ── 合集 / 项目分组（ADR-0019）─────────────────────────────────

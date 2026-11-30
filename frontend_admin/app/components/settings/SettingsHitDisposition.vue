@@ -17,28 +17,20 @@ import {
   NForm,
   NFormItem,
   NSelect,
-  useMessage,
 } from "naive-ui";
 
-import {
-  getContentFilterRuntimeConfig,
-  updateArticleReviewConfig,
-} from "~/services/admin";
+import { useRuntimeSectionEditor } from "~/composables/useRuntimeSectionEditor";
 import type {
   CommentHitDisposition,
   HitDisposition,
   WatchHitDisposition,
 } from "~/types/api";
-
-const message = useMessage();
-const loading = ref(false);
-const saving = ref(false);
+import { normalizeAutoDispose } from "~/utils/runtimeConfigOwnership";
 
 const blockAction = ref<HitDisposition>("release");
 const watchAction = ref<WatchHitDisposition>("release");
 /** 评论命中拦截词时的处置：放行（打星照发）/ 拒收。 */
 const commentAction = ref<CommentHitDisposition>("release");
-const loaded = ref(false);
 
 /** 拦截词三档。每档的落点必须写清，否则"退回草稿"与"禁用"没人分得清。 */
 const BLOCK_OPTIONS: Array<{
@@ -109,47 +101,28 @@ const watchDescription = computed(
   () => WATCH_OPTIONS.find((o) => o.value === watchAction.value)?.description ?? "",
 );
 
-async function load() {
-  loading.value = true;
-  try {
-    const config = await getContentFilterRuntimeConfig();
-    // 老库的段里可能没有这一段：兜 release（改造前的 mask 就是它）。
-    blockAction.value = (config.auto_dispose?.block_action as HitDisposition) ?? "release";
-    watchAction.value =
-      (config.auto_dispose?.watch_action as WatchHitDisposition) ?? "release";
-    loaded.value = true;
-  } catch {
-    message.error("关键词命中处理加载失败");
-  } finally {
-    loading.value = false;
-  }
-}
-
-async function save() {
-  saving.value = true;
-  try {
-    // 只传 auto_dispose：这一页是 content_filter 段的**字段级补丁**，
-    // 词表 / 白名单 / 保留期由别的页拥有，一条都不该被这次保存覆盖。
-    await updateArticleReviewConfig({
-      content_filter: {
-        auto_dispose: {
-          block_action: blockAction.value,
-          watch_action: watchAction.value,
-          comment_action: commentAction.value,
-        },
+const { loading, saving, loaded, save } = useRuntimeSectionEditor(
+  "content_filter.auto_dispose",
+  {
+    loadErrorMessage: "关键词命中处理加载失败",
+    saveSuccessMessage: "关键词命中处理已保存，下一次提交即生效",
+    onLoad: (config) => {
+      // 老库的段里可能没有这一段：三键统一经 normalizeAutoDispose 兜 release（含 comment_action）。
+      const normalized = normalizeAutoDispose(config.auto_dispose);
+      blockAction.value = normalized.block_action as HitDisposition;
+      watchAction.value = normalized.watch_action as WatchHitDisposition;
+      commentAction.value = normalized.comment_action as CommentHitDisposition;
+    },
+    prepare: (draft) => ({
+      ...draft,
+      auto_dispose: {
+        block_action: blockAction.value,
+        watch_action: watchAction.value,
+        comment_action: commentAction.value,
       },
-    });
-    message.success("关键词命中处理已保存，下一次提交即生效");
-  } catch (error) {
-    message.error(
-      error instanceof Error ? `保存失败：${error.message}` : "保存失败",
-    );
-  } finally {
-    saving.value = false;
-  }
-}
-
-onMounted(load);
+    }),
+  },
+);
 </script>
 
 <template>

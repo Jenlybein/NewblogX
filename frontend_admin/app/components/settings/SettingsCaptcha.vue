@@ -30,18 +30,14 @@ import {
   NRadioGroup,
   NSpace,
   NSwitch,
-  useMessage,
 } from 'naive-ui'
-import { getCaptchaRuntimeConfig, updateCaptchaRuntimeConfig } from '~/services/admin'
-import { isApiBusinessError } from '~/services/http/errors'
-import type { CaptchaRuntimeConfig } from '~/types/api'
+import { useRuntimeSectionEditor } from '~/composables/useRuntimeSectionEditor'
 
-const message = useMessage()
-const loading = ref(false)
-const saving = ref(false)
-const loaded = ref(false)
-// 初值只是占位：表单在 loaded 之前不渲染。
-const config = ref({} as CaptchaRuntimeConfig)
+const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor('captcha', {
+  loadErrorMessage: '图形验证码配置加载失败',
+  saveSuccessMessage: '图形验证码配置已保存',
+  saveErrorFallback: '保存失败：配置超出允许范围，请检查填入的数值',
+})
 
 /** 三种驱动。文案按"读者实际看到什么"写，不写库里的类型名。 */
 const DRIVER_OPTIONS = [
@@ -58,38 +54,6 @@ const isDigit = computed(() => config.value.driver === 'digit')
 const hasTextGraphics = computed(() => isString.value || isMath.value)
 /** 字符型 / 纯数字才有"字符数"（算术型的题目固定是两位数运算）。 */
 const hasLength = computed(() => !isMath.value)
-
-async function load() {
-  loading.value = true
-  try {
-    config.value = await getCaptchaRuntimeConfig()
-    loaded.value = true
-  } catch {
-    message.error('图形验证码配置加载失败')
-  } finally {
-    loading.value = false
-  }
-}
-
-async function save() {
-  saving.value = true
-  try {
-    await updateCaptchaRuntimeConfig(config.value)
-    // 保存后立刻回读：后端归一化会补齐默认值、清零不适用项，
-    // 不回读的话界面还停留在用户填的值，看起来"保存没生效"。
-    config.value = await getCaptchaRuntimeConfig()
-    message.success('图形验证码配置已保存')
-  } catch (error) {
-    // 越界时后端带回的是"图片宽度需在 80–400 之间，收到 5000"这种字段级文案，
-    // 必须原样显示：只说"保存失败"会让运营反复试同一组数字。
-    // 取不到业务文案时退回一句能行动的话（不是"保存失败"了事）。
-    message.error(isApiBusinessError(error) ? error.message : '保存失败：配置超出允许范围，请检查填入的数值')
-  } finally {
-    saving.value = false
-  }
-}
-
-onMounted(load)
 </script>
 
 <template>

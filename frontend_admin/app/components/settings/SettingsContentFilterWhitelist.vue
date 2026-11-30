@@ -20,25 +20,12 @@
  */
 import { NButton, NInput, useMessage } from "naive-ui";
 import ContentFilterTabs from "~/components/settings/ContentFilterTabs.vue";
-import {
-  getContentFilterRuntimeConfig,
-  updateContentFilterRuntimeConfig,
-} from "~/services/admin";
-import { isApiBusinessError } from "~/services/http/errors";
+import { useRuntimeSectionEditor } from "~/composables/useRuntimeSectionEditor";
 import type { ContentFilterRuntimeConfig } from "~/types/api";
+import { countTagChanges } from "~/utils/contentFilterDiff";
 import { maskContentFilterText } from "~/utils/contentFilterPreview";
-import {
-  CONTENT_FILTER_WHITELIST_FIELDS,
-  countTagChanges,
-  mergeContentFilterPayload,
-} from "~/utils/contentFilterSave";
 
 const message = useMessage();
-const loading = ref(false);
-const saving = ref(false);
-const loaded = ref(false);
-// 初值只是占位：表单在 loaded 之前不渲染。
-const config = ref({} as ContentFilterRuntimeConfig);
 
 // 两份白名单各自绑定成本地数组：表单一改就能立刻算脏标记与下方对照表。
 const whitelist = ref<string[]>([]);
@@ -51,6 +38,37 @@ const baselinePhrases = ref<string[]>([]);
 const phraseDraft = ref("");
 const wordDraft = ref("");
 
+function hydrateConfig(current: ContentFilterRuntimeConfig): ContentFilterRuntimeConfig {
+  return {
+    ...current,
+    words: current.words ?? [],
+    whitelist: current.whitelist ?? [],
+    whitelist_phrases: current.whitelist_phrases ?? [],
+    retain_days: current.retain_days ?? 90,
+  };
+}
+
+const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor(
+  "content_filter.whitelist",
+  {
+    hydrate: hydrateConfig,
+    onLoad: (current) => {
+      whitelist.value = [...(current.whitelist ?? [])];
+      whitelistPhrases.value = [...(current.whitelist_phrases ?? [])];
+      baselineWhitelist.value = [...whitelist.value];
+      baselinePhrases.value = [...whitelistPhrases.value];
+    },
+    prepare: (draft) => ({
+      ...draft,
+      whitelist: whitelist.value,
+      whitelist_phrases: whitelistPhrases.value,
+    }),
+    loadErrorMessage: "关键词白名单加载失败",
+    saveSuccessMessage: "白名单已保存；过滤器按新白名单重建，立即生效",
+    saveErrorFallback: "保存失败：白名单未能写入，请刷新页面后重试",
+  },
+);
+
 const words = computed(() => config.value.words ?? []);
 const wordCount = computed(() => words.value.length);
 // 计数用后端算好的口径（去重后才对得上 `-filter-coverage` 打印的数）。
@@ -62,66 +80,6 @@ const dirtyCount = computed(
     countTagChanges(baselineWhitelist.value, whitelist.value) +
     countTagChanges(baselinePhrases.value, whitelistPhrases.value),
 );
-
-function applyConfig(current: ContentFilterRuntimeConfig) {
-  config.value = {
-    ...current,
-    words: current.words ?? [],
-    whitelist: current.whitelist ?? [],
-    whitelist_phrases: current.whitelist_phrases ?? [],
-    retain_days: current.retain_days ?? 90,
-  };
-  whitelist.value = [...config.value.whitelist];
-  whitelistPhrases.value = [...config.value.whitelist_phrases];
-  baselineWhitelist.value = [...whitelist.value];
-  baselinePhrases.value = [...whitelistPhrases.value];
-}
-
-async function load() {
-  loading.value = true;
-  try {
-    applyConfig(await getContentFilterRuntimeConfig());
-    loaded.value = true;
-  } catch {
-    message.error("关键词白名单加载失败");
-  } finally {
-    loading.value = false;
-  }
-}
-
-/**
- * 保存本页拥有的两份白名单。
- *
- * 读-改-写：取最新整段 → 只覆盖白名单两个字段 → 写回。词表与保留期是
- * 词表页拥有的字段，本页原样带回，绝不能顺手一起提交。
- */
-async function save() {
-  saving.value = true;
-  try {
-    const latest = await getContentFilterRuntimeConfig();
-    const payload = mergeContentFilterPayload(
-      latest,
-      {
-        whitelist: whitelist.value,
-        whitelist_phrases: whitelistPhrases.value,
-      },
-      CONTENT_FILTER_WHITELIST_FIELDS,
-    );
-    await updateContentFilterRuntimeConfig(payload);
-    // 保存后重拉一次，让页头计数（whitelist_stats）按后端口径刷新。
-    applyConfig(await getContentFilterRuntimeConfig());
-    message.success("白名单已保存；过滤器按新白名单重建，立即生效");
-  } catch (error) {
-    // 原样显示后端文案：白名单保存失败的原因（短语为空、重复项等）只有后端知道。
-    message.error(
-      isApiBusinessError(error)
-        ? error.message
-        : "保存失败：白名单未能写入，请刷新页面后重试",
-    );
-  } finally {
-    saving.value = false;
-  }
-}
 
 /** 同一份清单里做大小写不敏感去重（引擎匹配前会折小写）。 */
 function isDuplicate(list: readonly string[], value: string): boolean {
@@ -213,8 +171,6 @@ const wordRows = computed<DiffRow[]>(() => {
   }
   return rows;
 });
-
-onMounted(load);
 </script>
 
 <template>

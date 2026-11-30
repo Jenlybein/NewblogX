@@ -17,11 +17,6 @@ const { messageMock } = vi.hoisted(() => ({
   messageMock: { success: vi.fn(), error: vi.fn() },
 }));
 
-vi.mock("~/services/admin", () => ({
-  getDecoRuntimeConfig: vi.fn(async () => ({ charm: { enable: true } })),
-  updateDecoRuntimeConfig: vi.fn(async () => undefined),
-}));
-
 vi.mock("naive-ui", async () => {
   const { defineComponent, h } = await import("vue");
 
@@ -110,6 +105,10 @@ vi.mock("naive-ui", async () => {
 // 再动态 import 组件，避免求值顺序问题。不要改成静态 import。
 Object.assign(globalThis, { ref: vueRef, onMounted: vueOnMounted });
 
+const { RUNTIME_CONFIG_TRANSPORT_KEY } = await import("~/composables/useRuntimeSectionEditor");
+const { createMemoryRuntimeConfigTransport } = await import(
+  "../helpers/memoryRuntimeConfigTransport"
+);
 const { default: SettingsDeco } = await import("~/components/settings/SettingsDeco.vue");
 const { DECO_NUMBER_PARAMS } = await import("~/utils/decoParams");
 
@@ -119,6 +118,8 @@ async function mountDeco() {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const app = createApp(SettingsDeco);
+  const store = createMemoryRuntimeConfigTransport();
+  app.provide(RUNTIME_CONFIG_TRANSPORT_KEY, store);
   app.mount(host);
   mounted.push({ app, host });
   await vi.waitFor(() => {

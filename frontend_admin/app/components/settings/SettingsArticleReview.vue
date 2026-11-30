@@ -26,41 +26,14 @@ import {
   NInputNumber,
   NSelect,
   NSwitch,
-  useMessage,
 } from "naive-ui";
 
-import {
-  getSiteRuntimeConfig,
-  updateArticleReviewConfig,
-} from "~/services/admin";
+import { useRuntimeSectionEditor } from "~/composables/useRuntimeSectionEditor";
 import type {
   AiFailureAction,
   QualityGateConfig,
   SiteRuntimeConfig,
 } from "~/types/api";
-import { applySiteBlockFieldPatch } from "~/utils/siteSectionSave";
-
-const message = useMessage();
-const loading = ref(false);
-const saving = ref(false);
-const config = ref({} as SiteRuntimeConfig);
-const loaded = ref(false);
-
-/**
- * 本页拥有的 `article` 块内字段（保存时只覆盖这些）。
- *
- * 2026-11-28：删掉废弃的 quality_auto_release，加进评分与 AI 合规两个新开关
- * 及失败落点。字段清单是**防覆盖的契约**：少写一个，那次保存就会把兄弟页
- * （文章发布页）的值写回旧值。
- */
-const OWNED_ARTICLE_FIELDS = [
-  "skip_examining",
-  "submit_daily_max",
-  "quality_gate",
-  "score_enabled",
-  "ai_compliance_enabled",
-  "ai_failure_action",
-] as const;
 
 // 闸门默认值与后端 site_default_settings.yaml 一致：管理后台只负责改，
 // 不发明第二套默认值。实际放行线 = pass_score + gray_band_width。
@@ -126,68 +99,41 @@ const publishLine = computed(
   () => qualityGate.value.pass_score + qualityGate.value.gray_band_width,
 );
 
-async function load() {
-  loading.value = true;
-  try {
-    config.value = await getSiteRuntimeConfig();
-    // 闸门与配额是后加的配置段：老库合并默认值之前这一段可能整块缺失，
-    // 因此显式兜一层，表单不会因为 undefined 整页炸掉。
-    qualityGate.value = {
-      ...DEFAULT_QUALITY_GATE,
-      ...(config.value.article?.quality_gate ?? {}),
-    };
-    submitDailyMax.value = config.value.article?.submit_daily_max ?? 15;
-    // 两个开关的默认值是 true：后端 site_default_settings.yaml 显式写 true，
-    // 这里用 ?? true 兜一层，避免老响应体缺字段时把它们误当作"关掉"。
-    scoreEnabled.value = config.value.article?.score_enabled ?? true;
-    aiComplianceEnabled.value = config.value.article?.ai_compliance_enabled ?? true;
-    aiFailureAction.value =
-      (config.value.article?.ai_failure_action as AiFailureAction | undefined) ??
-      "manual";
-    loaded.value = true;
-  } catch {
-    message.error("文章审核设置加载失败");
-  } finally {
-    loading.value = false;
-  }
+function syncFromSnapshot(snapshot: SiteRuntimeConfig) {
+  // 闸门与配额是后加的配置段：老库合并默认值之前这一段可能整块缺失，
+  // 因此显式兜一层；保存后后端返回权威快照（例如 score_enabled=false 时强写
+  // quality_gate.enabled=false），由同一处回填表单。
+  qualityGate.value = {
+    ...DEFAULT_QUALITY_GATE,
+    ...(snapshot.article?.quality_gate ?? {}),
+  };
+  submitDailyMax.value = snapshot.article?.submit_daily_max ?? 15;
+  scoreEnabled.value = snapshot.article?.score_enabled ?? true;
+  aiComplianceEnabled.value = snapshot.article?.ai_compliance_enabled ?? true;
+  aiFailureAction.value =
+    (snapshot.article?.ai_failure_action as AiFailureAction | undefined) ??
+    "manual";
 }
 
-async function save() {
-  saving.value = true;
-  try {
-    if (!config.value.article) {
-      message.error("配置未加载完成，请刷新页面后重试");
-      return;
-    }
-    config.value.article.quality_gate = { ...qualityGate.value };
-    config.value.article.submit_daily_max = submitDailyMax.value;
-    config.value.article.score_enabled = scoreEnabled.value;
-    config.value.article.ai_compliance_enabled = aiComplianceEnabled.value;
-    config.value.article.ai_failure_action = aiFailureAction.value;
-    // 闸门的联动**由后端做**（normalizeArticle 在评分关时强写 false）。
-    // 前端这里只负责置灰，不替后端改值 —— 否则绕过页面写配置的人会造出
-    // "评分关、闸门开"的矛盾值。
-    // 读-改-写：取最新整段 → 只覆盖本页字段 → 写回。
-    const latest = await getSiteRuntimeConfig();
-    const merged = applySiteBlockFieldPatch(
-      latest,
-      config.value,
-      "article",
-      OWNED_ARTICLE_FIELDS,
-    );
-    // 走聚合端点：本页只传 article 一段（另半段由「关键词命中处理」子页负责）。
-    await updateArticleReviewConfig({ article: merged.article });
-    message.success("文章审核设置已保存");
-  } catch (error) {
-    message.error(
-      error instanceof Error ? `保存失败：${error.message}` : "保存失败",
-    );
-  } finally {
-    saving.value = false;
-  }
-}
-
-onMounted(load);
+const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor(
+  "site.article.review",
+  {
+    loadErrorMessage: "文章审核设置加载失败",
+    saveSuccessMessage: "文章审核设置已保存",
+    onLoad: syncFromSnapshot,
+    prepare: (draft) => ({
+      ...draft,
+      article: {
+        ...draft.article,
+        quality_gate: { ...qualityGate.value },
+        submit_daily_max: submitDailyMax.value,
+        score_enabled: scoreEnabled.value,
+        ai_compliance_enabled: aiComplianceEnabled.value,
+        ai_failure_action: aiFailureAction.value,
+      },
+    }),
+  },
+);
 </script>
 
 <template>

@@ -1,42 +1,11 @@
 <script setup lang="ts">
-import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NSwitch, useMessage } from 'naive-ui'
-import { getOAuthRuntimeConfig, updateOAuthRuntimeConfig } from '~/services/admin'
-import type { OAuthRuntimeConfig } from '~/types/api'
+import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NSwitch } from 'naive-ui'
+import { useRuntimeSectionEditor } from '~/composables/useRuntimeSectionEditor'
 
-const message = useMessage()
-const loading = ref(false)
-const saving = ref(false)
-// 初值只是占位：表单在 loaded 之前不渲染，这些字段值不会被看到。
-// 不用 `ref<T | null>(null)` 是因为 vue-tsc 在「可空 ref + v-model」下会
-// 丢掉 v-if 的窄化（第一次双向写之后就不再窄化），整份模板都会报可能为 null。
-const config = ref({} as OAuthRuntimeConfig)
-const loaded = ref(false)
-
-async function load() {
-  loading.value = true
-  try {
-    config.value = await getOAuthRuntimeConfig()
-    loaded.value = true
-  } catch {
-    message.error('第三方登录配置加载失败')
-  } finally {
-    loading.value = false
-  }
-}
-
-async function save() {
-  saving.value = true
-  try {
-    await updateOAuthRuntimeConfig(config.value)
-    message.success('第三方登录配置已保存')
-  } catch {
-    message.error('保存失败')
-  } finally {
-    saving.value = false
-  }
-}
-
-onMounted(load)
+const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor('oauth', {
+  loadErrorMessage: '第三方登录配置加载失败',
+  saveSuccessMessage: '第三方登录配置已保存',
+})
 </script>
 
 <template>

@@ -19,48 +19,14 @@ import {
   NInputNumber,
   NSpace,
   NSwitch,
-  useMessage,
 } from 'naive-ui'
 
-import { getSiteRuntimeConfig, updateSiteRuntimeConfig } from '~/services/admin'
-import type { SiteRuntimeConfig } from '~/types/api'
-import { applySiteSectionPatch } from '~/utils/siteSectionSave'
+import { useRuntimeSectionEditor } from '~/composables/useRuntimeSectionEditor'
 
-const message = useMessage()
-const loading = ref(false)
-const saving = ref(false)
-const config = ref({} as SiteRuntimeConfig)
-const loaded = ref(false)
-
-const OWNED_BLOCKS = ['login'] as const
-
-async function load() {
-  loading.value = true
-  try {
-    config.value = await getSiteRuntimeConfig()
-    loaded.value = true
-  } catch {
-    message.error('登录配置加载失败')
-  } finally {
-    loading.value = false
-  }
-}
-
-async function save() {
-  saving.value = true
-  try {
-    const latest = await getSiteRuntimeConfig()
-    const merged = applySiteSectionPatch(latest, config.value, OWNED_BLOCKS)
-    await updateSiteRuntimeConfig(merged)
-    message.success('登录设置已保存')
-  } catch {
-    message.error('保存失败')
-  } finally {
-    saving.value = false
-  }
-}
-
-onMounted(load)
+const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor('site.login', {
+  loadErrorMessage: '登录配置加载失败',
+  saveSuccessMessage: '登录设置已保存',
+})
 </script>
 
 <template>

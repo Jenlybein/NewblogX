@@ -110,15 +110,16 @@
 3. **`site.login` 只允许放两件事**：登录失败限流、`username_pwd_login`。任何"某条通道能不能用、验证码要不要、发码限流多严、码多久过期"的字段都属于通道段（`mail` / `sms` / `oauth` / `captcha`），不得加进 `site.login`。
 4. **新开关进哪个段**的判断：问"它坏了谁会受影响"——影响能否登录 / 私信 → 用户操作相关段；影响消息发不发得出去或人机验证 → `mail` / `sms` / `captcha`；影响第三方登录 → `oauth`；只影响站点自身 → `site`；独立能力 → 各自的段。**含凭据的段一律不给公开读。**
 5. **公开可读面只有三处**：`site` 段、`deco` 段、`GET /api/site/login_capabilities`（只含 `login_methods` 与 `captcha_required` 两组布尔；不得含凭据、阈值、通道配置状态）。
-6. **菜单结构对账继续生效**：每个菜单 path 有页面文件、每个页面（除 `login` / `setup` 与登记过的跳转页）都有入口、path 不重复、分组 key 用层级链（不得退回只传标签名）。
-7. **每页只能 import 一个** `components/settings/*` 组件；页面里不得出现 tab 容器或活动态内存变量。
-8. **站点相关页保存必须调用 `applySiteSectionPatch`**，`OWNED_BLOCKS` 与 `utils/siteSettings.ts` 的声明一致；新增 / 调整归属要同时改两处与对账测试。
-9. **媒体两页各自持有加载与分页状态**，不共享同一份 list 数据；`/media` 只作跳转页、只登记在 `ADMIN_REDIRECT_PAGES`。
+6. **单源路由注册表与结构对账继续生效**（`frontend_admin/app/utils/menu.ts` 的 `ADMIN_NAV_TREE` / `ADMIN_REDIRECTS` / `ADMIN_PUBLIC_PAGES` 与 `reconcileAdminRoutes`）：每个菜单 path 有页面文件、每个页面（除 `ADMIN_PUBLIC_PAGES` 与 `ADMIN_REDIRECTS`）都有入口、path 不重复、跳转目标一跳到底、分组 key 用层级链（不得退回只传标签名）。
+7. **每页只能 import 一个** `components/settings/*` 组件；页面里不得出现 tab 容器或活动态内存变量（由 `reconcileAdminRoutes` 对所有声明 `settingsComponent` 的页面统一守住）。
+8. **运行时配置编辑统一走单源切片归属表与编辑会话**：共享段（`site` / `ai` / `content_filter`）与整段配置的字段归属唯一声明在 `frontend_admin/app/utils/runtimeConfigOwnership.ts`（`RUNTIME_CONFIG_SLICES`），所有 `Settings*.vue` 经 `useRuntimeSectionEditor(sliceId)` 做读-改-写、回填与错误透传，同段切片互斥由 `assertDisjointOwnership` 校验；不再在组件内散落 `OWNED_BLOCKS` 或手写补丁器。
+9. **媒体两页各自持有加载与分页状态**，不共享同一份 list 数据；`/media` 只作跳转页、只登记在 `ADMIN_REDIRECTS`。
 10. **两栏独立滚动**：shell 固定 `100vh`，左栏与内容区各自 `overflow-y: auto`；滚动只对内容区生效，切换路由不得复位左栏滚动位置。
 
 ## 相关代码与文档
 
-- 菜单与路由：[`menu.ts`](../../frontend_admin/app/utils/menu.ts) · [`siteSettings.ts`](../../frontend_admin/app/utils/siteSettings.ts) · [`siteSectionSave.ts`](../../frontend_admin/app/utils/siteSectionSave.ts)
+- 菜单与单源路由注册表：[`menu.ts`](../../frontend_admin/app/utils/menu.ts)
+- 运行时配置切片归属与编辑会话：[`runtimeConfigOwnership.ts`](../../frontend_admin/app/utils/runtimeConfigOwnership.ts) · [`useRuntimeSectionEditor.ts`](../../frontend_admin/app/composables/useRuntimeSectionEditor.ts) · [`runtimeConfigTransport.ts`](../../frontend_admin/app/services/runtimeConfigTransport.ts)
 - 页面与组件：[`app/pages/site/`](../../frontend_admin/app/pages/site/) · [`app/pages/review/`](../../frontend_admin/app/pages/review/) · [`app/pages/media/`](../../frontend_admin/app/pages/media/) · [`app/components/settings/`](../../frontend_admin/app/components/settings/)
 - 样式：[`admin.css`](../../frontend_admin/app/assets/css/admin.css)（`data-depth='2'`）
 - 配置段与迁移：[配置分层](../architecture/configuration.md) · [ADR-0020](./0020-config-section-registry-and-named-sections.md) · [ADR-0032](./0032-content-filter.md) · [ADR-0033](./0033-captcha-configurable-and-redis-store.md)

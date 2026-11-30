@@ -1,17 +1,15 @@
 <script setup lang="ts">
 import { NAlert, NButton, NDataTable, NDynamicTags, NForm, NFormItem, NInput, NInputNumber, NSelect, NSpace, NSwitch, NTag, useMessage } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
-import { getStorageRuntimeConfig, probeImageStyles, updateStorageRuntimeConfig } from '~/services/admin'
-import type { StorageRuntimeConfig, StyleProbeItem } from '~/types/api'
+import { useRuntimeSectionEditor } from '~/composables/useRuntimeSectionEditor'
+import { probeImageStyles } from '~/services/admin'
+import type { StyleProbeItem } from '~/types/api'
 
 const message = useMessage()
-const loading = ref(false)
-const saving = ref(false)
-// 初值只是占位：表单在 loaded 之前不渲染，这些字段值不会被看到。
-// 不用 `ref<T | null>(null)` 是因为 vue-tsc 在「可空 ref + v-model」下会
-// 丢掉 v-if 的窄化（第一次双向写之后就不再窄化），整份模板都会报可能为 null。
-const config = ref({} as StorageRuntimeConfig)
-const loaded = ref(false)
+const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor('storage', {
+  loadErrorMessage: '对象存储配置加载失败',
+  saveSuccessMessage: '对象存储配置已保存，下一次请求即生效',
+})
 
 // 七牛的区域代号由上传 SDK（qiniu-js）直接消费，必须是这几个固定值。
 // 后端只是把它原样回传给前端，不参与校验——所以选错不会报错，只会传不动。
@@ -100,31 +98,6 @@ async function probe() {
   }
 }
 
-async function load() {
-  loading.value = true
-  try {
-    config.value = await getStorageRuntimeConfig()
-    loaded.value = true
-  } catch {
-    message.error('对象存储配置加载失败')
-  } finally {
-    loading.value = false
-  }
-}
-
-async function save() {
-  saving.value = true
-  try {
-    await updateStorageRuntimeConfig(config.value)
-    message.success('对象存储配置已保存，下一次请求即生效')
-  } catch {
-    message.error('保存失败')
-  } finally {
-    saving.value = false
-  }
-}
-
-onMounted(load)
 </script>
 
 <template>

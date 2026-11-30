@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -299,6 +300,36 @@ func (r *ArticleRepo) listByAuthor(ctx context.Context, authorID domain.UserID, 
 	for _, row := range rows {
 		// 不带标签：个人概览的"最近 / 最热"只显示标题与计数，不需要标签。
 		out = append(out, toDomainArticle(row, nil))
+	}
+	return out, nil
+}
+
+// ListStaleExaminingWithoutPendingTask 列出「审核中 + 无待处理审核任务 + updated_at < before」的文章 ID。
+func (r *ArticleRepo) ListStaleExaminingWithoutPendingTask(ctx context.Context, before time.Time, limit int) ([]domain.ArticleID, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	var ids []ctype.ID
+	err := r.db.WithContext(ctx).Raw(`
+SELECT a.id FROM article_models a
+WHERE a.publish_status = ? AND a.deleted_at IS NULL AND a.updated_at < ?
+  AND NOT EXISTS (
+    SELECT 1 FROM article_review_task_models t
+    WHERE t.article_id = a.id AND t.status = ? AND t.deleted_at IS NULL
+  )
+ORDER BY a.updated_at ASC
+LIMIT ?`,
+		int(domain.StatusExamining),
+		before,
+		reviewTaskPending,
+		limit,
+	).Scan(&ids).Error
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.ArticleID, len(ids))
+	for i, id := range ids {
+		out[i] = domain.ArticleID(id)
 	}
 	return out, nil
 }

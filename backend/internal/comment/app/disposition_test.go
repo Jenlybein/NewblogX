@@ -110,5 +110,23 @@ func TestCreatePublishesWhenNoDispositionInjected(t *testing.T) {
 	}
 }
 
+// TestCreateFailsOpenOnEmptyLegacyOrUnknownDisposition 空串 / 旧值 mask / 未知取值一律按 release（失败开放，与文章侧同口径）。
+func TestCreateFailsOpenOnEmptyLegacyOrUnknownDisposition(t *testing.T) {
+	t.Parallel()
+
+	for _, action := range []string{"", "   ", conf.ContentFilterActionLegacyMask, "unknown"} {
+		t.Run("action="+action, func(t *testing.T) {
+			f := withDisposition(newFilteredFixture(t, blockingFilter{masked: "我这里有**"}), action)
+			result, err := f.create(t, "我这里有冰毒")
+			if err != nil {
+				t.Fatalf("处置 %q 应失败开放（打星照发），实际报错: %v", action, err)
+			}
+			if result.Content != "我这里有**" {
+				t.Fatalf("应打星入库，实际 %q", result.Content)
+			}
+		})
+	}
+}
+
 // 编译期守卫：处置档位的取值域只有配置层一份（不在用例层另写字面量）。
 var _ = conf.ContentFilterActionRelease

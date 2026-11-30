@@ -619,6 +619,40 @@ func (r *ReviewRepo) ListPendingByArticle(_ context.Context, articleID domain.Ar
 	return out, nil
 }
 
+// LatestRejectedByArticle 取某文章最近一条已拒绝的审核任务；不存在返回 (nil, nil)。
+func (r *ReviewRepo) LatestRejectedByArticle(_ context.Context, articleID domain.ArticleID) (*review.Task, error) {
+	r.count.inc("LatestRejectedByArticle")
+	if err := r.fault.take("LatestRejectedByArticle"); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var best *review.Task
+	for _, id := range r.seq {
+		t, ok := r.byID[id]
+		if !ok || t.ArticleID() != articleID || t.Status() != review.StatusRejected {
+			continue
+		}
+		if best == nil {
+			best = t
+			continue
+		}
+		bt, tt := best.ReviewedAt(), t.ReviewedAt()
+		switch {
+		case tt != nil && bt == nil:
+			best = t
+		case tt != nil && bt != nil && tt.After(*bt):
+			best = t
+		case (tt == nil && bt == nil || tt != nil && bt != nil && tt.Equal(*bt)) && t.ID() > best.ID():
+			best = t
+		}
+	}
+	if best == nil {
+		return nil, nil
+	}
+	return cloneTask(best), nil
+}
+
 // ListAll 列出满足状态的全部任务。
 func (r *ReviewRepo) ListAll(_ context.Context, status *review.Status) ([]*review.Task, error) {
 	r.count.inc("ListAll")

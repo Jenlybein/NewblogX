@@ -811,6 +811,22 @@ func (r *ReviewRepo) ListPendingByArticle(ctx context.Context, articleID domain.
 	return out, nil
 }
 
+// LatestRejectedByArticle 取某文章最近一条已拒绝的审核任务；不存在返回 (nil, nil)。
+func (r *ReviewRepo) LatestRejectedByArticle(ctx context.Context, articleID domain.ArticleID) (*review.Task, error) {
+	var row reviewTaskRow
+	err := r.db.WithContext(ctx).
+		Where("article_id = ? AND status = ?", fromArticleID(articleID), string(review.StatusRejected)).
+		Order("reviewed_at DESC, id DESC").
+		Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return toDomainTask(row), nil
+}
+
 // ListAll 列出满足状态的全部任务（按风险排序用）。
 //
 // 与 List 同一顺序（提交时间升序、id 作同毫秒兜底），只是不分页：风险不在库里，

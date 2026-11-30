@@ -8,15 +8,12 @@ import (
 
 	"myblogx/conf/site"
 	articlemysql "myblogx/internal/article/adapter/mysql"
-	articledomain "myblogx/internal/article/domain"
-	"myblogx/internal/article/domain/review"
 	"myblogx/internal/article/domain/viewhistory"
 	chatmysql "myblogx/internal/chat/adapter/mysql"
 	commentmysql "myblogx/internal/comment/adapter/mysql"
 	filtermysql "myblogx/internal/filter/adapter/mysql"
 	filterdomain "myblogx/internal/filter/domain"
 	"myblogx/internal/kernel/ctype"
-	"myblogx/internal/kernel/enum/article_review_enum"
 	"myblogx/internal/platform/log/writer"
 	"myblogx/internal/platform/redis/redis_article"
 	"myblogx/internal/platform/redis/redis_comment"
@@ -383,37 +380,9 @@ func SweepDeferredCompliance(ctx context.Context, infra *Infra, now time.Time) (
 		// 这里的兜底只服务于"AI 判定被额度推迟"的场景。
 		return 0, nil
 	}
-
-	var ids []ctype.ID
-	err := infra.DB.WithContext(ctx).Raw(`
-SELECT a.id FROM article_models a
-WHERE a.publish_status = ? AND a.deleted_at IS NULL AND a.updated_at < ?
-  AND NOT EXISTS (
-    SELECT 1 FROM article_review_task_models t
-    WHERE t.article_id = a.id AND t.status = ? AND t.deleted_at IS NULL
-  )
-ORDER BY a.updated_at ASC
-LIMIT ?`,
-		int(articledomain.StatusExamining),
-		now.Add(-deferredComplianceGrace),
-		string(review.StatusPending),
-		deferredComplianceSweepLimit,
-	).Scan(&ids).Error
-	if err != nil {
-		return 0, err
-	}
-
-	svc := newArticleService(infra)
-	escalated := 0
-	for _, id := range ids {
-		if err := svc.EscalateForReview(ctx, id, article_review_enum.SourceQuotaDeferred); err != nil {
-			// 单篇失败不打断整批：下一轮扫描还会把它捞回来。
-			infra.Logger.Errorf("额度延迟重审兜底转人工失败 article=%s: %v", id, err)
-			continue
-		}
-		escalated++
-	}
-	return escalated, nil
+	return newArticleService(infra).SweepDeferredCompliance(
+		ctx, now, deferredComplianceGrace, deferredComplianceSweepLimit,
+	)
 }
 
 // registerDeferredComplianceSweep 注册每日兜底任务。

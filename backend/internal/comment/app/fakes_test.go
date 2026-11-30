@@ -253,11 +253,12 @@ func (l *fakeLogger) Errorf(string, ...any) { l.errors++ }
 // 它把"管理员传了什么给 user 模块"记下来：评论模块的职责到"调用正确的人、
 // 正确的档位"为止，账号到底怎么落库是 user 模块自己的契约。
 type fakeAccounts struct {
-	muteCalls []fakeMuteCall
-	banCalls  []fakeBanCall
-	muteUntil time.Time
-	muteErr   error
-	banErr    error
+	muteCalls        []fakeMuteCall
+	muteForeverCalls []fakeBanCall
+	banCalls         []fakeBanCall
+	muteUntil        time.Time
+	muteErr          error
+	banErr           error
 }
 
 func newFakeAccounts() *fakeAccounts {
@@ -267,6 +268,14 @@ func newFakeAccounts() *fakeAccounts {
 
 func (a *fakeAccounts) Mute(_ context.Context, actor, target ctype.ID, days int) (time.Time, error) {
 	a.muteCalls = append(a.muteCalls, fakeMuteCall{actor: actor, target: target, days: days})
+	if a.muteErr != nil {
+		return time.Time{}, a.muteErr
+	}
+	return a.muteUntil, nil
+}
+
+func (a *fakeAccounts) MuteForever(_ context.Context, actor, target ctype.ID) (time.Time, error) {
+	a.muteForeverCalls = append(a.muteForeverCalls, fakeBanCall{actor: actor, target: target})
 	if a.muteErr != nil {
 		return time.Time{}, a.muteErr
 	}

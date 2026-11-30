@@ -44,7 +44,7 @@ func TestRejectNoticeCarriesReviewReason(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			db := testutil.SetupSQLite(t, &schema.ArticleRow{}, &schema.ArticleReviewTaskRow{},
-				&schema.ArticleMessageRow{}, &schema.OutboxRow{})
+				&schema.ArticleRiskRow{}, &schema.ArticleMessageRow{}, &schema.OutboxRow{})
 			articleID := ctype.NewID(303000000000000001)
 			authorID := ctype.NewID(303000000000000002)
 			if err := db.Create(&schema.ArticleRow{

@@ -105,12 +105,13 @@ type ArticleInfo interface {
 // 由装配层把调用翻成 user 用例（见 backend/app/comment_wiring.go）。这样评论
 // 模块不必感知账号状态机，user 侧改口径也不会牵动评论代码。
 type AccountDisposer interface {
-	// Mute 给 target 设一次禁言，返回到期时间。
+	// Mute 给 target 设一次有限天数的禁言（days > 0），返回到期时间。
 	//
-	// days = 0 表示永久（管理端下拉框的"永久"档）。实现方负责把"永久"换成
-	// 一个不带到期日的远期时间：调用方拿它原样回显给前端，不该再由调用方
-	// 自己编造一个"3650 天后"的时间。
+	// 永久禁言走独立的 MuteForever，不与 days=0 混载语义（避免跨模块把 0 分别
+	// 解释为「默认 7 天」和「永久」）。
 	Mute(ctx context.Context, actor, target ctype.ID, days int) (time.Time, error)
+	// MuteForever 永久禁言 target，返回远期到期时间。
+	MuteForever(ctx context.Context, actor, target ctype.ID) (time.Time, error)
 	// Ban 封禁 target（账号状态置"封禁"，不可自助恢复）。
 	Ban(ctx context.Context, actor, target ctype.ID) error
 }

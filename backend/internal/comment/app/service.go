@@ -203,7 +203,7 @@ func (s *Service) Create(ctx context.Context, viewer domain.Viewer, in CreateInp
 	// 把它放进一条"待审队列"等于让作者以为发出去了却永远看不到。
 	//
 	// 错误文案与文章面同一条固定话术，不带命中词 / 档位 / 类目：回显等于把词表送出去。
-	if blockHit && s.disposition != nil && s.disposition() != hitRelease {
+	if blockHit && s.disposition != nil && conf.EffectiveContentFilterAction(s.disposition()) != hitRelease {
 		return nil, apperr.New(apperr.CodeCommentContentBlocked)
 	}
 

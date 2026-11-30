@@ -334,7 +334,7 @@ func makeManyIDs(n int) []ctype.ID {
 	return ids
 }
 
-// TestAdminMutePermanentIsExplicit 永久档必须是显式的 0，原样交给账号端口。
+// TestAdminMutePermanentIsExplicit 永久档必须走独立的 MuteForever，不把 0 混入有限天数接口。
 func TestAdminMutePermanentIsExplicit(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -344,13 +344,13 @@ func TestAdminMutePermanentIsExplicit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("永久禁言不该失败: %v", err)
 	}
-	if len(f.accounts.muteCalls) != 1 {
-		t.Fatalf("应调用一次账号处置端口，实际 %d 次", len(f.accounts.muteCalls))
+	if len(f.accounts.muteCalls) != 0 {
+		t.Fatalf("永久档不该调用有限天数 Mute，实际调用了 %d 次", len(f.accounts.muteCalls))
 	}
-	call := f.accounts.muteCalls[0]
-	if call.days != 0 {
-		t.Fatalf("永久档应原样传 0（由桥接层换算成远期时间），实际传了 %d 天", call.days)
+	if len(f.accounts.muteForeverCalls) != 1 {
+		t.Fatalf("应调用一次 MuteForever，实际 %d 次", len(f.accounts.muteForeverCalls))
 	}
+	call := f.accounts.muteForeverCalls[0]
 	if call.target != ctype.NewID(7) || call.actor != adminViewer.ID {
 		t.Fatalf("禁言目标 / 发起人不对: %+v", call)
 	}

@@ -81,7 +81,7 @@
 14. **不重算存量文章**：历史文章维持原分数与可见性，只影响新提交。
 15. **及格线与四个档界自由可配、不做交叉校验**；不得在保存路径加"档界必须递增"之类的校验。
 16. **评分结果必须落库（单行 Upsert）**，否则异步补评分会重复计费。
-17. **闸门判定必须同步**，不得挪回发件箱。它是唯一允许 article app 直接调用别的模块的地方（`QualityGatePort`）；新增"影响本次请求结果的跨模块判定"时才可复用这条通道，其余副作用继续走 outbox。
+17. **跨模块判定必须经由 `article/app` 消费方窄端口注入**：同步闸门保留 `QualityGatePort`（用于非 Deferred 单测与规则验证），异步发布判定（[ADR-0030](./0030-async-quality-gate.md)）由 `article/app` 内部未导出协作者 `publishJudge` 通过窄端口（`ScoreEnsurer` / `ComplianceChecker` / `QualityFailureCounter` / `PublishNotifier` / `PublishPolicyReader`）编排，合成根 `backend/app` 只做薄适配器，不持有业务编排与裸 SQL。其余跨模块写副作用继续走 outbox。
 18. 零 DDL 口径不变。
 
 ## 相关代码与文档

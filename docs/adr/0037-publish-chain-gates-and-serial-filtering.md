@@ -152,9 +152,10 @@ ADR-0029 的原则是"一个页面只碰一个配置段"，否则保存按钮会
 5. `ai_failure_action` 只支配「调用失败」；模型结论与额度用尽**不得**读它。
 6. 评论面只有二档：`release` 打星、其余一律拒收；不得为评论引入第三态。
 7. 聚合端点必须**同事务原子落库**（`RuntimeConfigService.Mutate`）；`article` 是全量覆盖、`auto_dispose` 是字段级补丁；`PUT /site/content_filter` 与 `PUT /site/article-review` 共用强类型指针补丁（缺键保留现值）。
-8. 旧值 `mask` 在**读面**必须映射为 `release`；保存路径负责把库里的值升级。
-9. 新增字段必须在 `config/site_default_settings.yaml` 里显式写出（缺键会静默变零值，
-   而这里三个新开关的零值恰好都是"关"，会把默认行为翻转）。
+8. 旧值 `mask` 与空串在**读面**统一经 `conf.ContentFilterAutoDispose.Effective()` / `conf.EffectiveContentFilterAction()` 映射为 `release`（文章侧与评论侧同样失败开放）；保存路径负责把库里的值升级。
+9. 同步落点与异步发布判定共用 `PublishPolicy.NeedsAsyncJudge()`：只有免审核，或有效异步质量闸门关闭 **且** `ai_compliance_enabled=false` 时才直接落 `Published + visible`；若异步质量闸门开而 AI 合规关、或评分关而 AI 合规开，必须落 `Published + pending_review` 交由异步发布判定执行。
+10. 新增字段必须在 `config/site_default_settings.yaml` 里显式写出（缺键会静默变零值，
+    而这里三个新开关的零值恰好都是"关"，会把默认行为翻转）。
 
 ## 相关代码与文档
 

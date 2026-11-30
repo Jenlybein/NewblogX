@@ -2,10 +2,9 @@ package app
 
 import (
 	"context"
-	"strings"
+	"time"
 
 	"myblogx/conf"
-	"time"
 
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
@@ -357,25 +356,35 @@ func (b commentAccountDisposerBridge) adminViewer(actor ctype.ID) userdomain.Vie
 	return userdomain.Viewer{ID: userdomain.UserID(actor), Role: userdomain.RoleAdmin}
 }
 
-// Mute 禁言目标用户，返回到期时间（永久档返回远期时间点）。
+// Mute 禁言目标用户有限天数（days 必须 > 0；永久禁言必须走 MuteForever）。
 func (b commentAccountDisposerBridge) Mute(ctx context.Context, actor, target ctype.ID, days int) (time.Time, error) {
 	if b.users == nil {
 		return time.Time{}, apperr.New(apperr.CodeCommentAdminUnavailable)
 	}
-	var (
-		updated userdomain.User
-		err     error
-	)
-	if days == 0 {
-		updated, err = b.users.MuteForever(ctx, b.adminViewer(actor), userdomain.UserID(target))
-	} else {
-		updated, err = b.users.Mute(ctx, b.adminViewer(actor), userdomain.UserID(target), days)
+	if days <= 0 {
+		return time.Time{}, apperr.New(apperr.CodeUserMuteDaysInvalid)
 	}
+	updated, err := b.users.Mute(ctx, b.adminViewer(actor), userdomain.UserID(target), days)
 	if err != nil {
 		return time.Time{}, err
 	}
 	if updated.MuteUntil == nil {
 		// 设了禁言却没回填到期时间：说明 user 侧的写法变了，别静默返回零时间。
+		return time.Time{}, apperr.New(apperr.CodeCommentAdminUnavailable)
+	}
+	return *updated.MuteUntil, nil
+}
+
+// MuteForever 永久禁言目标用户，返回远期到期时间。
+func (b commentAccountDisposerBridge) MuteForever(ctx context.Context, actor, target ctype.ID) (time.Time, error) {
+	if b.users == nil {
+		return time.Time{}, apperr.New(apperr.CodeCommentAdminUnavailable)
+	}
+	updated, err := b.users.MuteForever(ctx, b.adminViewer(actor), userdomain.UserID(target))
+	if err != nil {
+		return time.Time{}, err
+	}
+	if updated.MuteUntil == nil {
 		return time.Time{}, apperr.New(apperr.CodeCommentAdminUnavailable)
 	}
 	return *updated.MuteUntil, nil
@@ -421,18 +430,7 @@ func commentHitDisposition(infra *Infra) func() string {
 		if infra == nil || infra.RuntimeSite == nil {
 			return conf.ContentFilterActionRelease
 		}
-		// 评论用**自己的**一档（comment_action），不跟 block_action 联动：
-		// 文章能退回草稿让作者重投，评论没有这条路（见 CommentAction 的注释）。
-		action := infra.RuntimeSite.GetRuntimeContentFilter().AutoDispose.CommentAction
-		// 空串（这一栏是 2026-12-01 才加的，老库/老请求体里没有这个键）必须读成
-		// release；旧值 mask 同理（它表达的正是「只打星照常发布」）。
-		//
-		// 这两个兜底都是发版安全阀：用例层把「非 release」一律当拒收，
-		// 只要漏一个兜底，一次上线就能把评论区整片关掉。
-		switch strings.TrimSpace(action) {
-		case "", conf.ContentFilterActionLegacyMask:
-			return conf.ContentFilterActionRelease
-		}
-		return action
+		// 评论用**自己的**一档（comment_action），归一化统一收口在 conf.ContentFilterAutoDispose.Effective()。
+		return infra.RuntimeSite.GetRuntimeContentFilter().AutoDispose.Effective().CommentAction
 	}
 }

@@ -7,6 +7,7 @@ import (
 
 	"myblogx/conf"
 	siteconf "myblogx/conf/site"
+	sitecfg "myblogx/internal/platform/config"
 	sitehttp "myblogx/internal/site/adapter/http"
 	sitetest "myblogx/internal/site/apptest"
 
@@ -62,24 +63,18 @@ func TestLoginCapabilitiesReadsEachSection(t *testing.T) {
 	h := sitehttp.NewHandler(env.Service, nil)
 
 	// 各段都先给出与 site.login 相反的值，证明读的不是 site 段。
-	if err := env.Runtime.UpdateMail(conf.Mail{EmailLogin: true, EmailRegister: true}); err != nil {
-		t.Fatalf("写入邮件段失败: %v", err)
-	}
-	if err := env.Runtime.UpdateSMS(conf.SMS{PhoneLogin: true}); err != nil {
-		t.Fatalf("写入短信段失败: %v", err)
-	}
-	if err := env.Runtime.UpdateOAuth(conf.QQ{QQLogin: false}); err != nil {
-		t.Fatalf("写入第三方登录段失败: %v", err)
-	}
-	if err := env.Runtime.UpdateCaptcha(conf.Captcha{
-		Captcha:            true,
-		CaptchaLogin:       true,
-		CaptchaEmailVerify: true,
-		CaptchaPhoneVerify: false,
-		CaptchaRegister:    true,
-	}); err != nil {
-		t.Fatalf("写入验证码段失败: %v", err)
-	}
+	env.Runtime.Set(func(cfg *sitecfg.RuntimeConfig) {
+		cfg.Mail = conf.Mail{EmailLogin: true, EmailRegister: true}
+		cfg.SMS = conf.SMS{PhoneLogin: true}
+		cfg.OAuth = conf.QQ{QQLogin: false}
+		cfg.Captcha = conf.Captcha{
+			Captcha:            true,
+			CaptchaLogin:       true,
+			CaptchaEmailVerify: true,
+			CaptchaPhoneVerify: false,
+			CaptchaRegister:    true,
+		}
+	})
 
 	got := readLoginCapabilities(t, h)
 	if !got.LoginMethods.UsernamePwd || !got.LoginMethods.Email || !got.LoginMethods.Phone || got.LoginMethods.QQ {
@@ -92,9 +87,9 @@ func TestLoginCapabilitiesReadsEachSection(t *testing.T) {
 
 	// 每次请求现读：改一次配置，下一次调用就要变（缓存住会让"刚关掉邮箱登录、
 	// 读者站还在显示入口"持续到重启）。
-	if err := env.Runtime.UpdateMail(conf.Mail{EmailLogin: false}); err != nil {
-		t.Fatalf("写入邮件段失败: %v", err)
-	}
+	env.Runtime.Set(func(cfg *sitecfg.RuntimeConfig) {
+		cfg.Mail = conf.Mail{EmailLogin: false}
+	})
 	if after := readLoginCapabilities(t, h); after.LoginMethods.Email {
 		t.Fatal("邮箱登录关掉后，下一次请求应立刻读到 false")
 	}
@@ -109,15 +104,15 @@ func TestLoginCapabilitiesFoldsMasterCaptchaSwitch(t *testing.T) {
 
 	env := sitetest.NewEnv(conf.Site{}, conf.AI{}, "test", "")
 	h := sitehttp.NewHandler(env.Service, nil)
-	if err := env.Runtime.UpdateCaptcha(conf.Captcha{
-		Captcha:            false,
-		CaptchaLogin:       true,
-		CaptchaEmailVerify: true,
-		CaptchaPhoneVerify: true,
-		CaptchaRegister:    true,
-	}); err != nil {
-		t.Fatalf("写入验证码段失败: %v", err)
-	}
+	env.Runtime.Set(func(cfg *sitecfg.RuntimeConfig) {
+		cfg.Captcha = conf.Captcha{
+			Captcha:            false,
+			CaptchaLogin:       true,
+			CaptchaEmailVerify: true,
+			CaptchaPhoneVerify: true,
+			CaptchaRegister:    true,
+		}
+	})
 
 	got := readLoginCapabilities(t, h)
 	if got.CaptchaRequired.Login || got.CaptchaRequired.EmailVerify ||

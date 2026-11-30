@@ -124,8 +124,8 @@ _Avoid_: 在代码里再写一份默认值（两份默认值会互相打架）�
 
 **运行时配置（runtime_config_models）**：
 管理员在后台改、下一次请求即生效的配置；表结构是 `(name, payload)`，**一段一行完整 JSON**。
-位置：表 `runtime_config_models`；十二段 `site/ai/mail/storage/oauth/sms/log/upload/deco/image_gc/content_filter/captcha`，由 `backend/internal/platform/config/registry.go` 的段注册表一处登记，漏登记在写库前失败（[ADR-0020](./docs/adr/0020-config-section-registry-and-named-sections.md)）。`mail` / `sms` 两段各自收住**一条通道**的凭据与它的登录开关、发码限流、码有效期；`captcha` 段收住图形验证码的渲染参数与总开关、入口闸门（[ADR-0029](./docs/adr/0029-admin-nav-three-levels-and-site-split.md) 按通道拆开，`site.login` 只剩登录失败限流与 `username_pwd_login`）。`content_filter` 与 `captcha` 两段都没有公开读，只给后台具名端点读写；拆出去的那些开关改由公开只读的 `GET /api/site/login_capabilities` 提供布尔（见 十五、登录能力面）。
-_Avoid_: 旧表 `runtime_site_config_models`（已无代码读）、列化存储（零 DDL 下每加字段都要改表 = 不可行）、参数化 `/site/{name}` 与 `map[string]any` 自由键值块（已退场，十二段各有具名响应/请求形状）。
+位置：表 `runtime_config_models`；十一段 `site/ai/mail/storage/oauth/sms/log/deco/image_gc/content_filter/captcha`（原 `upload` 段已随 #418/#422 并入 `storage` 退场），由 `backend/internal/platform/config/registry.go` 的 `sectionRegistry` 一处登记（含各段密钥字段元数据 `Secrets`），漏登记在写库前失败（[ADR-0020](./docs/adr/0020-config-section-registry-and-named-sections.md)）。写路径收口为 `RuntimeConfigService.Mutate`（写锁保护的原子读-改-写，支持单事务多段原子落库，站点模块通过两方法窄端口 `Snapshot` + `Mutate` 消费）。`mail` / `sms` 两段各自收住**一条通道**的凭据与它的登录开关、发码限流、码有效期；`captcha` 段收住图形验证码的渲染参数与总开关、入口闸门（[ADR-0029](./docs/adr/0029-admin-nav-three-levels-and-site-split.md) 按通道拆开，`site.login` 只剩登录失败限流与 `username_pwd_login`）。`content_filter` 与 `captcha` 两段都没有公开读，只给后台具名端点读写；拆出去的那些开关改由公开只读的 `GET /api/site/login_capabilities` 提供布尔（见 十五、登录能力面）。
+_Avoid_: 旧表 `runtime_site_config_models`（已无代码读）、列化存储（零 DDL 下每加字段都要改表 = 不可行）、参数化 `/site/{name}` 与 `map[string]any` 自由键值块（已退场，十一段各有具名响应/请求形状）。
 
 **图形验证码（image captcha）**：
 登录 / 发码 / 注册表单上那张要人读的小图，用来挡脚本撞库与短信刷量（短信按条计费，刷量是真花钱）。它由三块拼成，位置各不相同：
@@ -149,8 +149,8 @@ _Avoid_: 数组逐元素合并（会变成"只增不减"，白名单删不掉）
 
 **SensitivePlaceholder（`"******"`）**：
 出边界时密钥字段统一替换成的占位符；写回时占位符=不改、空串=真清除、其它字符串=覆盖。
-位置：`domain.SensitivePlaceholder`；后台的 `AdminXxx` / `UpdateXxx` 成对出现。
-_Avoid_: 把占位符原样写回库（密钥变成 `******`，下一次调用全部 401）。
+位置：`config.SensitivePlaceholder`（`backend/internal/platform/config/effective.go`，站点领域以 `domain.SensitivePlaceholder` 导出别名）；所有含密钥字段统一声明在 `sectionRegistry.Secrets`，由 `MaskSecrets` / `ResolveSectionSecrets` 在读/写锁内统一派生。
+_Avoid_: 把占位符原样写回库（密钥变成 `******`，下一次调用全部 401）；在业务代码里再手写一份密钥字段清单。
 
 ---
 

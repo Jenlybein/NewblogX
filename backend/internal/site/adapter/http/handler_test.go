@@ -8,6 +8,7 @@ import (
 
 	"myblogx/conf"
 	siteconf "myblogx/conf/site"
+	sitecfg "myblogx/internal/platform/config"
 	sitehttp "myblogx/internal/site/adapter/http"
 	sitetest "myblogx/internal/site/apptest"
 
@@ -81,9 +82,9 @@ func TestDecoNamedSectionEndpoints(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	env := sitetest.NewEnv(conf.Site{}, conf.AI{}, "test", "")
-	if err := env.Runtime.UpdateDeco(conf.Deco{Charm: conf.Charm{Enable: true, LogoSize: 60}}); err != nil {
-		t.Fatalf("预置装饰配置失败: %v", err)
-	}
+	env.Runtime.Set(func(cfg *sitecfg.RuntimeConfig) {
+		cfg.Deco = conf.Deco{Charm: conf.Charm{Enable: true, LogoSize: 60}}
+	})
 	h := sitehttp.NewHandler(env.Service, nil)
 
 	call := func(fn func(*gin.Context), method, path, body string) string {
@@ -114,7 +115,7 @@ func TestDecoNamedSectionEndpoints(t *testing.T) {
 		if strings.Contains(body, "站点信息不存在") {
 			t.Fatalf("PUT /site/deco 应命中具名更新，实际: %s", body)
 		}
-		got := env.Runtime.Deco()
+		got := env.Runtime.Snapshot().Deco
 		if got.Charm.Enable {
 			t.Fatal("开关应被写成 false")
 		}
@@ -133,7 +134,7 @@ func TestDecoNamedSectionEndpoints(t *testing.T) {
 		if recorder.Code != 200 {
 			t.Fatalf("分数 segments 不应被拒绝，HTTP 状态 %d，body: %s", recorder.Code, recorder.Body.String())
 		}
-		got := env.Runtime.Deco()
+		got := env.Runtime.Snapshot().Deco
 		if got.Charm.Segments != 11 {
 			t.Fatalf("10.6 节应四舍五入为 11，实际 %v", got.Charm.Segments)
 		}
@@ -173,7 +174,7 @@ func TestContentFilterNamedSectionEndpoints(t *testing.T) {
 			}
 		}
 		// 保存即生效：运行时配置缓存已经是新词表，不需要重启。
-		if words := env.Runtime.ContentFilter().Words; len(words) != 2 {
+		if words := env.Runtime.Snapshot().ContentFilter.Words; len(words) != 2 {
 			t.Fatalf("缓存里应有 2 条词，实际 %d", len(words))
 		}
 	})
@@ -187,7 +188,7 @@ func TestContentFilterNamedSectionEndpoints(t *testing.T) {
 		if rec := call(h.UpdateContentFilterSection, "PUT", "/site/content_filter", body); rec.Code != 200 {
 			t.Fatalf("PUT 应成功，状态 %d，body: %s", rec.Code, rec.Body.String())
 		}
-		got := env.Runtime.ContentFilter()
+		got := env.Runtime.Snapshot().ContentFilter
 		if len(got.Words) != 1 || got.Words[0].Word != "刷单" {
 			t.Fatalf("应只剩 1 条去空白后的词，实际 %+v", got.Words)
 		}
@@ -220,12 +221,12 @@ func TestPublicSiteDoesNotExposeContentFilter(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	env := sitetest.NewEnv(conf.Site{}, conf.AI{}, "test", "")
-	if err := env.Runtime.UpdateContentFilter(conf.ContentFilter{
-		Words:     []conf.ContentFilterWord{{Word: "冰毒", Tier: "block", Category: "drugs"}},
-		Whitelist: []string{"冰毒科普"},
-	}); err != nil {
-		t.Fatalf("预置词表失败: %v", err)
-	}
+	env.Runtime.Set(func(cfg *sitecfg.RuntimeConfig) {
+		cfg.ContentFilter = conf.ContentFilter{
+			Words:     []conf.ContentFilterWord{{Word: "冰毒", Tier: "block", Category: "drugs"}},
+			Whitelist: []string{"冰毒科普"},
+		}
+	})
 	h := sitehttp.NewHandler(env.Service, nil)
 
 	recorder := httptest.NewRecorder()
@@ -358,7 +359,7 @@ func TestCaptchaNamedSectionEndpoints(t *testing.T) {
 		}
 
 		// 保存即生效：运行时缓存就是刚保存的值，不需要重启。
-		if got := env.Runtime.Captcha(); got.Driver != "digit" || got.ExpireSeconds != 900 || got.DotCount != 9 {
+		if got := env.Runtime.Snapshot().Captcha; got.Driver != "digit" || got.ExpireSeconds != 900 || got.DotCount != 9 {
 			t.Fatalf("运行时缓存应立刻变成新配置，实际 %+v", got)
 		}
 	})

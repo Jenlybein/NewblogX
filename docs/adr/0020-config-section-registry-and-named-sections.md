@@ -51,7 +51,7 @@
 
 ## 当前生效约束
 
-1. 运行时配置恰好**十二**段（含 `sms`、`content_filter` 与 `captcha`）：`site / ai / mail / storage / oauth / sms / log / upload / deco / image_gc / content_filter / captcha`。`sectionRegistry` 是唯一事实源；补种、全量解码、缓存应用、写入校验都从它派生。**漏登记必须在写库前失败**，不得回到「警告后缓存不更新」；单段 JSON 解析失败才降级为 warn + 该段默认值。
+1. 运行时配置恰好**十一**段（原 `upload` 段已随 #418/#422 并入 `storage` 退场）：`site / ai / mail / storage / oauth / sms / log / deco / image_gc / content_filter / captcha`。`sectionRegistry` 是唯一事实源；补种、全量解码、缓存应用、写入校验以及密钥字段元数据（`Secrets`：落库加密、读入解密、明文迁移、管理端遮蔽、占位符回滚）全部从它派生。**漏登记必须在写库前失败**，不得回到「警告后缓存不更新」；单段 JSON 解析失败才降级为 warn + 该段默认值。写路径统一经 `RuntimeConfigService.Mutate` 在写锁内执行原子单段/多段读-改-写，站点模块通过两方法窄端口（`Snapshot` + `Mutate`）消费。
 2. `sms` 段只放发送凭证（`access_key_id` / `access_key_secret` / `endpoint` / `sign_name` / `template_code` / `timeout_sec`），`access_key_secret` 必须经 `sealForStore` 加密落库；所有登录策略与限流留在 `site.login`，`email_register` 与 `email_login` 分开。
 3. 对外只留十二（`content_filter` 与 `captcha` 无公开读，见 [ADR-0032](./0032-content-filter.md) / [ADR-0033](./0033-captcha-configurable-and-redis-store.md)）段具名端点：每段 `GET /site/admin/<段名>` 与 `PUT /site/<段名>`，`site` / `deco` 另各有公开 `GET`；参数化 `/site/{name}`、`/site/admin/{name}`、`SiteConfigData` 自由键值块、`SiteInfoRequest` 不得重新登记。公开读仍只有 `site` / `deco` 两段，读公开 `site` 触发一次站点访问量埋点；`site` 的公开端点不得承载任何密钥。
 4. 每段一对具名响应/请求形状，字段只有 `conf` 包一份定义（新类型而非真别名）；两端类型一律从各自生成的 `openapi.d.ts` 派生，不得手写配置视图模型、不得维护第三份字段清单、不得新增解析 Go tag / TS 键的源码文本断言。

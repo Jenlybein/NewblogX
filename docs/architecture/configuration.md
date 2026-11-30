@@ -58,7 +58,7 @@
 CREATE TABLE IF NOT EXISTS `runtime_config_models` (
   `id` bigint unsigned NOT NULL,
   `created_at` / `updated_at` / `deleted_at` datetime(3),
-  `name` varchar(32) NOT NULL,   -- 十二段：site / ai / mail / storage / oauth / sms / log / upload / deco / image_gc / content_filter / captcha
+  `name` varchar(32) NOT NULL,   -- 十一段：site / ai / mail / storage / oauth / sms / log / deco / image_gc / content_filter / captcha（upload 已随 #418/#422 并入 storage）
   `payload` longtext NOT NULL,   -- 一段完整 JSON
   PRIMARY KEY (`id`),
   UNIQUE KEY `idx_runtime_config_models_name` (`name`)
@@ -90,12 +90,11 @@ JSON 段则是加字段零迁移。
 | 数组 | **整体替换** | 上传白名单这类"删一项"的语义，合并会变成只增不减 |
 
 代码在 `backend/internal/platform/config/merge.go`，单测覆盖了这三条。
+注意边界：**深度合并只发生在冷启动 / 重载从数据库解码旧 JSON 时**（`decodeSection`）；管理端 `PUT /site/<段名>` 仍是**整段覆盖**（前端按 ADR-0029 走读-改-写），唯一例外是 `PUT /site/content_filter` 与 `PUT /site/article-review`（ADR-0037），二者采用强类型指针补丁（`ContentFilterPatch` / `AutoDisposePatch`）在 `RuntimeConfigService.Mutate` 写锁内按字段级补丁合并。
 
-### 3.4 明文存储（已知代价）
+### 3.4 密钥加密落库（secretbox）
 
-`payload` 里是明文密钥。选它的理由：**慢查询日志、备份、`docker inspect` 里本来就有
-明文**——`.env` 方案并没有更安全，只是把明文换了个地方。遮蔽只在**出边界的路上**做
-（见 §四），不指望存储层。
+`sectionRegistry.Secrets` 统一声明四处密钥字段（`mail.secret_key` / `storage.secret_key` / `oauth.app_key` / `sms.access_key_secret`）：写库前在副本上经 `secretbox`（`BLOGX_CONFIG_SECRET_KEY`）加密成 `enc:v1:...` 落库，读入内存时解回明文供消费方无感使用，管理端出边界时由 `MaskSecrets` 遮蔽为占位符，写回时在 `Mutate` 写锁内由 `ResolveSectionSecrets` 还原占位符。五处操作（加密、解密、历史明文迁移、后台遮蔽、占位符回滚）全部从 `sectionRegistry.Secrets` 一处派生。
 
 ---
 
@@ -128,31 +127,30 @@ type Service struct{ cfg func() conf.Mail }
 | 任意其它字符串 | "改成这个" | 覆盖 |
 
 漏掉第一态的直接后果：管理员改一下「发件人显示名」，顺手把密钥字段原样提交，
-密钥就被写成 `******`，下一次发信全挂。所以遮蔽与回滚都在 `app` 层成对出现
-（`AdminMail` / `UpdateMail`、`AdminAI` / `UpdateAI`、`AdminStorage` / `UpdateStorage`、
-`AdminOAuth` / `UpdateOAuth`）。
+密钥就被写成 `******`，下一次发信全挂。所以遮蔽与占位符回滚均从 `sectionRegistry.Secrets`
+一处派生（`config.MaskSecrets` / `config.ResolveSectionSecrets`），并在 `RuntimeConfigService.Mutate`
+写锁内针对最新快照执行，消除并发读-改-写竞态。
 
 ---
 
-## 五、十二个配置段
+## 五、十一个配置段
 
-这十二段都由 `backend/internal/platform/config/registry.go` 的 `sectionRegistry` 一处登记：
-补种、全量解码、缓存应用与写入校验都从它派生，**漏登记在写库前直接失败**（不再「警告后缓存不更新」）。理由与否决链见 [ADR-0020](../adr/0020-config-section-registry-and-named-sections.md)。
+这十一段（原 `upload` 段已随 #418/#422 并入 `storage` 退场）都由 `backend/internal/platform/config/registry.go` 的 `sectionRegistry` 一处登记：
+补种、全量解码、缓存应用、加解密、迁移、遮蔽与写入校验都从它派生，**漏登记在写库前直接失败**（不再「警告后缓存不更新」）。写路径统一收口为 `RuntimeConfigService.Mutate`（写锁保护的原子读-改-写，支持单事务写多段，如 `PUT /site/article-review` 同时写 `site` 与 `content_filter`）。理由与否决链见 [ADR-0020](../adr/0020-config-section-registry-and-named-sections.md)。
 
 | 段 | 类型 | 真正生效的地方 | 生效时机 |
 | --- | --- | --- | --- |
-| `site` | `conf.Site` | 站点信息、SEO、登录开关与限流、图形验证码总开关与四个入口闸门、审核开关 | 下一次请求 |
+| `site` | `conf.Site` | 站点信息、SEO、登录开关与限流、审核开关 | 下一次请求 |
 | `ai` | `conf.AI` | AI 对话与文章评分、七个场景的每人每日额度 | 下一次调用 |
-| `mail` | `conf.Mail` | 腾讯云 SES `SendEmail`（模板发信） | 下一次发信 |
-| `storage` | `conf.QiNiu` | 上传 token、URL 反解、image-ref 同步 | 下一次上传 |
-| `oauth` | `conf.QQ` | QQ 登录回调 | 下一次登录 |
-| `sms` | `conf.SMS` | 阿里云 PNVS 短信认证的密钥、接入点、签名、模板与超时 | 下一次发码 |
+| `mail` | `conf.Mail` | 腾讯云 SES `SendEmail`（模板发信）及邮箱登录/发码限流 | 下一次发信 |
+| `storage` | `conf.QiNiu` | 上传 token、上传格式白名单、图片样式与审核、URL 反解、image-ref 同步 | 下一次上传 |
+| `oauth` | `conf.QQ` | QQ 登录回调与开关 | 下一次登录 |
+| `sms` | `conf.SMS` | 阿里云 PNVS 短信认证的密钥、接入点、签名、模板、手机登录开关与限流 | 下一次发码 |
 | `log` | `conf.Logrus` | 日志级别、请求日志、查询限额、清理窗口 | 级别立即，其余下一次请求 |
-| `upload` | `conf.Upload` | 上传格式白名单 | 下一次上传 |
 | `deco` | `conf.Deco` | 光标挂件的开关、站标尺寸、挂绳几何与物理（含约束刚度）、描边、静止轻晃、帧率上限与指针端偏移 | 下一次页面请求 |
 | `image_gc` | `conf.ImageGC` | 孤儿图回收的总开关、宽限期与单批上限 | 下一次回收任务 |
-| `content_filter` | `conf.ContentFilter` | 内容过滤的词表（词 / 档位 / 类目）、**词级白名单**、**短语级白名单**、命中记录保留天数 | 保存后原子重建，下一次过滤 |
-| `captcha` | `conf.Captcha` | 图形验证码总开关与四个入口闸门、驱动、图片尺寸、字符数、字符集、噪点、三种干扰线、背景色、有效期、失败文案（第 12 段，**仅后台、无公开读**；闸门生效值经 `GET /site/login_capabilities` 公开） | 下一次生成 / 下一次请求 |
+| `content_filter` | `conf.ContentFilter` | 内容过滤的词表（词 / 档位 / 类目）、**词级白名单**、**短语级白名单**、命中记录保留天数、命中自动处置 | 保存后原子重建，下一次过滤 |
+| `captcha` | `conf.Captcha` | 图形验证码总开关与四个入口闸门、驱动、图片尺寸、字符数、字符集、噪点、三种干扰线、背景色、有效期、失败文案（**仅后台、无公开读**；闸门生效值经 `GET /site/login_capabilities` 公开） | 下一次生成 / 下一次请求 |
 
 `deco`（装饰）不承载任何业务语义：它只影响"页面看起来怎样"。开这个独立段而不是把
 挂件参数塞进 `site`，是因为装饰会越来越多（背景、边框），而每开一段都要在注册表里

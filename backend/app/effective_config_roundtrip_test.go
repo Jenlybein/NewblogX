@@ -64,7 +64,8 @@ func newEffectiveFixture(t *testing.T) *effectiveFixture {
 	logger.SetOutput(io.Discard)
 	defaults := conf.RuntimeDefaults{Site: conf.Site{
 		Article: siteconf.Article{ShowNonAdminArticles: true},
-		Chat:    siteconf.Chat{RateWindowSec: 10, RateDailyMax: 99},
+		// 刻意取 30 而不是 DefaultChatWindowSec（10），防止写路径清零后被读侧兜底默认值掩盖。
+		Chat: siteconf.Chat{RateWindowSec: 30, RateDailyMax: 99},
 	}}
 	store := config.NewRuntimeConfigService(defaults, logger, db)
 	// 装一把测试主密钥：票 359 起"写密钥"必须能加密落库，否则 Update* 按设计拒绝。
@@ -72,7 +73,7 @@ func newEffectiveFixture(t *testing.T) *effectiveFixture {
 	if err := store.InitRuntimeConfig(); err != nil {
 		t.Fatalf("配置补种失败: %v", err)
 	}
-	svc := siteapp.New(nil, nil, siteRuntimeBridge{inner: store}, "test", func() string { return "" }, logger, nil)
+	svc := siteapp.New(nil, nil, store, "test", func() string { return "" }, logger, nil)
 	return &effectiveFixture{
 		db:        db,
 		store:     store,
@@ -110,24 +111,36 @@ func readSection(t *testing.T, rec *httptest.ResponseRecorder, target any) {
 	}
 }
 
-func TestEffectiveConfig_后台改每天99条为7_保存深度合并现读_下一次发送按新值判不用重启(t *testing.T) {
+func TestEffectiveConfig_后台改每天99条为7_读改写现读_下一次发送按新值判不用重启(t *testing.T) {
 	f := newEffectiveFixture(t)
 
-	if rate := f.effective.ChatRate(); rate.WindowSec != 10 || rate.DailyMax != 99 {
-		t.Fatalf("初始生效值应为 10 秒 / 99 条，实际 %+v", rate)
+	if rate := f.effective.ChatRate(); rate.WindowSec != 30 || rate.DailyMax != 99 {
+		t.Fatalf("初始生效值应为 30 秒 / 99 条，实际 %+v", rate)
 	}
 
-	// 1) 后台 PUT 保存：只提交 rate_daily_max，其余字段靠深度合并补齐。
-	f.call(t, f.handler.UpdateSiteSection, "PUT", "/site/site", `{"chat":{"rate_daily_max":7}}`)
+	// 1) 后台按 ADR-0020 / ADR-0029 语义走「读-改-写」（PUT /site/site 是整段覆盖，
+	//    深度合并仅发生在冷启动/重载解码旧库 JSON 时；管理后台先 GET 整段、只改 chat.rate_daily_max 再 PUT）。
+	var current conf.Site
+	readSection(t, f.call(t, f.handler.AdminSiteSection, "GET", "/site/admin/site", ""), &current)
+	current.Chat.RateDailyMax = 7
+	payload, err := json.Marshal(current)
+	if err != nil {
+		t.Fatalf("序列化 site 段失败: %v", err)
+	}
+	f.call(t, f.handler.UpdateSiteSection, "PUT", "/site/site", string(payload))
 
-	// 2) 现读闭包：不重启、不重建服务，下一次读取就拿到 7。
+	// 2) 现读闭包：不重启、不重建服务，下一次读取就拿到 30 秒 / 7 条，
+	//    且底层的 rate_window_sec 真实保持 30（不是被写 0 后靠读侧默认值 10 掩盖）。
+	if raw := f.store.GetRuntimeChat(); raw.RateWindowSec != 30 || raw.RateDailyMax != 7 {
+		t.Fatalf("底层存储应真实保留 30 秒并写入 7 条，实际 %+v", raw)
+	}
 	rate := f.effective.ChatRate()
-	if rate.DailyMax != 7 || rate.WindowSec != 10 {
-		t.Fatalf("保存后现读应为 10 秒 / 7 条（深度合并保留 10 秒），实际 %+v", rate)
+	if rate.DailyMax != 7 || rate.WindowSec != 30 {
+		t.Fatalf("保存后现读应为 30 秒 / 7 条，实际 %+v", rate)
 	}
 	windowSec, dailyMax := f.effective.ChatRateFunc()()
-	if windowSec != 10 || dailyMax != 7 {
-		t.Fatalf("消费点闭包应现读到 10 秒 / 7 条，实际 %d 秒 / %d 条", windowSec, dailyMax)
+	if windowSec != 30 || dailyMax != 7 {
+		t.Fatalf("消费点闭包应现读到 30 秒 / 7 条，实际 %d 秒 / %d 条", windowSec, dailyMax)
 	}
 
 	// 3) 读者页 GET 拿到新值（HTTP 出入口 + 契约 JSON）。
@@ -160,20 +173,20 @@ func TestEffectiveConfig_后台改每天99条为7_保存深度合并现读_下�
 		t.Fatalf("回滚探针预占失败: %v", err)
 	}
 
-	// 真实限流判定（限流器委托的同一个 Lua 脚本）：滑过 10 秒窗口逐条推进，
+	// 真实限流判定（限流器委托的同一个 Lua 脚本）：滑过 30 秒窗口逐条推进，
 	// 第 8 条必须被「日额度」挡住 —— 按新值 7，而不是旧的 99。
 	sender, receiver := ctype.NewID(1), ctype.NewID(2)
 	now := time.Date(2026, 11, 6, 0, 30, 0, 0, time.Local)
 	window, daily := f.effective.ChatRateFunc()()
 	for i := 0; i < daily; i++ {
 		res, limitedBy, err := redis_chat.ReserveChatPairRate(
-			deps, sender, receiver, now.Add(time.Duration(i*11)*time.Second), window, daily)
+			deps, sender, receiver, now.Add(time.Duration(i*(window+1))*time.Second), window, daily)
 		if err != nil || res == nil || limitedBy != "" {
 			t.Fatalf("第 %d 条应放行: limitedBy=%s err=%v", i+1, limitedBy, err)
 		}
 	}
 	_, limitedBy, err := redis_chat.ReserveChatPairRate(
-		deps, sender, receiver, now.Add(time.Duration((daily+1)*11)*time.Second), window, daily)
+		deps, sender, receiver, now.Add(time.Duration((daily+1)*(window+1))*time.Second), window, daily)
 	if err != nil || limitedBy != "daily" {
 		t.Fatalf("第 %d 条应按新的每天 %d 条被判日额度上限，实际 limitedBy=%s err=%v", daily+1, daily, limitedBy, err)
 	}
@@ -246,15 +259,15 @@ func TestEffectiveConfig_所有段具名出入口全部登记且往返可读(t *
 		t.Fatal("注册表之外的段不应被登记（漏登记写库前失败由 #283 registry_test.go 覆盖）")
 	}
 
-	// 每段一个具名 PUT + 管理读：从 HTTP 接缝验证登记而非读源码。
-	cases := []struct {
-		name   string
+	// 每段一个具名 PUT + 管理读：从 RegisteredSections() 派生循环，缺任何一段往返用例即失败。
+	type sectionCase struct {
 		update func(*gin.Context)
 		admin  func(*gin.Context)
 		body   string
 		read   func(*testing.T, *httptest.ResponseRecorder)
-	}{
-		{"site", f.handler.UpdateSiteSection, f.handler.AdminSiteSection,
+	}
+	cases := map[config.SectionName]sectionCase{
+		config.SectionSite: {f.handler.UpdateSiteSection, f.handler.AdminSiteSection,
 			`{"site_info":{"beian":"京ICP备00000001号"}}`,
 			func(t *testing.T, rec *httptest.ResponseRecorder) {
 				var v struct {
@@ -267,7 +280,7 @@ func TestEffectiveConfig_所有段具名出入口全部登记且往返可读(t *
 					t.Fatalf("site 段往返失败: %+v", v)
 				}
 			}},
-		{"ai", f.handler.UpdateAiSection, f.handler.AdminAiSection,
+		config.SectionAI: {f.handler.UpdateAiSection, f.handler.AdminAiSection,
 			`{"nickname":"新助手"}`,
 			func(t *testing.T, rec *httptest.ResponseRecorder) {
 				var v struct {
@@ -278,7 +291,7 @@ func TestEffectiveConfig_所有段具名出入口全部登记且往返可读(t *
 					t.Fatalf("ai 段往返失败: %+v", v)
 				}
 			}},
-		{"mail", f.handler.UpdateMailSection, f.handler.AdminMailSection,
+		config.SectionMail: {f.handler.UpdateMailSection, f.handler.AdminMailSection,
 			`{"from_name":"新发件人"}`,
 			func(t *testing.T, rec *httptest.ResponseRecorder) {
 				var v struct {
@@ -289,7 +302,7 @@ func TestEffectiveConfig_所有段具名出入口全部登记且往返可读(t *
 					t.Fatalf("mail 段往返失败: %+v", v)
 				}
 			}},
-		{"storage", f.handler.UpdateStorageSection, f.handler.AdminStorageSection,
+		config.SectionStorage: {f.handler.UpdateStorageSection, f.handler.AdminStorageSection,
 			`{"bucket":"b-284"}`,
 			func(t *testing.T, rec *httptest.ResponseRecorder) {
 				var v struct {
@@ -300,7 +313,7 @@ func TestEffectiveConfig_所有段具名出入口全部登记且往返可读(t *
 					t.Fatalf("storage 段往返失败: %+v", v)
 				}
 			}},
-		{"oauth", f.handler.UpdateOauthSection, f.handler.AdminOauthSection,
+		config.SectionOAuth: {f.handler.UpdateOauthSection, f.handler.AdminOauthSection,
 			`{"app_id":"app-284"}`,
 			func(t *testing.T, rec *httptest.ResponseRecorder) {
 				var v struct {
@@ -311,7 +324,7 @@ func TestEffectiveConfig_所有段具名出入口全部登记且往返可读(t *
 					t.Fatalf("oauth 段往返失败: %+v", v)
 				}
 			}},
-		{"sms", f.handler.UpdateSmsSection, f.handler.AdminSmsSection,
+		config.SectionSMS: {f.handler.UpdateSmsSection, f.handler.AdminSmsSection,
 			// 用非敏感字段往返：access_key_secret 在管理读里被遮蔽成占位符，
 			// 拿它做往返断言只会验证"遮蔽生效"，验证不了"值存进去了"。
 			`{"sign_name":"新签名"}`,
@@ -324,7 +337,7 @@ func TestEffectiveConfig_所有段具名出入口全部登记且往返可读(t *
 					t.Fatalf("sms 段往返失败: %+v", v)
 				}
 			}},
-		{"log", f.handler.UpdateLogSection, f.handler.AdminLogSection,
+		config.SectionLog: {f.handler.UpdateLogSection, f.handler.AdminLogSection,
 			`{"level":"warn"}`,
 			func(t *testing.T, rec *httptest.ResponseRecorder) {
 				var v struct {
@@ -335,8 +348,7 @@ func TestEffectiveConfig_所有段具名出入口全部登记且往返可读(t *
 					t.Fatalf("log 段往返失败: %+v", v)
 				}
 			}},
-
-		{"deco", f.handler.UpdateDecoSection, f.handler.AdminDecoSection,
+		config.SectionDeco: {f.handler.UpdateDecoSection, f.handler.AdminDecoSection,
 			`{"charm":{"enable":false}}`,
 			func(t *testing.T, rec *httptest.ResponseRecorder) {
 				var v struct {
@@ -349,7 +361,7 @@ func TestEffectiveConfig_所有段具名出入口全部登记且往返可读(t *
 					t.Fatalf("deco 段往返失败: %+v", v)
 				}
 			}},
-		{"image_gc", f.handler.UpdateImageGcSection, f.handler.AdminImageGcSection,
+		config.SectionImageGC: {f.handler.UpdateImageGcSection, f.handler.AdminImageGcSection,
 			`{"grace_days":7}`,
 			func(t *testing.T, rec *httptest.ResponseRecorder) {
 				var v struct {
@@ -360,7 +372,7 @@ func TestEffectiveConfig_所有段具名出入口全部登记且往返可读(t *
 					t.Fatalf("image_gc 段往返失败: %+v", v)
 				}
 			}},
-		{"content_filter", f.handler.UpdateContentFilterSection, f.handler.AdminContentFilterSection,
+		config.SectionContentFilter: {f.handler.UpdateContentFilterSection, f.handler.AdminContentFilterSection,
 			`{"words":[{"word":"冰毒","tier":"block","category":"drugs"}],"whitelist":["冰毒科普"]}`,
 			func(t *testing.T, rec *httptest.ResponseRecorder) {
 				var v struct {
@@ -380,11 +392,29 @@ func TestEffectiveConfig_所有段具名出入口全部登记且往返可读(t *
 					t.Fatalf("content_filter 段白名单往返失败: %+v", v.Whitelist)
 				}
 			}},
+		config.SectionCaptcha: {f.handler.UpdateCaptchaSection, f.handler.AdminCaptchaSection,
+			`{"driver":"digit","length":6,"width":220,"height":70,"expire_seconds":300}`,
+			func(t *testing.T, rec *httptest.ResponseRecorder) {
+				var v struct {
+					Driver        string `json:"driver"`
+					Length        int    `json:"length"`
+					ExpireSeconds int    `json:"expire_seconds"`
+				}
+				readSection(t, rec, &v)
+				if v.Driver != "digit" || v.Length != 6 || v.ExpireSeconds != 300 {
+					t.Fatalf("captcha 段往返失败: %+v", v)
+				}
+			}},
 	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			f.call(t, c.update, "PUT", "/site/"+c.name, c.body)
-			c.read(t, f.call(t, c.admin, "GET", "/site/admin/"+c.name, ""))
+	for _, entry := range config.RegisteredSections() {
+		name := entry.Name
+		tc, ok := cases[name]
+		if !ok {
+			t.Fatalf("已登记段 %q 缺少往返用例", name)
+		}
+		t.Run(string(name), func(t *testing.T) {
+			f.call(t, tc.update, "PUT", "/site/"+string(name), tc.body)
+			tc.read(t, f.call(t, tc.admin, "GET", "/site/admin/"+string(name), ""))
 		})
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"myblogx/conf"
 	confsite "myblogx/conf/site"
 	"myblogx/internal/apperr"
+	sitecfg "myblogx/internal/platform/config"
 	siteapp "myblogx/internal/site/app"
 	"myblogx/internal/site/apptest"
 	"myblogx/internal/site/domain"
@@ -75,7 +76,7 @@ func TestUpdateAIUpdatesSiteLevelSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("更新 AI 配置失败: %v", err)
 	}
-	current := env.Runtime.AI()
+	current := env.Runtime.Snapshot().AI
 	if current.Nickname != "新助手" || current.TimeoutSec != 30 {
 		t.Fatalf("AI 配置未更新: %+v", current)
 	}
@@ -89,10 +90,10 @@ func TestUpdateSitePersists(t *testing.T) {
 	if err := env.Service.UpdateSite(site); err != nil {
 		t.Fatalf("更新站点配置失败: %v", err)
 	}
-	if got := env.Runtime.Site().SiteInfo.Beian; got != "京ICP备00000000号" {
+	if got := env.Runtime.Snapshot().Site.SiteInfo.Beian; got != "京ICP备00000000号" {
 		t.Fatalf("备案号未更新，得到 %s", got)
 	}
-	if got := env.Runtime.Site().Seo.Description; got != "新的描述" {
+	if got := env.Runtime.Snapshot().Site.Seo.Description; got != "新的描述" {
 		t.Fatalf("站点描述未更新，得到 %s", got)
 	}
 }
@@ -115,7 +116,7 @@ func TestUpdateSiteRejectsArticleMaxTagsOutOfRange(t *testing.T) {
 			t.Fatalf("标签上限 %d 的错误码应为 site.article_invalid，得到 %v", limit, err)
 		}
 		// 拒绝之后库里不能留下这个值。
-		if got := env.Runtime.Site().Article.MaxTagsPerArticle; got == limit {
+		if got := env.Runtime.Snapshot().Site.Article.MaxTagsPerArticle; got == limit {
 			t.Fatalf("被拒绝的值 %d 仍被写入", limit)
 		}
 	}
@@ -131,7 +132,7 @@ func TestUpdateSiteAcceptsArticleMaxTagsInRange(t *testing.T) {
 		if err := env.Service.UpdateSite(site); err != nil {
 			t.Fatalf("标签上限 %d 应当被接受，得到 %v", limit, err)
 		}
-		if got := env.Runtime.Site().Article.MaxTagsPerArticle; got != limit {
+		if got := env.Runtime.Snapshot().Site.Article.MaxTagsPerArticle; got != limit {
 			t.Fatalf("标签上限未保存：期望 %d，得到 %d", limit, got)
 		}
 	}
@@ -179,7 +180,7 @@ func TestUpdateNewSectionsKeepSecretOnPlaceholder(t *testing.T) {
 	if err := env.Service.UpdateMail(conf.Mail{SecretKey: domain.SensitivePlaceholder, Region: "ap-hongkong"}); err != nil {
 		t.Fatalf("更新邮件配置失败: %v", err)
 	}
-	if got := env.Runtime.Mail(); got.SecretKey != "mail-secret" || got.Region != "ap-hongkong" {
+	if got := env.Runtime.Snapshot().Mail; got.SecretKey != "mail-secret" || got.Region != "ap-hongkong" {
 		t.Fatalf("占位符应保留原密钥、其余字段应更新，得到 %+v", got)
 	}
 
@@ -189,7 +190,7 @@ func TestUpdateNewSectionsKeepSecretOnPlaceholder(t *testing.T) {
 	if err := env.Service.UpdateStorage(conf.QiNiu{SecretKey: domain.SensitivePlaceholder, Bucket: "b2"}); err != nil {
 		t.Fatalf("更新存储配置失败: %v", err)
 	}
-	if got := env.Runtime.Storage(); got.SecretKey != "qiniu-secret" || got.Bucket != "b2" {
+	if got := env.Runtime.Snapshot().Storage; got.SecretKey != "qiniu-secret" || got.Bucket != "b2" {
 		t.Fatalf("占位符应保留原密钥、其余字段应更新，得到 %+v", got)
 	}
 }
@@ -204,7 +205,7 @@ func TestUpdateMailClearsSecretOnEmptyString(t *testing.T) {
 	if err := env.Service.UpdateMail(conf.Mail{SecretKey: ""}); err != nil {
 		t.Fatalf("更新失败: %v", err)
 	}
-	if got := env.Runtime.Mail().SecretKey; got != "" {
+	if got := env.Runtime.Snapshot().Mail.SecretKey; got != "" {
 		t.Fatalf("空字符串应能清空密钥，得到 %q", got)
 	}
 }
@@ -224,9 +225,7 @@ func TestUpdateLogPreservesProcessLevelFields(t *testing.T) {
 		Level:        "info",
 		StdoutFormat: "json",
 	}
-	if err := env.Runtime.UpdateLog(base); err != nil {
-		t.Fatalf("播种日志配置失败: %v", err)
-	}
+	env.Runtime.Set(func(cfg *sitecfg.RuntimeConfig) { cfg.Log = base })
 
 	// 管理员提交了被禁止修改的字段。
 	if err := env.Service.UpdateLog(conf.Logrus{
@@ -240,7 +239,7 @@ func TestUpdateLogPreservesProcessLevelFields(t *testing.T) {
 		t.Fatalf("更新日志配置失败: %v", err)
 	}
 
-	got := env.Runtime.Log()
+	got := env.Runtime.Snapshot().Log
 	if got.Dir != "/app/logs" || got.WALDir != "/app/logs/wal" || got.App != "blogx-api" || got.StdoutFormat != "json" {
 		t.Fatalf("进程级字段不该被后台改掉，得到 %+v", got)
 	}
@@ -273,10 +272,10 @@ func TestUpdateDecoClampsIntoRange(t *testing.T) {
 			if err := env.Service.UpdateDeco(conf.Deco{Charm: conf.Charm{Enable: true, LogoSize: c.in}}); err != nil {
 				t.Fatalf("越界值不该报错（钳位而不是 400）: %v", err)
 			}
-			if got := env.Runtime.Deco().Charm.LogoSize; got != c.want {
+			if got := env.Runtime.Snapshot().Deco.Charm.LogoSize; got != c.want {
 				t.Fatalf("落库值应为 %v，实际 %v", c.want, got)
 			}
-			if !env.Runtime.Deco().Charm.Enable {
+			if !env.Runtime.Snapshot().Deco.Charm.Enable {
 				t.Fatal("钳位不应顺手关掉总开关")
 			}
 		})
@@ -298,7 +297,7 @@ func TestUpdateDecoClampsPhysicsParams(t *testing.T) {
 		t.Fatalf("越界值不该报错（钳位而不是 400）: %v", err)
 	}
 
-	got := env.Runtime.Deco().Charm
+	got := env.Runtime.Snapshot().Deco.Charm
 	if got.RopeLength != conf.CharmRopeLengthMax {
 		t.Fatalf("rope_length 应钳到 %v，实际 %v", conf.CharmRopeLengthMax, got.RopeLength)
 	}
@@ -348,7 +347,7 @@ func TestUpdateContentFilterNormalizesAndRejectsInvalid(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("保存词表失败: %v", err)
 	}
-	got := env.Runtime.ContentFilter()
+	got := env.Runtime.Snapshot().ContentFilter
 	if len(got.Words) != 1 || got.Words[0].Word != "刷单" {
 		t.Fatalf("应只剩去空白后的 1 条词，得到 %+v", got.Words)
 	}
@@ -374,7 +373,7 @@ func TestUpdateContentFilterNormalizesAndRejectsInvalid(t *testing.T) {
 			t.Fatalf("%s 应当拒绝保存", name)
 		}
 	}
-	if after := env.Runtime.ContentFilter(); len(after.Words) != 1 || after.Words[0].Word != "刷单" {
+	if after := env.Runtime.Snapshot().ContentFilter; len(after.Words) != 1 || after.Words[0].Word != "刷单" {
 		t.Fatalf("校验失败不应改动已保存的词表，得到 %+v", after.Words)
 	}
 }
@@ -424,7 +423,7 @@ func TestUpdateContentFilterDefaultsAutoDisposeWhenBodyOmitsIt(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("保存词表失败: %v", err)
 	}
-	got := env.Runtime.ContentFilter().AutoDispose
+	got := env.Runtime.Snapshot().ContentFilter.AutoDispose
 	// 评论档不跟 block/watch 联动（文章能退回草稿，评论没有这条路），
 	// 所以缺省时它也得是独立的 release。
 	want := conf.ContentFilterAutoDispose{
@@ -451,7 +450,7 @@ func TestUpdateContentFilterKeepsExplicitReject(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("保存词表失败: %v", err)
 	}
-	got := env.Runtime.ContentFilter().AutoDispose
+	got := env.Runtime.Snapshot().ContentFilter.AutoDispose
 	if got.BlockAction != siteapp.ContentFilterActionReject || got.WatchAction != siteapp.ContentFilterActionRelease {
 		t.Fatalf("reject 应原样落库，实际 %+v", got)
 	}
@@ -463,7 +462,7 @@ func TestUpdateContentFilterKeepsExplicitReject(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("二次保存词表失败: %v", err)
 	}
-	if after := env.Runtime.ContentFilter().AutoDispose; after != got {
+	if after := env.Runtime.Snapshot().ContentFilter.AutoDispose; after != got {
 		t.Fatalf("二次保存不该改动处置口径，期望 %+v，实际 %+v", got, after)
 	}
 }
@@ -490,7 +489,7 @@ func TestUpdateContentFilterRejectsInvalidAutoDispose(t *testing.T) {
 		}
 	}
 	// 校验失败不能改动已保存的配置（env 是干净的，所以仍是零值）。
-	if after := env.Runtime.ContentFilter(); len(after.Words) != 0 {
+	if after := env.Runtime.Snapshot().ContentFilter; len(after.Words) != 0 {
 		t.Fatalf("校验失败不应改动已保存的词表，得到 %+v", after.Words)
 	}
 

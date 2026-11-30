@@ -3,7 +3,7 @@
   "minimumEntries": {
     "paths": 179,
     "operations": 223,
-    "schemas": 427
+    "schemas": 428
   },
   "addedIn": [
     {
@@ -593,6 +593,13 @@
         "conf.ContentFilterAutoDispose",
         "internal_site_adapter_http.ArticleReviewSaveRequest",
         "internal_site_adapter_http.ArticleReviewContentFilterPatch"
+      ]
+    },
+    {
+      "ticket": "runtime-config-seam",
+      "reason": "运行时配置写接缝深化（P2）：修复 PUT /site/article-review 覆盖整块 auto_dispose 的线上缺陷（只传 comment_action 会把 block_action/watch_action 抹回默认 release），新增字段级补丁形状 internal_site_adapter_http.ArticleReviewAutoDisposePatch（三个字段均为可选指针）供 ArticleReviewContentFilterPatch 引用。产物实测 179/223/427 → 179/223/428（+1 schema，零 path / operation 变化，零删除），按实测抬高基线。",
+      "schemas": [
+        "internal_site_adapter_http.ArticleReviewAutoDisposePatch"
       ]
     }
   ]

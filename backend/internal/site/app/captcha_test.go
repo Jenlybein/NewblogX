@@ -264,7 +264,7 @@ func TestUpdateCaptchaKeepsShippedDefaults(t *testing.T) {
 		t.Fatalf("保存默认配置应成功，实际: %v", err)
 	}
 	// 保存即生效：缓存里就是新值，没有"重建"这一步。
-	if got := env.Runtime.Captcha(); got != shipped {
+	if got := env.Runtime.Snapshot().Captcha; got != shipped {
 		t.Fatalf("运行时缓存应等于刚保存的配置\n期望 %+v\n实际 %+v", shipped, got)
 	}
 	// 管理端能原样读回：GET 是后台表单的初始值，读回不一致会让表单"看起来没保存"。
@@ -299,7 +299,7 @@ func TestUpdateCaptchaRejectsInvalidAndKeepsPrevious(t *testing.T) {
 	if err := env.Service.UpdateCaptcha(conf.Captcha{Width: 5000}); !apperr.IsCode(err, apperr.CodeSiteCaptchaInvalid) {
 		t.Fatalf("越界宽度应以 %s 拒绝，实际 %v", apperr.CodeSiteCaptchaInvalid, err)
 	}
-	if got := env.Runtime.Captcha(); got != previous {
+	if got := env.Runtime.Snapshot().Captcha; got != previous {
 		t.Fatalf("保存失败后缓存必须保持上一份配置\n期望 %+v\n实际 %+v", previous, got)
 	}
 }

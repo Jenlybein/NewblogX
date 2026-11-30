@@ -68,7 +68,7 @@ func TestUpdateArticleReview拒绝改动发布页字段(t *testing.T) {
 			incoming.Article.ScoreEnabled = false
 			tc.mutate(&incoming.Article)
 
-			err := env.Service.UpdateArticleReview(incoming, nil)
+			err := env.Service.UpdateArticleReview(&incoming.Article, nil)
 			if err == nil {
 				t.Fatalf("改动 %s 必须被拒绝", tc.field)
 			}
@@ -109,7 +109,7 @@ func TestUpdateArticleReview本页字段照常可改(t *testing.T) {
 	incoming.Article.SubmitDailyMax = 20
 	incoming.Article.SkipExamining = true
 
-	if err := env.Service.UpdateArticleReview(incoming, nil); err != nil {
+	if err := env.Service.UpdateArticleReview(&incoming.Article, nil); err != nil {
 		t.Fatalf("本页字段应可改，实际报错 %v", err)
 	}
 

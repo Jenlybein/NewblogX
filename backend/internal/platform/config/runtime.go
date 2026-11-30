@@ -41,8 +41,34 @@ type RuntimeConfig struct {
 	Deco          conf.Deco
 	ImageGC       conf.ImageGC
 	ContentFilter conf.ContentFilter
-	// 第 12 段：图形验证码的图形与时效参数（conf.Captcha）。
+	// 第 11 段：图形验证码的图形与时效参数及入口闸门（conf.Captcha）。
 	Captcha conf.Captcha
+}
+
+// clone 返回一份深拷贝副本，避免调用方修改切片或 map 字段时污染进程内缓存。
+func (c RuntimeConfig) clone() RuntimeConfig {
+	out := c
+	if c.AI.SceneSkills != nil {
+		out.AI.SceneSkills = make(map[string][]string, len(c.AI.SceneSkills))
+		for k, v := range c.AI.SceneSkills {
+			if v != nil {
+				out.AI.SceneSkills[k] = append([]string(nil), v...)
+			}
+		}
+	}
+	if c.Storage.Whitelist != nil {
+		out.Storage.Whitelist = append([]string(nil), c.Storage.Whitelist...)
+	}
+	if c.ContentFilter.Words != nil {
+		out.ContentFilter.Words = append([]conf.ContentFilterWord(nil), c.ContentFilter.Words...)
+	}
+	if c.ContentFilter.Whitelist != nil {
+		out.ContentFilter.Whitelist = append([]string(nil), c.ContentFilter.Whitelist...)
+	}
+	if c.ContentFilter.WhitelistPhrases != nil {
+		out.ContentFilter.WhitelistPhrases = append([]string(nil), c.ContentFilter.WhitelistPhrases...)
+	}
+	return out
 }
 
 // RuntimeConfigService 负责运行时配置的加载、缓存与更新。
@@ -61,6 +87,10 @@ type RuntimeConfigService struct {
 
 	// sealer 负责把配置里的密钥加密落库；nil 表示没配主密钥（只读历史明文）。
 	sealer *secretbox.Box
+
+	// writeMu 串行化所有写事务（Mutate），保证「加锁读现值 → 校验/归一化 → 事务落库 → 换缓存」无竞态，
+	// 同时不阻塞并发只读（Snapshot 仅持 mu.RLock）。
+	writeMu sync.Mutex
 
 	mu    sync.RWMutex
 	cache *RuntimeConfig
@@ -109,11 +139,16 @@ func LoadDefaults(configFile string) (conf.RuntimeDefaults, error) {
 
 // ── 读取 ──────────────────────────────────────────────────────
 
-// GetRuntimeConfig 返回当前生效的完整配置。
-func (s *RuntimeConfigService) GetRuntimeConfig() RuntimeConfig {
+// Snapshot 返回当前生效的完整运行时配置副本（深拷贝切片与 map 字段）。
+func (s *RuntimeConfigService) Snapshot() RuntimeConfig {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return *s.snapshotLocked()
+	return s.snapshotLocked().clone()
+}
+
+// GetRuntimeConfig 返回当前生效的完整配置。
+func (s *RuntimeConfigService) GetRuntimeConfig() RuntimeConfig {
+	return s.Snapshot()
 }
 
 // GetRuntimeSite 返回站点配置。
@@ -388,60 +423,167 @@ func (s *RuntimeConfigService) setCache(cfg *RuntimeConfig) {
 
 // ── 更新 ──────────────────────────────────────────────────────
 
+// Mutate 在写锁保护下对指定配置段执行原子「读-改-写」：
+//  1. 校验 sections 非空且全部在 sectionRegistry 登记（去重保序）；
+//  2. 在写锁内深拷贝当前配置，调用 fn(&draft) 执行校验、归一化与改写；
+//     fn 返回错误时直接中止，不触碰数据库与缓存；
+//  3. 对待写段在副本上加密密钥字段并序列化；
+//  4. 在单个数据库事务内 upsert 所有待写段；
+//  5. 事务提交后将明文 draft 原子换入内存缓存；
+//  6. 执行提交后钩子（如 log 段变更后下发 logApplier）。
+func (s *RuntimeConfigService) Mutate(sections []SectionName, fn func(*RuntimeConfig) error) error {
+	if s.db == nil {
+		return apperr.New(apperr.CodeRuntimeConfigDBMissing)
+	}
+	if len(sections) == 0 {
+		return fmt.Errorf("运行时配置：未指定待更新的配置段")
+	}
+	if fn == nil {
+		return fmt.Errorf("运行时配置：未提供更新回调")
+	}
+
+	entries := make([]sectionEntry, 0, len(sections))
+	seen := make(map[SectionName]struct{}, len(sections))
+	hasLog := false
+	for _, name := range sections {
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		entry, ok := LookupSection(string(name))
+		if !ok {
+			return fmt.Errorf("运行时配置：段 %s 未在注册表登记", name)
+		}
+		seen[name] = struct{}{}
+		entries = append(entries, entry)
+		if name == SectionLog {
+			hasLog = true
+		}
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	s.mu.RLock()
+	draft := s.snapshotLocked().clone()
+	box := s.sealer
+	logApplier := s.logApplier
+	s.mu.RUnlock()
+
+	if err := fn(&draft); err != nil {
+		return err
+	}
+
+	type pendingWrite struct {
+		name    SectionName
+		payload string
+	}
+	writes := make([]pendingWrite, 0, len(entries))
+	for _, entry := range entries {
+		persisted, err := sealSectionForStore(box, entry, draft)
+		if err != nil {
+			return err
+		}
+		raw, err := json.Marshal(persisted)
+		if err != nil {
+			return apperr.Wrap(apperr.CodeRuntimeConfigDecodeFailed, err)
+		}
+		writes = append(writes, pendingWrite{name: entry.Name, payload: string(raw)})
+	}
+
+	if err := s.db.Transaction(func(tx *gorm.DB) error {
+		for _, item := range writes {
+			if err := upsertPayload(tx, string(item.name), item.payload); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	cp := draft.clone()
+	s.cache = &cp
+	s.mu.Unlock()
+
+	if hasLog && logApplier != nil {
+		logApplier(draft.Log)
+	}
+	return nil
+}
+
 // UpdateSite 覆盖站点配置并刷新缓存。
 func (s *RuntimeConfigService) UpdateSite(site conf.Site) error {
-	return updateSection(s, SectionSite, site)
+	return s.Mutate([]SectionName{SectionSite}, func(cfg *RuntimeConfig) error {
+		cfg.Site = site
+		return nil
+	})
 }
 
 // UpdateAI 覆盖 AI 配置并刷新缓存。
 func (s *RuntimeConfigService) UpdateAI(ai conf.AI) error {
-	return updateSection(s, SectionAI, ai)
+	return s.Mutate([]SectionName{SectionAI}, func(cfg *RuntimeConfig) error {
+		cfg.AI = ai
+		return nil
+	})
 }
 
 // UpdateMail 覆盖邮件配置并刷新缓存。
 func (s *RuntimeConfigService) UpdateMail(mail conf.Mail) error {
-	return updateSection(s, SectionMail, mail)
+	return s.Mutate([]SectionName{SectionMail}, func(cfg *RuntimeConfig) error {
+		cfg.Mail = mail
+		return nil
+	})
 }
 
 // UpdateStorage 覆盖对象存储配置并刷新缓存。
 func (s *RuntimeConfigService) UpdateStorage(storage conf.QiNiu) error {
-	return updateSection(s, SectionStorage, storage)
+	return s.Mutate([]SectionName{SectionStorage}, func(cfg *RuntimeConfig) error {
+		cfg.Storage = storage
+		return nil
+	})
 }
 
 // UpdateOAuth 覆盖第三方登录配置并刷新缓存。
 func (s *RuntimeConfigService) UpdateOAuth(oauth conf.QQ) error {
-	return updateSection(s, SectionOAuth, oauth)
+	return s.Mutate([]SectionName{SectionOAuth}, func(cfg *RuntimeConfig) error {
+		cfg.OAuth = oauth
+		return nil
+	})
 }
 
 // UpdateSMS 覆盖短信通道配置并刷新缓存。
 func (s *RuntimeConfigService) UpdateSMS(sms conf.SMS) error {
-	return updateSection(s, SectionSMS, sms)
+	return s.Mutate([]SectionName{SectionSMS}, func(cfg *RuntimeConfig) error {
+		cfg.SMS = sms
+		return nil
+	})
 }
 
 // UpdateLog 覆盖日志配置并刷新缓存，并把级别下发给 logger。
 //
 // 本包不持有 logger，所以下发通过构造时注册的回调完成（见 SetLogApplier）。
 func (s *RuntimeConfigService) UpdateLog(log conf.Logrus) error {
-	if err := updateSection(s, SectionLog, log); err != nil {
-		return err
-	}
-	s.mu.RLock()
-	apply := s.logApplier
-	s.mu.RUnlock()
-	if apply != nil {
-		apply(log)
-	}
-	return nil
+	return s.Mutate([]SectionName{SectionLog}, func(cfg *RuntimeConfig) error {
+		cfg.Log = log
+		return nil
+	})
 }
 
 // UpdateDeco 覆盖装饰配置并刷新缓存。
 func (s *RuntimeConfigService) UpdateDeco(deco conf.Deco) error {
-	return updateSection(s, SectionDeco, deco)
+	return s.Mutate([]SectionName{SectionDeco}, func(cfg *RuntimeConfig) error {
+		cfg.Deco = deco
+		return nil
+	})
 }
 
 // UpdateImageGC 覆盖孤儿图回收的运行配置并刷新缓存。
 func (s *RuntimeConfigService) UpdateImageGC(imageGC conf.ImageGC) error {
-	return updateSection(s, SectionImageGC, imageGC)
+	return s.Mutate([]SectionName{SectionImageGC}, func(cfg *RuntimeConfig) error {
+		cfg.ImageGC = imageGC
+		return nil
+	})
 }
 
 // UpdateContentFilter 覆盖全站词表段并刷新缓存。
@@ -449,7 +591,10 @@ func (s *RuntimeConfigService) UpdateImageGC(imageGC conf.ImageGC) error {
 // 缓存刷新是"立即生效"的那一半；另一半（按新词表重建过滤引擎）由站点用例层在
 // 保存路径上调用，请求路径不做构建。
 func (s *RuntimeConfigService) UpdateContentFilter(contentFilter conf.ContentFilter) error {
-	return updateSection(s, SectionContentFilter, contentFilter)
+	return s.Mutate([]SectionName{SectionContentFilter}, func(cfg *RuntimeConfig) error {
+		cfg.ContentFilter = contentFilter
+		return nil
+	})
 }
 
 // UpdateCaptcha 覆盖图形验证码段并刷新缓存。
@@ -457,51 +602,24 @@ func (s *RuntimeConfigService) UpdateContentFilter(contentFilter conf.ContentFil
 // 与词表段不同，这里没有"重建"这一步：生成请求每次都按配置现值构建驱动，
 // 缓存刷新本身就是全部生效路径。
 func (s *RuntimeConfigService) UpdateCaptcha(captcha conf.Captcha) error {
-	return updateSection(s, SectionCaptcha, captcha)
+	return s.Mutate([]SectionName{SectionCaptcha}, func(cfg *RuntimeConfig) error {
+		cfg.Captcha = captcha
+		return nil
+	})
 }
 
-// updateSection 是各段更新的公共骨架：事务里 upsert 单行，提交后刷内存缓存。
-//
-// 泛型写成包级函数而不是方法：Go 的方法不能自带类型参数。
+// updateSection 是单段按段名写入的包内辅助（供注册表漏登记测试使用）。
 func updateSection[T any](s *RuntimeConfigService, name SectionName, value T) error {
-	if s.db == nil {
-		return apperr.New(apperr.CodeRuntimeConfigDBMissing)
-	}
-	// 先过注册表：漏登记必须在任何写库动作之前失败，不能留下
-	// "库里写进去了、缓存却没更新"的半状态。
-	if err := s.validateSection(name, value); err != nil {
-		return err
-	}
-	// 先加密敏感字段再序列化：库里不该出现明文密钥。
-	// 注意 value 本身保持明文 —— 下面 applySection 要拿它进缓存。
-	persisted, err := s.sealForStore(name, value)
-	if err != nil {
-		return err
-	}
-	raw, err := json.Marshal(persisted)
-	if err != nil {
-		return apperr.Wrap(apperr.CodeRuntimeConfigDecodeFailed, err)
-	}
-	if err := s.db.Transaction(func(tx *gorm.DB) error {
-		return upsertPayload(tx, string(name), string(raw))
-	}); err != nil {
-		return err
-	}
-	s.applySection(name, value)
-	return nil
-}
-
-// validateSection 在段注册表里查段名与值类型。
-func (s *RuntimeConfigService) validateSection(name SectionName, value any) error {
-	entry, ok := LookupSection(string(name))
-	if !ok {
-		return fmt.Errorf("运行时配置：段 %s 未在注册表登记", name)
-	}
-	// 用一份临时配置试应用：不触碰真实缓存，也能和 applySection 共用同一份类型判定。
-	if !entry.Apply(&RuntimeConfig{}, value) {
-		return fmt.Errorf("运行时配置：段 %s 的值类型与注册表不一致", name)
-	}
-	return nil
+	return s.Mutate([]SectionName{name}, func(cfg *RuntimeConfig) error {
+		entry, ok := LookupSection(string(name))
+		if !ok {
+			return fmt.Errorf("运行时配置：段 %s 未在注册表登记", name)
+		}
+		if !entry.Apply(cfg, value) {
+			return fmt.Errorf("运行时配置：段 %s 的值类型与注册表不一致", name)
+		}
+		return nil
+	})
 }
 
 // upsertPayload 按 name 更新或插入一行。
@@ -528,19 +646,4 @@ func upsertPayload(tx *gorm.DB, name, payload string) error {
 			Updates(map[string]any{"payload": payload, "deleted_at": nil}).Error
 	}
 	return tx.Model(&row).Updates(map[string]any{"payload": payload}).Error
-}
-
-// applySection 把刚写入的值同步进缓存；入口已由 validateSection 保证登记与类型。
-func (s *RuntimeConfigService) applySection(name SectionName, value any) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	entry, ok := LookupSection(string(name))
-	if !ok {
-		panic(fmt.Sprintf("运行时配置：段 %s 未在注册表登记（写库前应先失败）", name))
-	}
-	cfg := s.snapshotLocked()
-	if !entry.Apply(cfg, value) {
-		panic(fmt.Sprintf("运行时配置：段 %s 的值类型与注册表不一致（写库前应先失败）", name))
-	}
-	s.cache = cfg
 }

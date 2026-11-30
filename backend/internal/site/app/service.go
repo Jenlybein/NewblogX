@@ -125,18 +125,26 @@ func (s *Service) QQLoginURL() string {
 	return s.qqURL()
 }
 
+// snapshot 返回当前生效的运行时配置副本；未装配时回退零值。
+func (s *Service) snapshot() config.RuntimeConfig {
+	if s.runtime == nil {
+		return config.RuntimeConfig{}
+	}
+	return s.runtime.Snapshot()
+}
+
 // ── 公开配置 ────────────────────────────────────────────────────
 
 // PublicSite 返回公开的站点配置，并把构建版本号塞进 About.Version。
 func (s *Service) PublicSite() conf.Site {
-	site := s.runtime.Site()
+	site := s.snapshot().Site
 	site.About.Version = s.version
 	return site
 }
 
 // PublicSEO 返回 SEO 摘要。
 func (s *Service) PublicSEO() SEO {
-	site := s.runtime.Site()
+	site := s.snapshot().Site
 	return SEO{
 		ProjectTitle: site.Project.Title,
 		Icon:         site.Project.Icon,
@@ -147,7 +155,7 @@ func (s *Service) PublicSEO() SEO {
 
 // PublicAI 返回站点 AI 信息。
 func (s *Service) PublicAI() AIInfo {
-	ai := s.runtime.AI()
+	ai := s.snapshot().AI
 	return AIInfo{
 		Enable:           ai.Enable,
 		AssistantEnabled: ai.AssistantEnabled,
@@ -159,14 +167,14 @@ func (s *Service) PublicAI() AIInfo {
 
 // LoginCapabilities 返回登录方式与验证码闸门的公开快照（每次现读，不缓存）。
 //
-// 五个段各读一次：后台保存后下一次请求就该是新值，缓存住会让"刚关掉邮箱登录、
-// 读者站还在显示入口"这种状态持续到重启。
+// 一次取完整快照，保证五段读到同一时刻的一致视图。
 func (s *Service) LoginCapabilities() LoginCapabilities {
-	login := s.runtime.Site().Login
-	mailConf := s.runtime.Mail()
-	smsConf := s.runtime.SMS()
-	oauthConf := s.runtime.OAuth()
-	captchaConf := s.runtime.Captcha()
+	snap := s.snapshot()
+	login := snap.Site.Login
+	mailConf := snap.Mail
+	smsConf := snap.SMS
+	oauthConf := snap.OAuth
+	captchaConf := snap.Captcha
 
 	// 闸门按总开关合取，而不是把总开关单独发给前端。
 	// 读者站唯一要回答的问题是"这个表单画不画验证码框"；给出两个开关等于让每个
@@ -203,7 +211,7 @@ func (s *Service) AdminSite() conf.Site { return s.PublicSite() }
 // 这一段只剩站点级设置（总闸、展示信息、输入限制）：模型密钥与接口地址已经
 // 搬到 ai_provider_models 表，由 AI 模块自己的接口管理并做遮蔽。
 // 所以这里不再需要"遮蔽 + 占位符回滚"那一套。
-func (s *Service) AdminAI() conf.AI { return s.runtime.AI() }
+func (s *Service) AdminAI() conf.AI { return s.snapshot().AI }
 
 // UpdateSite 覆盖站点配置。
 //
@@ -214,10 +222,13 @@ func (s *Service) UpdateSite(site conf.Site) error {
 	if s.runtime == nil {
 		return apperr.New(apperr.CodeSiteConfigMissing)
 	}
-	if err := normalizeArticle(&site.Article, s.aiReady); err != nil {
-		return err
-	}
-	return s.runtime.UpdateSite(site)
+	return s.runtime.Mutate([]config.SectionName{config.SectionSite}, func(cfg *config.RuntimeConfig) error {
+		if err := normalizeArticle(&site.Article, s.aiReady); err != nil {
+			return err
+		}
+		cfg.Site = site
+		return nil
+	})
 }
 
 // normalizeArticle 归一化并校验 site.article 段。
@@ -319,10 +330,13 @@ func (s *Service) UpdateAI(ai conf.AI) error {
 	if s.runtime == nil {
 		return apperr.New(apperr.CodeSiteConfigMissing)
 	}
-	if err := validateAIDailyLimits(ai.DailyLimits); err != nil {
-		return err
-	}
-	return s.runtime.UpdateAI(ai)
+	return s.runtime.Mutate([]config.SectionName{config.SectionAI}, func(cfg *config.RuntimeConfig) error {
+		if err := validateAIDailyLimits(ai.DailyLimits); err != nil {
+			return err
+		}
+		cfg.AI = ai
+		return nil
+	})
 }
 
 // validateAIDailyLimits 校验七个场景的每日上限。
@@ -348,120 +362,126 @@ func validateAIDailyLimits(limits conf.DailyLimits) error {
 	return nil
 }
 
-// AdminMail 返回管理端的邮件配置，密钥用占位符遮蔽。
+// AdminMail 返回管理端的邮件配置，密钥由 sectionRegistry.Secrets 统一遮蔽。
 func (s *Service) AdminMail() conf.Mail {
-	mail := s.runtime.Mail()
-	mail.SecretKey = domain.SensitivePlaceholder
-	return mail
+	return config.MaskSecrets(s.snapshot()).Mail
 }
 
-// UpdateMail 覆盖邮件配置。
-//
-// 密钥的三种语义（占位符 = 没改 / 空串 = 真清除 / 其它 = 覆盖）由生效值模块的
-// ResolveSensitive 统一判定，不在这里再写一份分支。
+// UpdateMail 覆盖邮件配置（在写锁内对已登记密钥字段做占位符回滚）。
 func (s *Service) UpdateMail(mail conf.Mail) error {
 	if s.runtime == nil {
 		return apperr.New(apperr.CodeSiteConfigMissing)
 	}
-	mail.SecretKey = config.ResolveSensitive(mail.SecretKey, s.runtime.Mail().SecretKey)
-	return s.runtime.UpdateMail(mail)
+	return s.runtime.Mutate([]config.SectionName{config.SectionMail}, func(cfg *config.RuntimeConfig) error {
+		next := *cfg
+		next.Mail = mail
+		config.ResolveSectionSecrets(config.SectionMail, &next, cfg)
+		cfg.Mail = next.Mail
+		return nil
+	})
 }
 
-// AdminStorage 返回管理端的对象存储配置，密钥用占位符遮蔽。
+// AdminStorage 返回管理端的对象存储配置，密钥由 sectionRegistry.Secrets 统一遮蔽。
 func (s *Service) AdminStorage() conf.QiNiu {
-	storage := s.runtime.Storage()
-	storage.SecretKey = domain.SensitivePlaceholder
-	return storage
+	return config.MaskSecrets(s.snapshot()).Storage
 }
 
 // UpdateStorage 覆盖对象存储配置。
 //
-// 密钥占位符先收敛成旧值，再做字段校验：私有空间那条规则要看到真实密钥才成立。
+// 在写锁内先做密钥占位符回滚，再做字段校验：私有空间那条规则要看到真实密钥才成立。
 func (s *Service) UpdateStorage(storage conf.QiNiu) error {
 	if s.runtime == nil {
 		return apperr.New(apperr.CodeSiteConfigMissing)
 	}
-	storage.SecretKey = config.ResolveSensitive(storage.SecretKey, s.runtime.Storage().SecretKey)
-	normalized, err := NormalizeStorage(storage)
-	if err != nil {
-		return err
-	}
-	return s.runtime.UpdateStorage(normalized)
+	return s.runtime.Mutate([]config.SectionName{config.SectionStorage}, func(cfg *config.RuntimeConfig) error {
+		next := *cfg
+		next.Storage = storage
+		config.ResolveSectionSecrets(config.SectionStorage, &next, cfg)
+		normalized, err := NormalizeStorage(next.Storage)
+		if err != nil {
+			return err
+		}
+		cfg.Storage = normalized
+		return nil
+	})
 }
 
-// AdminOAuth 返回管理端的第三方登录配置，AppKey 用占位符遮蔽。
+// AdminOAuth 返回管理端的第三方登录配置，AppKey 由 sectionRegistry.Secrets 统一遮蔽。
 func (s *Service) AdminOAuth() conf.QQ {
-	oauth := s.runtime.OAuth()
-	oauth.AppKey = domain.SensitivePlaceholder
-	return oauth
+	return config.MaskSecrets(s.snapshot()).OAuth
 }
 
-// UpdateOAuth 覆盖第三方登录配置。
+// UpdateOAuth 覆盖第三方登录配置（在写锁内对已登记密钥字段做占位符回滚）。
 func (s *Service) UpdateOAuth(oauth conf.QQ) error {
 	if s.runtime == nil {
 		return apperr.New(apperr.CodeSiteConfigMissing)
 	}
-	oauth.AppKey = config.ResolveSensitive(oauth.AppKey, s.runtime.OAuth().AppKey)
-	return s.runtime.UpdateOAuth(oauth)
+	return s.runtime.Mutate([]config.SectionName{config.SectionOAuth}, func(cfg *config.RuntimeConfig) error {
+		next := *cfg
+		next.OAuth = oauth
+		config.ResolveSectionSecrets(config.SectionOAuth, &next, cfg)
+		cfg.OAuth = next.OAuth
+		return nil
+	})
 }
 
-// AdminSMS 返回管理端的短信通道配置，密钥用占位符遮蔽。
+// AdminSMS 返回管理端的短信通道配置，密钥由 sectionRegistry.Secrets 统一遮蔽。
 func (s *Service) AdminSMS() conf.SMS {
-	sms := s.runtime.SMS()
-	sms.AccessKeySecret = domain.SensitivePlaceholder
-	return sms
+	return config.MaskSecrets(s.snapshot()).SMS
 }
 
-// UpdateSMS 覆盖短信通道配置。
-//
-// 回显占位符原样提交时，用当前值覆盖回去——否则管理员只改模板号，
-// 会把密钥改成一串星号（与邮件/存储的处理一致）。
+// UpdateSMS 覆盖短信通道配置（在写锁内对已登记密钥字段做占位符回滚）。
 func (s *Service) UpdateSMS(sms conf.SMS) error {
 	if s.runtime == nil {
 		return apperr.New(apperr.CodeSiteConfigMissing)
 	}
-	sms.AccessKeySecret = config.ResolveSensitive(sms.AccessKeySecret, s.runtime.SMS().AccessKeySecret)
-	return s.runtime.UpdateSMS(sms)
+	return s.runtime.Mutate([]config.SectionName{config.SectionSMS}, func(cfg *config.RuntimeConfig) error {
+		next := *cfg
+		next.SMS = sms
+		config.ResolveSectionSecrets(config.SectionSMS, &next, cfg)
+		cfg.SMS = next.SMS
+		return nil
+	})
 }
 
 // AdminLog 返回管理端的日志配置。
-func (s *Service) AdminLog() conf.Logrus { return s.runtime.Log() }
+func (s *Service) AdminLog() conf.Logrus { return s.snapshot().Log }
 
 // UpdateLog 覆盖日志配置，但**只接受可以在后台改的那部分**。
 //
-// App / Dir / WALDir / StdoutFormat 是进程级配置：日志写到哪个目录、
-// 用什么格式、服务名是什么，都由部署时的 settings.yaml 决定。
-// 让后台改它们会出两种事故：
-//   - 改了 Dir 而清理任务仍按旧目录算保留窗口，等于日志无人清理；
-//   - 改了 Dir 之后容器里的路径不存在，写入直接失败，而失败日志也一起消失。
-//
-// 所以这几个字段一律用当前值覆盖回去，前端即使提交了也不生效。
+// App / Dir / WALDir / StdoutFormat 是进程级配置：在写锁内用当前值覆盖回去，
+// 避免并发写竞态，前端即使提交了也不生效。
 func (s *Service) UpdateLog(log conf.Logrus) error {
 	if s.runtime == nil {
 		return apperr.New(apperr.CodeSiteConfigMissing)
 	}
-	current := s.runtime.Log()
-	log.App = current.App
-	log.Dir = current.Dir
-	log.WALDir = current.WALDir
-	log.StdoutFormat = current.StdoutFormat
-	return s.runtime.UpdateLog(log)
+	return s.runtime.Mutate([]config.SectionName{config.SectionLog}, func(cfg *config.RuntimeConfig) error {
+		log.App = cfg.Log.App
+		log.Dir = cfg.Log.Dir
+		log.WALDir = cfg.Log.WALDir
+		log.StdoutFormat = cfg.Log.StdoutFormat
+		cfg.Log = log
+		return nil
+	})
 }
 
 // PublicDeco 返回读者站要的装饰配置。
 //
 // 这段没有任何敏感字段，所以公开读与管理读返回同一份。
-func (s *Service) PublicDeco() conf.Deco { return s.runtime.Deco() }
+func (s *Service) PublicDeco() conf.Deco { return s.snapshot().Deco }
 
 // AdminImageGC 返回管理端的孤儿图回收运行配置。
-func (s *Service) AdminImageGC() conf.ImageGC { return s.runtime.ImageGC() }
+func (s *Service) AdminImageGC() conf.ImageGC { return s.snapshot().ImageGC }
 
 // UpdateImageGC 覆盖孤儿图回收运行配置。
 func (s *Service) UpdateImageGC(imageGC conf.ImageGC) error {
 	if s.runtime == nil {
 		return apperr.New(apperr.CodeSiteConfigMissing)
 	}
-	return s.runtime.UpdateImageGC(imageGC)
+	return s.runtime.Mutate([]config.SectionName{config.SectionImageGC}, func(cfg *config.RuntimeConfig) error {
+		cfg.ImageGC = imageGC
+		return nil
+	})
 }
 
 // AdminDeco 返回管理端的装饰配置。
@@ -470,7 +490,7 @@ func (s *Service) AdminDeco() conf.Deco { return s.PublicDeco() }
 // AdminContentFilter 返回管理端的全站词表段（ADR-0032）。
 //
 // 这一段没有任何公开读：词表只给后台，读者站不会拿到它，匿名端点也不返回。
-func (s *Service) AdminContentFilter() conf.ContentFilter { return s.runtime.ContentFilter() }
+func (s *Service) AdminContentFilter() conf.ContentFilter { return s.snapshot().ContentFilter }
 
 // SetContentFilterChangedHook 登记"词表保存之后"的回调。
 //
@@ -481,62 +501,107 @@ func (s *Service) SetContentFilterChangedHook(fn func(conf.ContentFilter)) {
 	s.contentFilterChanged = fn
 }
 
-// UpdateArticleReview 是「文章审核设置」两个子页的聚合写入口（2026-11-28）。
+// AutoDisposePatch 是 content_filter.auto_dispose 的字段级补丁：nil 表示保留现值。
+type AutoDisposePatch struct {
+	BlockAction   *string
+	WatchAction   *string
+	CommentAction *string
+}
+
+// ContentFilterPatch 是 content_filter 段的字段级补丁：nil 表示保留现值。
 //
-// 为什么需要它：审核规则页写 site.article 段，关键词命中处理页写 content_filter
-// 段的 auto_dispose —— 一页两段、两页共用同一个端点。让前端各自去发两个既有端点
-// 也可以，但那样「保存成功」这件事就被拆成两次网络往返，且中间失败会留下半套配置。
+// PUT /site/content_filter、PUT /site/article-review 与 CLI 词表导入共用同一份补丁语义，
+// 避免某条写路径漏字段导致清零或绕过归一化。
+type ContentFilterPatch struct {
+	Words            *[]conf.ContentFilterWord
+	Whitelist        *[]string
+	WhitelistPhrases *[]string
+	RetainDays       *int
+	AutoDispose      *AutoDisposePatch
+}
+
+// applyContentFilterPatch 把字段级补丁叠到现值上，并统一走 normalizeContentFilter。
+func applyContentFilterPatch(current conf.ContentFilter, patch ContentFilterPatch) (conf.ContentFilter, error) {
+	merged := current
+	if patch.Words != nil {
+		merged.Words = *patch.Words
+	}
+	if patch.Whitelist != nil {
+		merged.Whitelist = *patch.Whitelist
+	}
+	if patch.WhitelistPhrases != nil {
+		merged.WhitelistPhrases = *patch.WhitelistPhrases
+	}
+	if patch.RetainDays != nil {
+		merged.RetainDays = *patch.RetainDays
+	}
+	if patch.AutoDispose != nil {
+		if patch.AutoDispose.BlockAction != nil {
+			merged.AutoDispose.BlockAction = *patch.AutoDispose.BlockAction
+		}
+		if patch.AutoDispose.WatchAction != nil {
+			merged.AutoDispose.WatchAction = *patch.AutoDispose.WatchAction
+		}
+		if patch.AutoDispose.CommentAction != nil {
+			merged.AutoDispose.CommentAction = *patch.AutoDispose.CommentAction
+		}
+	}
+	return normalizeContentFilter(merged)
+}
+
+// UpdateArticleReview 是「文章审核设置」两个子页的聚合写入口（ADR-0037）。
 //
-// 这里不做跨段事务（运行时配置服务是两段各自写的），但**先校验后写**：两段都先
-// 归一化，任何一段不合法就一个字节都不写。「半保存」因此只可能发生在第二段写库时
-// 存储层故障（几乎不可能，且日志会点名），而不是发生在最常见的「填错了值」上。
-//
-// contentFilter 为 nil 表示这次只改审核规则（关键词命中处理子页才传它）。
-func (s *Service) UpdateArticleReview(site conf.Site, contentFilter *conf.ContentFilter) error {
+// article 与 autoDispose 均为可选，至少传一项。两段在同一次 Mutate 事务内完成
+// 「加锁读现值 → 校验与归一化 → 同事务写库 → 刷缓存」，任何一段不合法或落库失败
+// 都不会留下半套配置；只传 autoDispose 时按字段级补丁合并，不抹掉未传的处置档位。
+func (s *Service) UpdateArticleReview(article *siteconf.Article, autoDispose *AutoDisposePatch) error {
 	if s.runtime == nil {
 		return apperr.New(apperr.CodeSiteConfigMissing)
 	}
-
-	if err := normalizeArticle(&site.Article, s.aiReady); err != nil {
-		return err
+	if article == nil && autoDispose == nil {
+		return apperr.NewWithMessage(apperr.CodeSiteArticleInvalid,
+			"请求体里 article 与 content_filter 至少要有一段")
 	}
 
-	// 归属白名单（spec §6.1）：这个端点只该改「审核规则」页拥有的字段。
-	//
-	// 请求体里 article 是**整段**结构（read-modify-write），所以它天然带着
-	// 「文章发布」页的四个字段（谁能发、谁能存草稿、过滤非管理员、标签上限）。
-	// 不校验的话，一次"审核规则页保存"就可能把兄弟页刚改的发布策略写回旧值 ——
-	// 前端确实只覆盖自己的字段，但后端不能靠前端守规矩（这条端点也对外开放）。
-	//
-	// 判据是"与现值逐字段比对"，不是"看请求里有没有出现"：整段结构永远带全字段，
-	// 区分不了"没传"与"传了同样的值"，而后者本来就该允许（幂等保存）。
-	if err := ensureArticleReviewOwnsOnlyOwnFields(s.runtime.Site().Article, site.Article); err != nil {
-		return err
+	sections := make([]config.SectionName, 0, 2)
+	if article != nil {
+		sections = append(sections, config.SectionSite)
+	}
+	if autoDispose != nil {
+		sections = append(sections, config.SectionContentFilter)
 	}
 
-	var normalizedFilter conf.ContentFilter
-	if contentFilter != nil {
-		normalized, err := normalizeContentFilter(*contentFilter)
-		if err != nil {
-			return err
+	var updatedFilter conf.ContentFilter
+	if err := s.runtime.Mutate(sections, func(cfg *config.RuntimeConfig) error {
+		if article != nil {
+			nextArticle := *article
+			if err := normalizeArticle(&nextArticle, s.aiReady); err != nil {
+				return err
+			}
+			// 归属白名单（spec §6.1）：在写锁内与最新 site.article 逐字段比对，
+			// 拒绝改动「文章发布」页拥有的四个字段。
+			if err := ensureArticleReviewOwnsOnlyOwnFields(cfg.Site.Article, nextArticle); err != nil {
+				return err
+			}
+			cfg.Site.Article = nextArticle
 		}
-		normalizedFilter = normalized
+		if autoDispose != nil {
+			normalized, err := applyContentFilterPatch(cfg.ContentFilter, ContentFilterPatch{
+				AutoDispose: autoDispose,
+			})
+			if err != nil {
+				return err
+			}
+			cfg.ContentFilter = normalized
+			updatedFilter = normalized
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 
-	// 两段都校验通过之后才开始写。顺序固定：先写 site（审核规则是主），
-	// 再写 content_filter —— 如果第二段失败，第一段已落库但它是**合法值**，
-	// 不会留下不可解释的状态，只是这次保存没完成（前端会收到错误并可重试）。
-	if err := s.runtime.UpdateSite(site); err != nil {
-		return err
-	}
-	if contentFilter == nil {
-		return nil
-	}
-	if err := s.runtime.UpdateContentFilter(normalizedFilter); err != nil {
-		return err
-	}
-	if s.contentFilterChanged != nil {
-		s.contentFilterChanged(normalizedFilter)
+	if autoDispose != nil && s.contentFilterChanged != nil {
+		s.contentFilterChanged(updatedFilter)
 	}
 	return nil
 }
@@ -565,6 +630,29 @@ func ensureArticleReviewOwnsOnlyOwnFields(current, incoming siteconf.Article) er
 	return nil
 }
 
+// PatchContentFilter 按字段级补丁更新全站词表段（缺省字段保留现值）并重建过滤引擎。
+func (s *Service) PatchContentFilter(patch ContentFilterPatch) error {
+	if s.runtime == nil {
+		return apperr.New(apperr.CodeSiteConfigMissing)
+	}
+	var updated conf.ContentFilter
+	if err := s.runtime.Mutate([]config.SectionName{config.SectionContentFilter}, func(cfg *config.RuntimeConfig) error {
+		normalized, err := applyContentFilterPatch(cfg.ContentFilter, patch)
+		if err != nil {
+			return err
+		}
+		cfg.ContentFilter = normalized
+		updated = normalized
+		return nil
+	}); err != nil {
+		return err
+	}
+	if s.contentFilterChanged != nil {
+		s.contentFilterChanged(updated)
+	}
+	return nil
+}
+
 // UpdateContentFilter 覆盖全站词表段。
 //
 // 保存前先在用例层把词条整理干净（去空白、去重、校验档位与类目）：词表是唯一写入口，
@@ -574,15 +662,20 @@ func (s *Service) UpdateContentFilter(contentFilter conf.ContentFilter) error {
 	if s.runtime == nil {
 		return apperr.New(apperr.CodeSiteConfigMissing)
 	}
-	normalized, err := normalizeContentFilter(contentFilter)
-	if err != nil {
-		return err
-	}
-	if err := s.runtime.UpdateContentFilter(normalized); err != nil {
+	var updated conf.ContentFilter
+	if err := s.runtime.Mutate([]config.SectionName{config.SectionContentFilter}, func(cfg *config.RuntimeConfig) error {
+		normalized, err := normalizeContentFilter(contentFilter)
+		if err != nil {
+			return err
+		}
+		cfg.ContentFilter = normalized
+		updated = normalized
+		return nil
+	}); err != nil {
 		return err
 	}
 	if s.contentFilterChanged != nil {
-		s.contentFilterChanged(normalized)
+		s.contentFilterChanged(updated)
 	}
 	return nil
 }
@@ -607,21 +700,10 @@ func normalizeContentFilter(contentFilter conf.ContentFilter) (conf.ContentFilte
 		return conf.ContentFilter{}, apperr.Wrap(apperr.CodeSiteContentFilterInvalid, err)
 	}
 
-	out := conf.ContentFilter{
-		Words:            make([]conf.ContentFilterWord, 0, len(normalized)),
-		Whitelist:        contentfilter.NormalizeWhitelist(contentFilter.Whitelist),
-		WhitelistPhrases: contentfilter.NormalizeWhitelist(contentFilter.WhitelistPhrases),
-		RetainDays:       normalizeRetainDays(contentFilter.RetainDays),
-	}
-	// 处置口径必须显式写进结果：out 是**逐字段手写的字面量**，漏一项就等于
-	// 每次在后台保存词表都把它静默清零（"改一次词表，自动处置就悄悄变回默认"）。
-	// 这类漏项不会报错、不会红测试，只会在某次保存之后才被发现，所以这里
-	// 有专门的回归用例（TestUpdateContentFilterDefaultsAutoDisposeWhenBodyOmitsIt）。
-	trimmedDispose, err := normalizeAutoDispose(contentFilter.AutoDispose)
-	if err != nil {
-		return conf.ContentFilter{}, err
-	}
-	out.AutoDispose = trimmedDispose
+	// 从入参整份拷贝（与 NormalizeCaptcha / NormalizeStorage 一致），
+	// 避免新增字段时因手写字面量漏项而被静默清零。
+	out := contentFilter
+	out.Words = make([]conf.ContentFilterWord, 0, len(normalized))
 	for _, entry := range normalized {
 		out.Words = append(out.Words, conf.ContentFilterWord{
 			Word:     entry.Word,
@@ -629,6 +711,15 @@ func normalizeContentFilter(contentFilter conf.ContentFilter) (conf.ContentFilte
 			Category: string(entry.Category),
 		})
 	}
+	out.Whitelist = contentfilter.NormalizeWhitelist(contentFilter.Whitelist)
+	out.WhitelistPhrases = contentfilter.NormalizeWhitelist(contentFilter.WhitelistPhrases)
+	out.RetainDays = normalizeRetainDays(contentFilter.RetainDays)
+
+	trimmedDispose, err := normalizeAutoDispose(contentFilter.AutoDispose)
+	if err != nil {
+		return conf.ContentFilter{}, err
+	}
+	out.AutoDispose = trimmedDispose
 	return out, nil
 }
 
@@ -765,7 +856,10 @@ func (s *Service) UpdateDeco(deco conf.Deco) error {
 	if s.runtime == nil {
 		return apperr.New(apperr.CodeSiteConfigMissing)
 	}
-	return s.runtime.UpdateDeco(deco.Normalize())
+	return s.runtime.Mutate([]config.SectionName{config.SectionDeco}, func(cfg *config.RuntimeConfig) error {
+		cfg.Deco = deco.Normalize()
+		return nil
+	})
 }
 
 // ── 轮播图 ──────────────────────────────────────────────────────

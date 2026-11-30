@@ -162,3 +162,102 @@ func TestLegacyPlaintextStillReadableAfterUpgrade(t *testing.T) {
 		t.Fatalf("历史明文应可读，实际 %q", got)
 	}
 }
+
+func TestMaskAndResolveAllRegisteredSecrets(t *testing.T) {
+	current := RuntimeConfig{
+		Mail:    conf.Mail{SecretKey: "mail-secret"},
+		Storage: conf.QiNiu{SecretKey: "storage-secret"},
+		OAuth:   conf.QQ{AppKey: "oauth-secret"},
+		SMS:     conf.SMS{AccessKeySecret: "sms-secret"},
+	}
+	masked := MaskSecrets(current)
+
+	// 所有已登记密钥字段必须被遮蔽，且用占位符回写必须还原原明文、空串必须清空。
+	secretSections := 0
+	for _, entry := range RegisteredSections() {
+		if len(entry.Secrets) == 0 {
+			continue
+		}
+		secretSections++
+		for _, sf := range entry.Secrets {
+			if got := *sf.Ptr(&masked); got != SensitivePlaceholder {
+				t.Fatalf("%s 未被遮蔽，实际 %q", sf.Label, got)
+			}
+			// 占位符 → 保留原明文
+			incomingKeep := masked.clone()
+			ResolveSectionSecrets(entry.Name, &incomingKeep, &current)
+			if got, want := *sf.Ptr(&incomingKeep), *sf.Ptr(&current); got != want {
+				t.Fatalf("%s 占位符应保留 %q，实际 %q", sf.Label, want, got)
+			}
+			// 空串 → 真清除
+			incomingClear := current.clone()
+			*sf.Ptr(&incomingClear) = ""
+			ResolveSectionSecrets(entry.Name, &incomingClear, &current)
+			if got := *sf.Ptr(&incomingClear); got != "" {
+				t.Fatalf("%s 空串应清空，实际 %q", sf.Label, got)
+			}
+		}
+	}
+	if secretSections != 4 {
+		t.Fatalf("应登记 4 个含密钥段（mail/storage/oauth/sms），实际 %d", secretSections)
+	}
+}
+
+func TestMutateAtomicMultiSectionAndRollback(t *testing.T) {
+	svc, db := newTestService(t, conf.RuntimeDefaults{})
+	if err := svc.InitRuntimeConfig(); err != nil {
+		t.Fatalf("初始化失败: %v", err)
+	}
+
+	// 1) 同事务写两段：site + content_filter 同时落库并刷缓存。
+	if err := svc.Mutate([]SectionName{SectionSite, SectionContentFilter}, func(cfg *RuntimeConfig) error {
+		cfg.Site.SiteInfo.Beian = "粤ICP备999号"
+		cfg.ContentFilter.RetainDays = 120
+		return nil
+	}); err != nil {
+		t.Fatalf("双段原子写失败: %v", err)
+	}
+	if got := svc.Snapshot(); got.Site.SiteInfo.Beian != "粤ICP备999号" || got.ContentFilter.RetainDays != 120 {
+		t.Fatalf("双段缓存未同步更新: %+v", got)
+	}
+
+	// 2) 回调报错：两段都不改缓存、不写库。
+	err := svc.Mutate([]SectionName{SectionSite, SectionContentFilter}, func(cfg *RuntimeConfig) error {
+		cfg.Site.SiteInfo.Beian = "should-not-persist"
+		cfg.ContentFilter.RetainDays = 7
+		return apperrForTest()
+	})
+	if err == nil {
+		t.Fatal("回调返回错误时 Mutate 必须失败")
+	}
+	if got := svc.Snapshot(); got.Site.SiteInfo.Beian != "粤ICP备999号" || got.ContentFilter.RetainDays != 120 {
+		t.Fatalf("失败后缓存被污染: %+v", got)
+	}
+
+	// 3) 加密失败（无主密钥）：site 虽无密钥，但同事务里的 mail 加密失败 → 两段都不落库、不改缓存。
+	svc.SetSealer(nil)
+	err = svc.Mutate([]SectionName{SectionSite, SectionMail}, func(cfg *RuntimeConfig) error {
+		cfg.Site.SiteInfo.Beian = "half-written"
+		cfg.Mail.SecretKey = "plain-without-key"
+		return nil
+	})
+	if err == nil {
+		t.Fatal("缺少主密钥时 Mutate 必须失败")
+	}
+	if got := svc.Snapshot(); got.Site.SiteInfo.Beian != "粤ICP备999号" || got.Mail.SecretKey != "" {
+		t.Fatalf("加密失败后两段缓存都应保持原状: %+v", got)
+	}
+	var siteRow runtimeConfigRow
+	if err := db.Where("name = ?", string(SectionSite)).Take(&siteRow).Error; err != nil {
+		t.Fatalf("读 site 行失败: %v", err)
+	}
+	if strings.Contains(siteRow.Payload, "half-written") {
+		t.Fatalf("加密失败后 site 不应写入库: %s", siteRow.Payload)
+	}
+}
+
+func apperrForTest() error { return &testErr{} }
+
+type testErr struct{}
+
+func (*testErr) Error() string { return "boom" }

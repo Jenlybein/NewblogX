@@ -157,3 +157,64 @@ func TestUpdateArticleReviewSectionRejectsEmptyContentFilter(t *testing.T) {
 		t.Fatalf("content_filter 里只有 auto_dispose 可写，空对象必须被拒绝：%s", body)
 	}
 }
+
+// TestUpdateArticleReviewSectionPartialAutoDisposeKeepsOtherActions 钉住聚合端点对
+// auto_dispose 的字段级补丁语义：只传 comment_action 时，已有的 block_action 与
+// watch_action 必须原样保留，不能被整段覆盖回默认 release。
+func TestUpdateArticleReviewSectionPartialAutoDisposeKeepsOtherActions(t *testing.T) {
+	t.Parallel()
+
+	r, svc := newReviewRouter(t)
+	if err := svc.UpdateContentFilter(conf.ContentFilter{
+		Words:      []conf.ContentFilterWord{{Word: "冰毒", Tier: "block", Category: "drugs"}},
+		RetainDays: 180,
+		AutoDispose: conf.ContentFilterAutoDispose{
+			BlockAction:   conf.ContentFilterActionReject,
+			WatchAction:   conf.ContentFilterActionDraft,
+			CommentAction: conf.ContentFilterActionRelease,
+		},
+	}); err != nil {
+		t.Fatalf("预置 content_filter 失败: %v", err)
+	}
+
+	status, code, body := putReview(t, r, `{"content_filter": {"auto_dispose": {"comment_action": "reject"}}}`)
+	if status != http.StatusOK || code != 0 {
+		t.Fatalf("只改 comment_action 应成功：status=%d code=%d body=%s", status, code, body)
+	}
+
+	got := svc.AdminContentFilter()
+	if got.AutoDispose.CommentAction != conf.ContentFilterActionReject {
+		t.Fatalf("comment_action 应更新为 reject，实际 %+v", got.AutoDispose)
+	}
+	if got.AutoDispose.BlockAction != conf.ContentFilterActionReject ||
+		got.AutoDispose.WatchAction != conf.ContentFilterActionDraft {
+		t.Fatalf("未传的 block_action / watch_action 应保留现值 reject/draft，实际 %+v", got.AutoDispose)
+	}
+	if len(got.Words) != 1 || got.RetainDays != 180 {
+		t.Fatalf("词表与保留天数应原样保留，实际 words=%d retain=%d", len(got.Words), got.RetainDays)
+	}
+}
+
+// TestUpdateArticleReviewSectionAtomicOnValidationFailure 钉住两段同事务原子性：
+// article 合法但 auto_dispose 非法时，site 与 content_filter 都不得改动。
+func TestUpdateArticleReviewSectionAtomicOnValidationFailure(t *testing.T) {
+	t.Parallel()
+
+	r, svc := newReviewRouter(t)
+	beforeSite := svc.AdminSite()
+	beforeFilter := svc.AdminContentFilter()
+
+	status, code, body := putReview(t, r, `{
+		"article": {"score_enabled": false, "ai_compliance_enabled": true, "ai_failure_action": "manual"},
+		"content_filter": {"auto_dispose": {"watch_action": "reject"}}
+	}`)
+	if status == http.StatusOK && code == 0 {
+		t.Fatalf("观察档 reject 必须被拒绝，实际成功：%s", body)
+	}
+	if svc.AdminSite().Article.ScoreEnabled != beforeSite.Article.ScoreEnabled {
+		t.Fatal("content_filter 校验失败时 site.article 不得被写入")
+	}
+	if svc.AdminContentFilter().AutoDispose != beforeFilter.AutoDispose {
+		t.Fatal("校验失败时 content_filter.auto_dispose 不得被写入")
+	}
+}

@@ -24,8 +24,8 @@ func (e *EffectiveConfig) Storage() conf.QiNiu {
 // 本包是「此刻生效值」的唯一模块（#284）：
 //
 //   - 默认值与合法范围：DefaultChatWindowSec / DefaultChatDailyMax / NormalizeChatRate；
-//   - 补种与现读：RuntimeConfigService（registry.go 的九段登记 + runtime.go 的
-//     LoadDefaults / seedMissing / GetRuntimeXxx + merge.go 的深度合并）；
+//   - 补种与现读：RuntimeConfigService（registry.go 的十一段登记 + runtime.go 的
+//     LoadDefaults / seedMissing / Snapshot / Mutate / GetRuntimeXxx + merge.go 的深度合并）；
 //   - 敏感字段占位符：SensitivePlaceholder / ResolveSensitive；
 //   - 段注册：RegisteredSections / LookupSection（#283 的唯一事实，这里只消费）。
 //
@@ -208,7 +208,7 @@ const SensitivePlaceholder = "******"
 //   - 空串 = 真清除（管理员要能撤销一个已泄露的密钥）；
 //   - 其它字符串 = 覆盖。
 //
-// 三种语义只在这里判定一次，管理端三个密钥字段不再各写一份分支。
+// 三种语义只在这里判定一次，各含密钥段通过 sectionRegistry.Secrets + ResolveSectionSecrets 统一消费。
 func ResolveSensitive(incoming, current string) string {
 	if incoming == SensitivePlaceholder {
 		return current
@@ -302,7 +302,7 @@ func (e *EffectiveConfig) Article() siteconf.Article {
 	return e.store.GetRuntimeArticle()
 }
 
-// SectionNames 返回九段登记项的名字（复用 #283 的 RegisteredSections 外部行为）。
+// SectionNames 返回十一段登记项的名字（复用 #283 的 RegisteredSections 外部行为）。
 func (e *EffectiveConfig) SectionNames() []SectionName {
 	entries := RegisteredSections()
 	out := make([]SectionName, 0, len(entries))

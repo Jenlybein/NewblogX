@@ -1,6 +1,7 @@
 package router
 
 import (
+	analyticshttp "myblogx/internal/analytics/adapter/http"
 	authhttp "myblogx/internal/auth/adapter/http"
 	mw "myblogx/internal/platform/http/middleware"
 	userhttp "myblogx/internal/user/adapter/http"
@@ -8,36 +9,30 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// authHandler 是认证模块的 HTTP 处理器，由 app.WireUser 在启动时注入。
-//
-// 与 article 同一套路：路由文件不再自己 new 处理器，装配职责集中在 app 层。
-var (
-	authHandler *authhttp.Handler
-	userHandler *userhttp.Handler
-)
-
-// SetAuthHandler 注入认证处理器。
-func SetAuthHandler(h *authhttp.Handler) { authHandler = h }
-
-// SetUserHandler 注入用户模块处理器。
-func SetUserHandler(h *userhttp.Handler) { userHandler = h }
-
 // UserRouter 注册用户与认证路由。
 //
 // 认证、用户资料、管理端、登录日志分别来自 internal/auth、internal/user、internal/analytics。
-func UserRouter(r *gin.RouterGroup, runtimeMw mw.Runtime) {
-	if authHandler == nil {
-		panic("router: 认证处理器未注入（应在 app.WireUser 中调用 SetAuthHandler）")
+func UserRouter(
+	r *gin.RouterGroup,
+	runtimeMw mw.Runtime,
+	auth *authhttp.Handler,
+	profile *userhttp.Handler,
+	analytics *analyticshttp.Handler,
+) {
+	if auth == nil {
+		panic("router: 认证处理器未注入（应经 router.Handlers.Auth 显式传入）")
 	}
-	if userHandler == nil {
-		panic("router: 用户处理器未注入（应在 app.WireUser 中调用 SetUserHandler）")
+	if profile == nil {
+		panic("router: 用户处理器未注入（应经 router.Handlers.User 显式传入）")
+	}
+	if analytics == nil {
+		panic("router: 统计处理器未注入（应经 router.Handlers.Analytics 显式传入）")
 	}
 
 	Group := r.Group("users")
 	authGroup := Group.Group("", runtimeMw.AuthMiddleware)
 	adminGroup := authGroup.Group("", mw.AdminMiddleware)
 
-	auth := authHandler
 	// 图形验证码按**入口**单独挂闸门（第 12 段 / ADR-0033）：发码卡成本、登录卡爆破，
 	// 两者被滥用的方式不同，所以各自有一个开关，而不是共用一个"全部校验"。
 	Group.POST("email/verify", mw.CaptchaGate(mw.CaptchaScopeEmailVerify), auth.SendEmail)
@@ -62,7 +57,6 @@ func UserRouter(r *gin.RouterGroup, runtimeMw mw.Runtime) {
 	authGroup.GET("sessions", auth.Sessions)
 	authGroup.DELETE("sessions/:id", auth.DeleteSession)
 
-	profile := userHandler
 	authGroup.GET("detail", profile.Detail)
 	Group.GET("base", runtimeMw.OptionalAuthMiddleware, profile.BaseInfo)
 	// 公开用户搜索：顶栏搜索的「用户」分栏，匿名可读。
@@ -73,7 +67,6 @@ func UserRouter(r *gin.RouterGroup, runtimeMw mw.Runtime) {
 	adminGroup.POST("admin/unmute", mw.CaptureLog(mw.ReqBody), profile.AdminUnmute)
 
 	// 登录日志归 analytics 模块（S4.9）。
-	analytics := mustAnalyticsHandler()
 	adminGroup.GET("login/log", analytics.UserLoginLogList)
 
 	adminGroup.POST("admin", profile.AdminCreate)

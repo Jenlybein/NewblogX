@@ -27,12 +27,9 @@ package router_test
 // 那边负责判据，两者缺一不可。
 
 import (
-	"io"
 	"sort"
 	"strings"
 	"testing"
-
-	"github.com/gin-gonic/gin"
 
 	"myblogx/internal/platform/http/middleware"
 	"myblogx/internal/platform/http/router"
@@ -40,12 +37,9 @@ import (
 
 // adminRouteTemplates 是所有「必须只有管理员能访问」的路由模板（gin 的 `:param` 形式）。
 //
-// 这份清单与 adminOnly 的区别：adminOnly 是**行为探针**能真发的无参数路径；
-// 这里是**注册级分类**，带参数的详情接口（`/api/logs/runtime/:id` 等）也必须登记，
-// 否则它们就成了扫描不到的暗角。
-//
-// 新增后台路由时，把它加进这里，并在 adminOnly 里补一条可探测的无参数等价路由
-// （或说明为什么只能带参数）。
+// 这是注册级分类与行为探针共用的人工评审清单（单一事实）：`admin_gate_test.go` 直接从
+// 本清单派生每一条探测请求（`:param` 物化为 `1`、`*wild` 物化为 `sample`），含参数路由
+// 同样被真实探测。新增后台路由时只需加进这里一处。
 var adminRouteTemplates = []string{
 	// 驳回原因的固定列表：审核员驳回时用它渲染下拉，属后台接口。
 	"GET /api/article-review/reasons",
@@ -332,10 +326,7 @@ var userRouteTemplates = []string{
 
 func registeredRoutes(t *testing.T) []string {
 	t.Helper()
-	gin.SetMode(gin.TestMode)
-	gin.DefaultErrorWriter = io.Discard
-	injectZeroHandlers()
-	engine := router.NewEngine(middleware.RuntimeOptions{Verifier: userTokenVerifier{}}, nil, injectZeroHandlers())
+	engine := router.NewEngine(middleware.RuntimeOptions{Verifier: userTokenVerifier{}}, nil, zeroHandlers())
 	out := make([]string, 0, len(engine.Routes()))
 	for _, r := range engine.Routes() {
 		out = append(out, strings.ToUpper(r.Method)+" "+r.Path)
@@ -350,6 +341,7 @@ func registeredRoutes(t *testing.T) []string {
 // 这就是"缺一条即红"：新加一条 /api/xxx 管理端点却忘了归类，这里立刻失败；
 // 把一条已删的路由留在清单里也会失败（清单不会腐化）。
 func TestEveryRegisteredRouteIsClassified(t *testing.T) {
+	t.Parallel()
 	admin := map[string]struct{}{}
 	for _, r := range adminRouteTemplates {
 		if _, dup := admin[r]; dup {
@@ -394,21 +386,17 @@ func TestEveryRegisteredRouteIsClassified(t *testing.T) {
 	}
 }
 
-// TestAdminTemplatesHaveBehaviourProbes 保证"归类为管理员"的无参数路由都真的被
-// 行为探针发过一次请求（清单与探针不能各说各话）。带 :param 的模板跳过 —— 它们
-// 与各自的列表接口在同一个 adminGroup 里注册，字面量探测会先在路由层 404。
+// TestAdminTemplatesHaveBehaviourProbes 保证 adminRouteTemplates 里的每一条模板
+// （含带 :param / *wild 的路径）都能物化成不含占位符的真实探测路径。
+// 行为探针（TestAdminRoutesRejectOrdinaryUser）直接遍历同一份清单，不再跳过参数路由。
 func TestAdminTemplatesHaveBehaviourProbes(t *testing.T) {
-	probed := map[string]struct{}{}
-	for _, c := range adminOnly {
-		probed[strings.ToUpper(c.method)+" "+c.path] = struct{}{}
-	}
-	for _, r := range adminRouteTemplates {
-		if strings.Contains(r, ":") || strings.Contains(r, "*") {
-			continue
-		}
-		if _, ok := probed[r]; !ok {
-			t.Fatalf("管理员路由 %q 归类了但没有行为探针：请把它加进 adminOnly，"+
-				"让普通用户令牌真的被挡一次（而不是只在清单上写一行）", r)
+	t.Parallel()
+
+	for _, tmpl := range adminRouteTemplates {
+		_, pathTmpl := parseRouteTemplate(t, tmpl)
+		probePath := materializeProbePath(pathTmpl)
+		if strings.ContainsAny(probePath, ":*") {
+			t.Fatalf("管理员路由 %q 物化后的探测路径 %q 仍含参数占位符", tmpl, probePath)
 		}
 	}
 }
@@ -416,6 +404,7 @@ func TestAdminTemplatesHaveBehaviourProbes(t *testing.T) {
 // TestClassificationGateIsNotAlwaysGreen 是 canary：故意从两份清单里"漏掉"一条
 // 真实存在的路由时，分类函数必须报错。永远不红的门禁等于没有门禁（见 06 号文档）。
 func TestClassificationGateIsNotAlwaysGreen(t *testing.T) {
+	t.Parallel()
 	routes := registeredRoutes(t)
 	if len(routes) == 0 {
 		t.Fatal("拿不到注册路由")

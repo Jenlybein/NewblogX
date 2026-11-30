@@ -9,9 +9,7 @@ import (
 
 // ChatRouter 注册私信路由。
 //
-// 处理器由合成根显式传入（#280 清掉这一处包级可变状态）。
-// 说明：本仓库其它模块仍用 xxxHandler + SetXxxHandler 的包级注入，属于存量；
-// 本次只清私信这一处，不宣称全仓已无包级可变状态。
+// 处理器由合成根经 router.Handlers 显式传入（ADR-0002 约束 6）。
 func ChatRouter(r *gin.RouterGroup, runtimeMw mw.Runtime, handler *chathttp.Handler) {
 	if handler == nil {
 		panic("router: 私信处理器未注入（应由 internal/chat.New 装配后经 router.Handlers 传入）")

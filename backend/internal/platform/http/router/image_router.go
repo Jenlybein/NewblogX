@@ -7,18 +7,11 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// imageHandler 由 app.WireMedia 在启动时注入。
-var imageHandler *mediahttp.Handler
-
-// SetImageHandler 注入图片处理器。
-func SetImageHandler(h *mediahttp.Handler) { imageHandler = h }
-
 // ImageRouter 注册图片路由。
-func ImageRouter(r *gin.RouterGroup, runtimeMw mw.Runtime) {
-	if imageHandler == nil {
-		panic("router: 图片处理器未注入（应在 app.WireMedia 中调用 SetImageHandler）")
+func ImageRouter(r *gin.RouterGroup, runtimeMw mw.Runtime, app *mediahttp.Handler) {
+	if app == nil {
+		panic("router: 图片处理器未注入（应经 router.Handlers.Image 显式传入）")
 	}
-	app := imageHandler
 
 	Group := r.Group("images")
 	authGroup := Group.Group("", runtimeMw.AuthMiddleware)

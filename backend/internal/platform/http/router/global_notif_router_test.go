@@ -84,8 +84,7 @@ func newGlobalNotifRouterEngine() *gin.Engine {
 		nil,
 		testutil.Logger(),
 	)
-	router.SetNotificationHandler(notificationhttp.NewHandler(notificationSvc))
-	router.GlobalNotifRouter(apiGroup, runtimeMw)
+	router.GlobalNotifRouter(apiGroup, runtimeMw, notificationhttp.NewHandler(notificationSvc))
 	return r
 }
 

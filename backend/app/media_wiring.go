@@ -9,15 +9,14 @@ import (
 	mediaredis "myblogx/internal/media/adapter/redis"
 	mediaapp "myblogx/internal/media/app"
 	"myblogx/internal/media/domain"
-	"myblogx/internal/platform/http/router"
 	"myblogx/internal/platform/idgen"
 	redis_service "myblogx/internal/platform/redis"
 )
 
-// WireMedia 装配媒体模块并注入路由处理器。
-func WireMedia(infra *Infra) {
+// WireMedia 装配媒体模块并返回路由处理器。
+func WireMedia(infra *Infra) *mediahttp.Handler {
 	if infra == nil {
-		return
+		return nil
 	}
 	redisOptions := redis_service.NewOptions(infra.Redis, infra.Logger)
 
@@ -64,7 +63,7 @@ func WireMedia(infra *Infra) {
 	)
 	// 挂到 Infra：审核超时扫描（cron）要复用**这一份**用例服务。
 	infra.MediaService = svc
-	router.SetImageHandler(mediahttp.NewHandler(svc, ImageDisplay()))
+	return mediahttp.NewHandler(svc, ImageDisplay())
 }
 
 // mediaIDs 用雪花生成图片与任务 ID。

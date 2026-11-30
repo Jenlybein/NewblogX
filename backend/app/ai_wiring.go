@@ -12,7 +12,6 @@ import (
 	aiapp "myblogx/internal/ai/app"
 	"myblogx/internal/ai/domain"
 	"myblogx/internal/apperr"
-	"myblogx/internal/platform/http/router"
 	"myblogx/internal/platform/llm"
 	"myblogx/internal/platform/log/writer"
 	redis_service "myblogx/internal/platform/redis"
@@ -27,10 +26,10 @@ import (
 // aiService 供 outbox 中继补评分。
 var aiService *aiapp.Service
 
-// WireAI 装配 AI 模块，并注入路由处理器。
-func WireAI(infra *Infra) {
+// WireAI 装配 AI 模块并返回路由处理器。
+func WireAI(infra *Infra) *aihttp.Handler {
 	if infra == nil {
-		return
+		return nil
 	}
 	redisOptions := redis_service.NewOptions(infra.Redis, infra.Logger)
 	catalog := aimysql.NewCatalog(infra.DB)
@@ -82,12 +81,12 @@ func WireAI(infra *Infra) {
 	aiService = svc
 	// 评分开关的现读闭包：AI handler 用它把三个评分 type 一起关掉（2026-11-28）。
 	// 每次请求现读 —— 后台关掉评分之后，读者站下一次点"质量总分"就该被拒。
-	router.SetAIHandler(aihttp.NewHandler(svc, providers, func() bool {
+	h := aihttp.NewHandler(svc, providers, func() bool {
 		if infra == nil || infra.Effective == nil {
 			return true
 		}
 		return infra.Effective.Article().ScoreEnabled
-	}))
+	})
 
 	// 安装 AI 调用上报：每次调用的场景、模型、token 用量、耗时都落
 	// ai_call_logs（ClickHouse + 每日文件）。
@@ -95,6 +94,7 @@ func WireAI(infra *Infra) {
 	// 装在这里而不是 ai 包内部：internal/ai 只管"该记什么"，不 import
 	// 日志写入层（platform/log/writer）—— 落点属于装配层的决定。
 	installCallReporter(infra)
+	return h
 }
 
 // installCallReporter 把 ai 包的上报出口接到日志管道上。

@@ -24,7 +24,6 @@ import (
 	mediamysql "myblogx/internal/media/adapter/mysql"
 	sitecfg "myblogx/internal/platform/config"
 	"myblogx/internal/platform/http/middleware"
-	"myblogx/internal/platform/http/router"
 	"myblogx/internal/platform/mail"
 	"myblogx/internal/platform/oauth"
 	redis_service "myblogx/internal/platform/redis"
@@ -58,9 +57,9 @@ var (
 	userService *userapp.Service
 )
 
-func WireUser(infra *Infra) {
+func WireUser(infra *Infra) (*authhttp.Handler, *userhttp.Handler) {
 	if infra == nil {
-		return
+		return nil, nil
 	}
 	cfg := infra.Config
 	redisOptions := redis_service.NewOptions(infra.Redis, infra.Logger)
@@ -164,10 +163,9 @@ func WireUser(infra *Infra) {
 	)
 	authService = authSvc
 	userService = userSvc
-	router.SetAuthHandler(h)
 	// 挂到 Infra：关键词风险页的处置动作要复用**这一份**装配（票 398）。
 	infra.UserService = userSvc
-	router.SetUserHandler(userhttp.NewHandler(userSvc))
+	return h, userhttp.NewHandler(userSvc)
 }
 
 // jwtIssuer 用既有 JWT 工具签发认证令牌，实现 authdomain.TokenIssuer。

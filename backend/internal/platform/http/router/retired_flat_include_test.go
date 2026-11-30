@@ -23,8 +23,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gin-gonic/gin"
-
 	mw "myblogx/internal/platform/http/middleware"
 	"myblogx/internal/platform/http/router"
 )
@@ -92,10 +90,9 @@ var keptFlatSuccessorOps = []string{
 
 // TestRetiredFlatIncludeOpsAreGone 是这条守卫的主体。
 func TestRetiredFlatIncludeOpsAreGone(t *testing.T) {
-	gin.SetMode(gin.TestMode)
+	t.Parallel()
 
-	injectZeroHandlers()
-	engine := router.NewEngine(mw.RuntimeOptions{}, nil, injectZeroHandlers())
+	engine := router.NewEngine(mw.RuntimeOptions{}, nil, zeroHandlers())
 
 	registered := make(map[string]bool)
 	for _, rt := range engine.Routes() {
@@ -137,6 +134,7 @@ func TestRetiredFlatIncludeOpsAreGone(t *testing.T) {
 // 同一条 operation 同时出现在"必须消失"和"必须存在"里时，上面那条用例
 // 无论怎么实现都会红一半——那是清单写错了，不是代码错了。
 func TestRetiredFlatIncludeListHasNoOverlap(t *testing.T) {
+	t.Parallel()
 	kept := make(map[string]bool, len(keptFlatSuccessorOps))
 	for _, op := range keptFlatSuccessorOps {
 		kept[op] = true
@@ -153,10 +151,9 @@ func TestRetiredFlatIncludeListHasNoOverlap(t *testing.T) {
 // 拿一条真实存在且保留的 operation 喂给同一套判据：它必须被判成"仍然存在"。
 // 否则上面那条用例只能证明 `registered` 里查不到任何东西（一张空表也能全绿）。
 func TestRetiredFlatIncludeGuardCatchesPhantom(t *testing.T) {
-	gin.SetMode(gin.TestMode)
+	t.Parallel()
 
-	injectZeroHandlers()
-	engine := router.NewEngine(mw.RuntimeOptions{}, nil, injectZeroHandlers())
+	engine := router.NewEngine(mw.RuntimeOptions{}, nil, zeroHandlers())
 
 	registered := make(map[string]bool)
 	for _, rt := range engine.Routes() {

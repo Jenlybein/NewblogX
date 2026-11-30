@@ -7,25 +7,11 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// analyticsHandler 由 app.WireAnalytics 在启动时注入。
-//
-// 站点统计、日志查询、用户登录日志共用一个处理器。
-var analyticsHandler *analyticshttp.Handler
-
-// SetAnalyticsHandler 注入统计处理器。
-func SetAnalyticsHandler(h *analyticshttp.Handler) { analyticsHandler = h }
-
-// mustAnalyticsHandler 取处理器，未注入直接 panic（与 article 一致）。
-func mustAnalyticsHandler() *analyticshttp.Handler {
-	if analyticsHandler == nil {
-		panic("router: 统计处理器未注入（应在 app.WireAnalytics 中调用 SetAnalyticsHandler）")
-	}
-	return analyticsHandler
-}
-
 // DataRouter 注册站点统计路由。
-func DataRouter(r *gin.RouterGroup, runtimeMw mw.Runtime) {
-	app := mustAnalyticsHandler()
+func DataRouter(r *gin.RouterGroup, runtimeMw mw.Runtime, app *analyticshttp.Handler) {
+	if app == nil {
+		panic("router: 统计处理器未注入（应经 router.Handlers.Analytics 显式传入）")
+	}
 
 	group := r.Group("data", runtimeMw.AuthMiddleware)
 	adminGroup := group.Group("", mw.AdminMiddleware)
@@ -43,8 +29,10 @@ func DataRouter(r *gin.RouterGroup, runtimeMw mw.Runtime) {
 }
 
 // LogRouter 注册日志查询路由。
-func LogRouter(r *gin.RouterGroup, runtimeMw mw.Runtime) {
-	app := mustAnalyticsHandler()
+func LogRouter(r *gin.RouterGroup, runtimeMw mw.Runtime, app *analyticshttp.Handler) {
+	if app == nil {
+		panic("router: 统计处理器未注入（应经 router.Handlers.Analytics 显式传入）")
+	}
 
 	group := r.Group("logs")
 	group.Use(runtimeMw.AuthMiddleware, mw.AdminMiddleware)

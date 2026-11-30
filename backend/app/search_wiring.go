@@ -5,7 +5,6 @@ import (
 
 	authapp "myblogx/internal/auth/app"
 	"myblogx/internal/kernel/enum"
-	"myblogx/internal/platform/http/router"
 	redis_service "myblogx/internal/platform/redis"
 	searchhttp "myblogx/internal/search/adapter/http"
 	searchmysql "myblogx/internal/search/adapter/mysql"
@@ -13,13 +12,13 @@ import (
 	"myblogx/internal/search/domain"
 )
 
-// WireSearch 装配搜索模块并注入路由处理器。
-func WireSearch(infra *Infra) {
+// WireSearch 装配搜索模块并返回路由处理器。
+func WireSearch(infra *Infra) *searchhttp.Handler {
 	if infra == nil {
-		return
+		return nil
 	}
 	redisOptions := redis_service.NewOptions(infra.Redis, infra.Logger)
-	h := searchhttp.NewHandler(
+	return searchhttp.NewHandler(
 		searchredis.NewCounters(redisOptions),
 		searchmysql.NewPrefs(infra.DB),
 		infra.ESClient,
@@ -27,7 +26,6 @@ func WireSearch(infra *Infra) {
 		tokenVerifier{svc: authService},
 		infra.Effective.OnlyAdminAuthorsFunc(),
 	)
-	router.SetSearchHandler(h)
 }
 
 // tokenVerifier 用认证模块校验访问令牌。

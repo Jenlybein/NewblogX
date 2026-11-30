@@ -36,28 +36,29 @@ func TestRegisterAllRoutes(t *testing.T) {
 	api := r.Group("/api")
 	runtimeMw := mw.Runtime{}
 
-	router.SetSiteHandler(sitehttp.NewHandler(sitetest.NewDefaultService(), nil))
-	router.SiteRouter(api, runtimeMw)
-	router.SetAnalyticsHandler(analyticshttp.NewHandler(analyticsch.Options{}, analyticsmysql.NewStats(testutil.DB()), nil, nil, nil))
-	router.LogRouter(api, runtimeMw)
-	router.SetImageHandler(mediahttp.NewHandler(mediaapptest.NewDefaultService(), nil))
-	router.ImageRouter(api, runtimeMw)
-	router.BannerRouter(api, runtimeMw)
-	router.SetCaptchaHandler(captcha.NewHandler(captchaSettings{}, base64Captcha.DefaultMemStore, nil))
-	router.CaptchaRouter(api)
+	siteH := sitehttp.NewHandler(sitetest.NewDefaultService(), nil)
+	analyticsH := analyticshttp.NewHandler(analyticsch.Options{}, analyticsmysql.NewStats(testutil.DB()), nil, nil, nil)
+	notifH := notificationhttp.NewHandler(notificationtest.NewDefaultService())
+
+	router.SiteRouter(api, runtimeMw, siteH)
+	router.LogRouter(api, runtimeMw, analyticsH)
+	router.ImageRouter(api, runtimeMw, mediahttp.NewHandler(mediaapptest.NewDefaultService(), nil))
+	router.BannerRouter(api, runtimeMw, siteH)
+	router.CaptchaRouter(api, captcha.NewHandler(captchaSettings{}, base64Captcha.DefaultMemStore, nil))
 	// 认证路由来自 internal/auth：这里用全空替身，仅验证路由表。
-	router.SetAuthHandler(authhttp.NewHandler(authapptest.NewRepos(time.Now()).Service(), nil, nil, nil, false, 0))
-	router.SetUserHandler(userhttp.NewHandler(userapptest.NewRepos(time.Now()).Service()))
-	router.UserRouter(api, runtimeMw)
+	router.UserRouter(
+		api,
+		runtimeMw,
+		authhttp.NewHandler(authapptest.NewRepos(time.Now()).Service(), nil, nil, nil, false, 0),
+		userhttp.NewHandler(userapptest.NewRepos(time.Now()).Service()),
+		analyticsH,
+	)
 	// 旧 article_api 已删除，路由只来自新 handler；这里用空依赖的处理器
 	// 仅验证路由表，不发起真实请求。
-	router.SetArticleHandler(articlehttp.NewHandler(nil, nil, nil, nil, nil, nil))
-	router.ArticleRouter(api, runtimeMw)
-	router.SetSearchHandler(searchhttp.NewHandler(nil, nil, nil, "", nil, nil))
-	router.SearchRouter(api, runtimeMw)
-	router.SetNotificationHandler(notificationhttp.NewHandler(notificationtest.NewDefaultService()))
-	router.SitemsgRouter(api, runtimeMw)
-	router.GlobalNotifRouter(api, runtimeMw)
+	router.ArticleRouter(api, runtimeMw, articlehttp.NewHandler(nil, nil, nil, nil, nil, nil))
+	router.SearchRouter(api, runtimeMw, searchhttp.NewHandler(nil, nil, nil, "", nil, nil))
+	router.SitemsgRouter(api, runtimeMw, notifH)
+	router.GlobalNotifRouter(api, runtimeMw, notifH)
 
 	routes := r.Routes()
 	if len(routes) == 0 {

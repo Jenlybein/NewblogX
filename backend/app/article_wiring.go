@@ -25,7 +25,6 @@ import (
 	"myblogx/internal/kernel/ctype"
 	"myblogx/internal/kernel/enum"
 	mediamysql "myblogx/internal/media/adapter/mysql"
-	"myblogx/internal/platform/http/router"
 	"myblogx/internal/platform/idgen"
 	redis_service "myblogx/internal/platform/redis"
 	usermysql "myblogx/internal/user/adapter/mysql"
@@ -36,9 +35,9 @@ import (
 //
 // 旧 api/article_api 已删除，这里是 article 路由的唯一实现，
 // 启动时无条件注入处理器。
-func WireArticle(infra *Infra) {
+func WireArticle(infra *Infra) *articlehttp.Handler {
 	if infra == nil {
-		return
+		return nil
 	}
 
 	// 事件出口不再在这里装配：写侧只往事务内的 outbox 表插行，
@@ -48,7 +47,7 @@ func WireArticle(infra *Infra) {
 	// 挂到 Infra：关键词风险页的处置动作要复用**这一份**装配（票 398）。
 	infra.ArticleService = svc
 
-	h := articlehttp.NewHandler(
+	return articlehttp.NewHandler(
 		svc,
 		infra.Logger,
 		infra.Effective,
@@ -56,7 +55,6 @@ func WireArticle(infra *Infra) {
 		&imageResolver{db: infra.DB},
 		ImageDisplay(),
 	)
-	router.SetArticleHandler(h)
 }
 
 // newArticleService 构造 article 用例服务。

@@ -7,12 +7,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// followHandler 由 app.WireSocial 在启动时注入。
-var followHandler *socialhttp.Handler
-
-// SetFollowHandler 注入社交处理器。
-func SetFollowHandler(h *socialhttp.Handler) { followHandler = h }
-
 // FollowRouter 注册关系读写路由。
 //
 // 路径按"写 / 读"分开（票 327）：
@@ -24,11 +18,10 @@ func SetFollowHandler(h *socialhttp.Handler) { followHandler = h }
 //
 // 读为什么不再分两个路径：三个视图是同一个查询的三种参数，分成两个端点后
 // 前端不得不写两套归一、并且要自己在客户端筛互关——那正是票 327 要消掉的东西。
-func FollowRouter(r *gin.RouterGroup, runtimeMw mw.Runtime) {
-	if followHandler == nil {
-		panic("router: 社交处理器未注入（应在 app.WireSocial 中调用 SetFollowHandler）")
+func FollowRouter(r *gin.RouterGroup, runtimeMw mw.Runtime, app *socialhttp.Handler) {
+	if app == nil {
+		panic("router: 社交处理器未注入（应经 router.Handlers.Follow 显式传入）")
 	}
-	app := followHandler
 
 	followAuth := r.Group("follow").Group("", runtimeMw.AuthMiddleware)
 	followAuth.POST(":id", app.Follow)

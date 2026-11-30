@@ -7,29 +7,15 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// siteHandler 由 app.WireSite 在启动时注入。
-//
-// 站点配置与轮播图共用一个处理器。
-var siteHandler *sitehttp.Handler
-
-// SetSiteHandler 注入站点处理器。
-func SetSiteHandler(h *sitehttp.Handler) { siteHandler = h }
-
-// mustSiteHandler 取处理器，未注入直接 panic（与 article 一致）。
-func mustSiteHandler() *sitehttp.Handler {
-	if siteHandler == nil {
-		panic("router: 站点处理器未注入（应在 app.WireSite 中调用 SetSiteHandler）")
-	}
-	return siteHandler
-}
-
 // SiteRouter 注册站点配置路由。
 //
 // 运行时配置各有具名端点（#283 / ADR-0020，第 11 段 content_filter 见 ADR-0032，
 // 第 12 段 captcha 见 ADR-0033），
 // 参数化 /site/{name} 与 /site/admin/{name} 已整体退场；静态路径不再与通配段争抢。
-func SiteRouter(r *gin.RouterGroup, runtimeMw mw.Runtime) {
-	app := mustSiteHandler()
+func SiteRouter(r *gin.RouterGroup, runtimeMw mw.Runtime, app *sitehttp.Handler) {
+	if app == nil {
+		panic("router: 站点处理器未注入（应经 router.Handlers.Site 显式传入）")
+	}
 
 	group := r.Group("site")
 	authGroup := group.Group("", runtimeMw.AuthMiddleware)
@@ -90,8 +76,10 @@ func SiteRouter(r *gin.RouterGroup, runtimeMw mw.Runtime) {
 }
 
 // BannerRouter 注册轮播图路由。
-func BannerRouter(r *gin.RouterGroup, runtimeMw mw.Runtime) {
-	app := mustSiteHandler()
+func BannerRouter(r *gin.RouterGroup, runtimeMw mw.Runtime, app *sitehttp.Handler) {
+	if app == nil {
+		panic("router: 站点处理器未注入（应经 router.Handlers.Site 显式传入）")
+	}
 
 	group := r.Group("banners")
 	authGroup := group.Group("", runtimeMw.AuthMiddleware)

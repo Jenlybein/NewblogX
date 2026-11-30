@@ -438,22 +438,19 @@ func (a *Article) Approve(reviewer UserID, now time.Time) error {
 	return nil
 }
 
-// PublishForCompliance 模型判 clean 后把"已发布待可见"的文章真正放开。
+// PublishForCompliance 模型判 clean（或无需 AI 合规判定）后把"已发布待可见"的文章真正放开。
 //
-// 它是异步合规判定的成功出口（票 #302 新规则）：提交时同步扫描没命中
+// 它是异步发布判定的唯一公开出口（ADR-0025 / ADR-0030）：提交时同步扫描没命中
 // medium 及以上风险，文章已以 Published + pending_review 落库，作者立刻拿到
-// "已发布"回执；只有模型判干净才对匿名访客可见。
+// "已发布"回执；只有拿到合法的 QualityClearance（质量闸门已通过，或显式未启用）
+// 才对匿名访客可见。零值凭据会被拒绝并返回 ErrQualityNotApproved。
 //
 // 幂等：已经是 visible 时直接返回 nil，outbox 重复投递不会产生额外写入。
-// qualityPassed 是**必填凭据**：调用方必须已经确认质量闸门放行回来。这不是形式主义 ——
-// 2026-11-27 漏放过一篇 6 分文章，原因正是"质量判定"与"合规放行"分成两个订阅者时，
-// 闸门报错后合规判定照样跑。把"质量已过"做成转换函数的入参，任何新代码想把文章推成
-// 可见都必须显式拿出这个凭据，绕不过去（ADR-0030）。
-func (a *Article) PublishForCompliance(now time.Time, qualityPassed bool) error {
+func (a *Article) PublishForCompliance(now time.Time, clearance QualityClearance) error {
 	if a.deleted {
 		return ErrArticleNotFound
 	}
-	if !qualityPassed {
+	if !clearance.Valid() {
 		return ErrQualityNotApproved
 	}
 	if a.status != StatusPublished || a.visibility != VisibilityPendingReview {

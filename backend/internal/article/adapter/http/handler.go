@@ -70,26 +70,6 @@ func anonymousViewer(*gin.Context) domain.Viewer { return domain.Anonymous() }
 // viewerOf 取当前操作者。
 func (h *Handler) viewerOf(c *gin.Context) domain.Viewer { return h.viewer(c) }
 
-// skipExamining 取站点配置"是否跳过审核"（现读生效值）。
-func (h *Handler) skipExamining() bool {
-	return h.effective.Article().SkipExamining
-}
-
-// scoreEnabled 取「文章质量评分」开关的现读值（2026-11-28）。
-//
-// 它决定提交时要不要等质量判据。做成方法而不是构造时的布尔：开关每请求现读，
-// 后台改完下一次提交即按新值判（ADR-0015 决策 4 的同一条口径）。
-func (h *Handler) scoreEnabled() bool {
-	return h.effective.Article().ScoreEnabled
-}
-
-// aiComplianceEnabled 取「AI 合规判定」开关的现读值（2026-11-28）。
-//
-// 与 scoreEnabled 成对使用：两个都关时提交落"已发布 + 可见"，不再进待可见队列。
-func (h *Handler) aiComplianceEnabled() bool {
-	return h.effective.Article().AIComplianceEnabled
-}
-
 // onlyAdminAuthors 取「显示非管理员发布文章」开关的反面，作为读面过滤开关。
 //
 // 做成方法而不是构造时的布尔：开关每请求现读，后台改完下一次请求即生效
@@ -97,53 +77,6 @@ func (h *Handler) aiComplianceEnabled() bool {
 // platform/config 的生效值模块里，这里与另外三处消费点共用同一个闭包口径。
 func (h *Handler) onlyAdminAuthors() bool {
 	return h.effective.OnlyAdminAuthors()
-}
-
-// writePolicy 取站点「发布与展示」里与写作权限有关的两个开关（ADR-0015 决策 2）。
-//
-// 这里只负责"取值"，判定在 app/domain 层 —— HTTP 层不做权限决策，
-// 否则同一条规则会出现两份（一份在 handler、一份在用例里）。
-//
-// site 为 nil 时按默认值全开：三个开关的业务默认值本来就是 true，
-// 不能因为读不到运行时配置就把全站作者锁死（装配缺失应当由启动日志暴露，
-// 而不是表现为"站点忽然不能发文"）。
-func (h *Handler) writePolicy() domain.WritePolicy {
-	article := h.effective.Article()
-	return domain.WritePolicy{
-		AllowNonAdminPublish: article.AllowNonAdminPublish,
-		AllowNonAdminDraft:   article.AllowNonAdminDraft,
-	}
-}
-
-// qualityGate 取「发布质量闸门」的生效配置快照（票 306 / ADR-0023）。
-//
-// 与上面几个方法同一条口径：每请求现读，后台改完下一次提交即生效。
-// 取值与归一化都在这一处：conf 里的 QualityGate.Effective() 只钳越界，
-// 转换成用例层的 QualityGatePolicy 也在这里做一次，不在 app 层再抄一份映射。
-func (h *Handler) qualityGate() app.QualityGatePolicy {
-	gate := h.effective.Article().QualityGate.Effective()
-	return app.QualityGatePolicy{
-		Enabled: gate.Enabled,
-		// ADR-0030：提交请求里不再同步评分。评分与判定交给发件箱后台链路，
-		// 提交在配额与同步风险扫描之后立刻返回（一次请求 ~50ms，不再 15s 超时）。
-		Deferred:           true,
-		PassScore:          gate.PassScore,
-		GrayBandWidth:      gate.GrayBandWidth,
-		BandPoorMax:        gate.BandPoorMax,
-		BandUnqualifiedMax: gate.BandUnqualifiedMax,
-		BandNormalMax:      gate.BandNormalMax,
-		BandGoodMax:        gate.BandGoodMax,
-	}
-}
-
-// tagLimit 取一篇文章的标签数上限（后台可改的站点配置，默认 5）。
-//
-// 与上面几个方法同一条口径：每请求现读，后台改完下一次提交即生效。
-// 这里只负责**取值**，不做归一化 —— 合法区间与默认回落都在
-// domain.NormalizeTagLimit 一处定义（创建与编辑共用同一份校验路径），
-// 在 adapter 再判一次只会造出第二个"越界时算几"的答案。
-func (h *Handler) tagLimit() int {
-	return h.effective.Article().MaxTagsPerArticle
 }
 
 // fail 统一错误出口：把领域错误码翻成 HTTP 响应。
@@ -228,14 +161,6 @@ func (h *Handler) Create(c *gin.Context) {
 		CommentsToggle: cr.CommentsToggle,
 		TargetStatus:   domain.Status(cr.Status),
 		Visibility:     domain.Visibility(cr.VisibilityStatus),
-		SkipExamining:  h.skipExamining(),
-		Policy:         h.writePolicy(),
-		QualityGate:    h.qualityGate(),
-		TagLimit:       h.tagLimit(),
-		// 两个机器判据开关也每请求现读：它们与 skipExamining 一起决定提交的落点，
-		// 缺一个就会让"关评分"这件事在提交路径上完全不生效。
-		ScoreEnabled:        h.scoreEnabled(),
-		AIComplianceEnabled: h.aiComplianceEnabled(),
 	})
 	if err != nil {
 		h.fail(c, err)
@@ -323,14 +248,6 @@ func (h *Handler) Update(c *gin.Context) {
 		Visibility:     visibility,
 		TagIDs:         tags,
 		TargetStatus:   target,
-		SkipExamining:  h.skipExamining(),
-		Policy:         h.writePolicy(),
-		QualityGate:    h.qualityGate(),
-		TagLimit:       h.tagLimit(),
-		// 两个机器判据开关也每请求现读：它们与 skipExamining 一起决定提交的落点，
-		// 缺一个就会让"关评分"这件事在提交路径上完全不生效。
-		ScoreEnabled:        h.scoreEnabled(),
-		AIComplianceEnabled: h.aiComplianceEnabled(),
 	})
 	if err != nil {
 		h.fail(c, err)

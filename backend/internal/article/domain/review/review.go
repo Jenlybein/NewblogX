@@ -300,6 +300,8 @@ type Repository interface {
 	Find(ctx context.Context, id uint64) (*Task, error)
 	// ListPendingByArticle 取某文章当前待处理的任务。
 	ListPendingByArticle(ctx context.Context, articleID domain.ArticleID) ([]*Task, error)
+	// LatestRejectedByArticle 取某文章最近一条已拒绝的审核任务；不存在返回 (nil, nil)。
+	LatestRejectedByArticle(ctx context.Context, articleID domain.ArticleID) (*Task, error)
 	// List 分页列出任务（status 为空表示全部）。
 	List(ctx context.Context, status *Status, offset, limit int) ([]*Task, int64, error)
 	// ListAll 列出满足状态的全部任务。

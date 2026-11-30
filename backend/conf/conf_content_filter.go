@@ -1,5 +1,7 @@
 package conf
 
+import "strings"
+
 // ContentFilter 是第 11 个运行时配置段：全站唯一的词表与白名单（ADR-0032）。
 //
 // 它**刻意不放进 site 段**：site 段有匿名可读的公开端点（GET /api/site/site），
@@ -105,6 +107,44 @@ type ContentFilterAutoDispose struct {
 	// **没有 reject**：观察档是误报代价低的词（推广话术、口头语），拒发它们等于把
 	// "加微信"三个字写成违规内容。保存侧把 reject 当非法值拒绝（见 site/app 的归一化）。
 	WatchAction string `yaml:"watch_action" json:"watch_action" enums:"release,draft"`
+}
+
+// EffectiveContentFilterAction 把读侧的单个处置取值归一化到现行取值域（失败开放）。
+//
+// 空串、旧值 mask 与任何未知取值一律回落 release：读侧是发版与配置的最后一道安全阀，
+// 缺键或旧配置不能演变成把所有文章/评论拒掉（ADR-0032 决策 11 / ADR-0037）。
+func EffectiveContentFilterAction(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case ContentFilterActionDraft:
+		return ContentFilterActionDraft
+	case ContentFilterActionReject:
+		return ContentFilterActionReject
+	default:
+		return ContentFilterActionRelease
+	}
+}
+
+// Effective 返回读侧归一化后的三档命中处置。
+//
+// 文章侧与评论侧的装配统一调用这里，消除两处各自映射 mask/空串导致的漂移：
+//   - BlockAction：release / draft / reject（空串、mask、未知 → release）；
+//   - WatchAction：release / draft（无 reject 档；空串、mask、reject、未知 → release）；
+//   - CommentAction：release / reject（空串、mask、未知 → release；历史 draft 也等价于 reject）。
+func (d ContentFilterAutoDispose) Effective() ContentFilterAutoDispose {
+	block := EffectiveContentFilterAction(d.BlockAction)
+	watch := EffectiveContentFilterAction(d.WatchAction)
+	if watch == ContentFilterActionReject {
+		watch = ContentFilterActionRelease
+	}
+	comment := EffectiveContentFilterAction(d.CommentAction)
+	if comment == ContentFilterActionDraft {
+		comment = ContentFilterActionReject
+	}
+	return ContentFilterAutoDispose{
+		BlockAction:   block,
+		CommentAction: comment,
+		WatchAction:   watch,
+	}
 }
 
 // ContentFilterWord 是词表里的一条。

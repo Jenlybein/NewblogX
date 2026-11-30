@@ -61,10 +61,14 @@ PUT /api/articles/378600185447583744  200  15.0s
 
 - 提交路径里**不得**再出现模型调用；`QualityGatePolicy.Deferred` 为 `true` 时同步分支必须跳过。
   （`Deferred=false` 只保留给用例验证 ADR-0023 的判定规则本身，生产 HTTP 层永不为 false。）
-- 质量判定只读**已有评分记录**（`ModerationScorePort.LatestScores`），不得在异步链路里再调模型。
+- 异步发布判定编排收口在 `internal/article/app/publish_judge.go`（`Service.JudgePendingPublish`），
+  合成根 `backend/app/publish_judge.go` 只负责事件接入与 `RescheduleError` 翻译。
+- 同步提交落点与异步发布判定共用 `PublishPolicy.NeedsAsyncJudge()`：只有免审核，或有效异步质量闸门与 AI 合规判定同时关闭时才直接落 `Published + visible`；任一异步机器判据开启时必须落 `Published + pending_review`。
+- `domain.Article.PublishForCompliance` 要求合法的 `domain.QualityClearance`（`Passed` 或 `NotConfigured`），零值凭据一律拒绝并返回 `ErrQualityNotApproved`，禁止硬编码布尔绕过。
+- 质量判定只读**已有评分记录**（`ModerationScorePort.LatestScores`），补算通过 `ScoreEnsurer` 端口在判定前完成。
 - 质量未达标的文章只能落在草稿；合规判定不得把未过质量线的文章改成可见。
-- 异步链路拿不到分数必须失败关闭：文章保持不可见、事件重试、耗尽进死信，不得静默放行。
-- 通知文案必须带分数与放行线，且去重口径与其它系统通知一致（同接收者 + 同链接 + 同内容）。
+- 异步链路拿不到分数必须失败关闭：前两次返回错误重试、连续三次转人工（独立计数，不依赖 `Event.Attempts`），不得静默放行。
+- 通知文案必须带分数与放行线，且统一走幂等去重通知出口（同接收者 + 同链接 + 同内容）。
 
 ## 补丁（2026-11-27）：质量达标自动放行
 

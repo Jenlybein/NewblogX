@@ -92,7 +92,32 @@ func newRouterWithSite(
 	t.Helper()
 
 	uow := articlemysql.NewTxManager(db, redis_service.Options{}, nil /* 作者统计不在本测试断言范围 */)
-	svc := articleapp.New(uow, testClock{at: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}, &testIDs{n: idStart}, nil, nil, nil)
+	svc := articleapp.New(uow, testClock{at: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}, &testIDs{n: idStart}, nil, nil, nil).
+		WithPublishPolicy(articleapp.PublishPolicyFunc(func() articleapp.PublishPolicy {
+			a := site.Article()
+			gate := a.QualityGate.Effective()
+			return articleapp.PublishPolicy{
+				SkipExamining: a.SkipExamining,
+				WritePolicy: domain.WritePolicy{
+					AllowNonAdminPublish: a.AllowNonAdminPublish,
+					AllowNonAdminDraft:   a.AllowNonAdminDraft,
+				},
+				QualityGate: articleapp.QualityGatePolicy{
+					Enabled:            gate.Enabled,
+					Deferred:           true,
+					PassScore:          gate.PassScore,
+					GrayBandWidth:      gate.GrayBandWidth,
+					BandPoorMax:        gate.BandPoorMax,
+					BandUnqualifiedMax: gate.BandUnqualifiedMax,
+					BandNormalMax:      gate.BandNormalMax,
+					BandGoodMax:        gate.BandGoodMax,
+				},
+				TagLimit:            a.MaxTagsPerArticle,
+				ScoreEnabled:        a.ScoreEnabled,
+				AIComplianceEnabled: a.AIComplianceEnabled,
+				AIFailureAction:     a.AIFailureAction,
+			}
+		}))
 
 	h := articlehttp.NewHandler(svc, nil, site, func(*gin.Context) domain.Viewer { return viewer }, nil, nil)
 

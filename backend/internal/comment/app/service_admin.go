@@ -219,6 +219,9 @@ func (s *Service) AdminMute(
 	if s.accounts == nil {
 		return time.Time{}, apperr.New(apperr.CodeCommentAdminUnavailable)
 	}
+	if normalizedDays == 0 {
+		return s.accounts.MuteForever(ctx, viewer.ID, target)
+	}
 	return s.accounts.Mute(ctx, viewer.ID, target, normalizedDays)
 }
 

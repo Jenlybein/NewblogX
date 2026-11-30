@@ -57,6 +57,11 @@ type Repos struct {
 // 断言"过滤函数被调了"，而断言不了"读者看不到"。
 func NewRepos() *Repos {
 	articles := NewArticleRepo()
+	reviews := NewReviewRepo()
+	articles.hasPendingTask = func(id domain.ArticleID) bool {
+		tasks, _ := reviews.ListPendingByArticle(context.Background(), id)
+		return len(tasks) > 0
+	}
 	outlines := NewOutlineRepo()
 	users := NewUsers()
 	return &Repos{
@@ -67,7 +72,7 @@ func NewRepos() *Repos {
 		topRepo:        NewTopRepo(),
 		hotTopRepo:     NewHotTopRepo(),
 		historyRepo:    NewViewHistoryRepo(),
-		reviewRepo:     NewReviewRepo(),
+		reviewRepo:     reviews,
 		riskRepo:       NewRiskRepo(),
 		authorStats:    NewAuthorStats(),
 		outbox:         NewOutbox(),

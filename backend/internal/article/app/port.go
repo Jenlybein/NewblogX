@@ -346,6 +346,20 @@ type Service struct {
 	// 启动时捕获一份会让"改配置要重启"成为隐藏前提（与过滤引擎的现读同一口径）。
 	// nil 表示没注入，按 release 处理（默认行为与改造前逐字节一致）。
 	disposition func() FilterDisposition
+	// publishPolicy 现读发布链路的站点运行时策略（同步提交 + 异步发布判定共用）。
+	publishPolicy PublishPolicyReader
+	// 异步发布判定端口（ADR-0030 / ADR-0037）。
+	scoreEnsurer    ScoreEnsurer
+	compliance      ComplianceChecker
+	qualityFailures QualityFailureCounter
+	publishNotifier PublishNotifier
+	judgeLogger     JudgeLogger
+}
+
+// WithPublishPolicy 注入发布链路策略读端口（同步提交与异步发布判定共用同一份现读策略）。
+func (s *Service) WithPublishPolicy(r PublishPolicyReader) *Service {
+	s.publishPolicy = r
+	return s
 }
 
 // WithPublishGate 注入发布闸门（票 399）。

@@ -25,13 +25,13 @@ type ComplianceResult struct {
 	CheckedAt     time.Time
 }
 
-// SaveComplianceResult 把一次合规判定的结论写进风险记录表。
+// saveComplianceResult 把一次合规判定的结论写进风险记录表。
 //
 // 覆盖写：一篇文章只保留最近一次的结论，不存历史（ADR-0024 明确不做误判
 // 复盘，与评分记录的取舍一致）。
 //
 // 失败语义：并发写同一篇文章时，后写的覆盖先写的；唯一键保证不会出现两行。
-func (s *Service) SaveComplianceResult(ctx context.Context, articleID domain.ArticleID, result ComplianceResult) error {
+func (s *Service) saveComplianceResult(ctx context.Context, articleID domain.ArticleID, result ComplianceResult) error {
 	if articleID.IsZero() {
 		return apperr.New(apperr.CodeArticleNotFound)
 	}

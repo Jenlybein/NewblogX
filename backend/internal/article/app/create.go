@@ -70,152 +70,76 @@ func (s *Service) Create(ctx context.Context, cmd CreateArticleCmd) (*CreateResu
 		return nil, domain.ErrInvalidTransition
 	}
 
+	policy := s.publishPolicyForCreate(cmd)
+	isSubmit := target == domain.StatusExamining
+
 	// 账号闸门（票 399 / ADR-0032 决策 8、10）：禁言 / 禁用 / 封禁只拦**发布类**动作。
-	// 存草稿不算发布（草稿不进公开面、也不占投稿配额），所以 `target == draft` 直接放行。
-	// 放在 target 校验之后：先告诉调用方"这个状态不合法"，再谈账号能不能发。
-	if s.publishGate != nil && target != domain.StatusDraft {
+	if s.publishGate != nil && isSubmit {
 		if err := s.publishGate.EnsureCanPublish(ctx, cmd.Actor.UserID); err != nil {
 			return nil, err
 		}
 	}
 
-	// 站点「发布与展示」开关：草稿看 draft 开关、提交审核/创建即发布看 publish 开关。
-	// 判定放在事务之前——被站点策略拦下的请求一个字节都不该落库。
-	// （ADR-0015 决策 2；管理员不受影响，见 domain.CheckWriteOnCreate。）
-	if err := domain.CheckWriteOnCreate(cmd.Actor, target, cmd.Policy); err != nil {
+	// 站点「发布与展示」开关（ADR-0015 决策 2）。
+	if err := domain.CheckWriteOnCreate(cmd.Actor, target, policy.WritePolicy); err != nil {
 		return nil, err
 	}
 
-	// 投稿配额（票 304 / ADR-0022）：只有提交才算一次提交动作，存草稿不计。
-	// 预占放在事务之前——超限时一个字节都不该落库；闸门落地后评分调用也要排在
-	// 预占之后，否则"评分成功才发现超限"会白烧一次模型调用。
-	var reservation SubmitQuotaReservation
-	// riskRejected 是提交时同步风险扫描命中 medium 及以上的结论（票 302 新规则）。
-	// 它与 gateRejected 的落点不同：质量不达标落草稿可改，风险命中直接 REJECTED。
-	var riskRejected bool
-	var verdict qualityVerdict
-	gateRejected := false
-	// 新建文章在评分时还没有落库，但评分记录要按真实的 article_id 写，
-	// 所以闸门开启时先在事务外生成 ID，写事务复用它。
-	//
-	// 现在无条件先取：内容过滤的命中记录也要指回真实文章 ID（票 397），
-	// 而过滤发生在闸门之前。雪花 ID 不占事务、也不依赖落库，提前取没有代价。
+	// 提前生成文章 ID，供内容过滤命中记录与评分记录引用。
 	articleID := s.ids.NextArticleID()
-	if target == domain.StatusExamining {
+
+	// 投稿配额预占在内容过滤之前：超限时一个字节都不落库（含关键词风险记录）。
+	var preReserved SubmitQuotaReservation
+	if isSubmit {
 		res, err := s.reserveSubmitQuota(ctx, cmd.Actor)
 		if err != nil {
 			return nil, err
 		}
-		reservation = res
+		preReserved = res
 	}
 
-	// 内容过滤（票 397 / ADR-0032 决策 5/6）：落库前把标题 / 摘要 / 正文里的
-	// 命中词替换成等长 `*`。替换后的文本是后面所有步骤（同步风险扫描、质量闸门、
-	// 落库、ES 投影、通知）唯一读到的版本。
+	// 内容过滤（落库前替换为等长 `*`）。
 	texts, filteredCount, hits := s.filterArticle(ctx, cmd.Actor.UserID, articleID, articleTexts{
 		Title:    cmd.Title,
 		Abstract: cmd.Abstract,
 		Content:  cmd.Content,
 	})
 
-	// 命中即拒（opt-in：content_filter.auto_dispose.block_action = reject）。
-	//
-	// 四条边界写在这里是有意的：
-	//   - 只拦 block 档且**真被打星**的命中 —— 白名单豁免的说法文本原样返回，
-	//     按档位直接判会把"冰毒科普"这类正常内容一起拒掉；
-	//   - 位置在过滤之后、闸门与落库之前：拒掉的提交一个字节都不落库，也不白烧
-	//     一次几秒的质量评分；
-	//   - 草稿同样拦。只拦提交的话，存草稿时命中词已被打成星号入库，作者把星号
-	//     改回原词再提交就不再命中 —— 拒发会整条失效；
-	//   - 配额**不归还**：这是作者自己能改的失败（换个说法就能过），归还额度等于
-	//     给反复试探词表的人发免费次数。命中记录已经在过滤那一步写好了
-	//     （拒绝 ≠ 不记录），风险页照常能看到这次试探。
-	//
-	// 错误里不带命中词 / 档位 / 类目，也不回显原文：那等于把词表送给作者。
-	//
-	// 三档（2026-11-28）：reject 落「已拒绝」（落库、不可改，读者看不到）；draft 落草稿并
-	// **短路**后面所有机器判据（风险扫描、质量评分都不再跑 —— 结论已定，再评
-	// 只是白花额度）；release 照常往下走（文本已打星）。
-	hitDisposition := s.dispositionAfterFilter(hits)
-	// reject 落「已拒绝」而不是"一个字节都不落库"（spec §5.1）。
-	//
-	// 两种做法都能让读者看不到，区别在作者端：不落库的话作者提交完什么都没发生，
-	// 也看不到"这篇被拒了"的痕迹（风险页只有一条命中记录，与文章无关）。落 REJECTED
-	// 之后审核列表能看到这一篇、作者知道这次提交的结局，而 REJECTED 本身不可改 ——
-	// 与"命中即拒"的语义一致。
-	//
-	// 落 REJECTED 用的是 decideSubmit 已有的"风险命中"分支（riskRejected=true），
-	// 不另写一条判定：多一条并行的"直接拒绝"路径，明天改规则就会只改一条。
-	filterReject := hitDisposition == HitReject
-	filterDraft := hitDisposition == HitDraft
-
-	// 命中落草稿时跳过后续全部机器判据：配额已预占（命中落草稿仍算一次提交动作），
-	// 但它不该再触发一次风险扫描与一次 5–30 秒的评分 —— 结论已经定了。
-	if target == domain.StatusExamining {
-		// 站点「文章免审核」开启时按用户选定的口径：全部直接真发布，
-		// 同步风险扫描也不拦（异步合规判定仍作事后兜底）。
-		if !cmd.SkipExamining && !filterDraft && !filterReject {
-			risk, err := s.scanSubmitRisk(ctx, domain.ArticleID(""))
-			if err != nil {
-				s.releaseSubmitQuota(ctx, reservation)
-				return nil, err
-			}
-			riskRejected = risk.Rejected
-		}
-
-		if cmd.QualityGate.Enabled && !cmd.QualityGate.Deferred && !riskRejected && !filterDraft && !filterReject {
-			// 评分必须在数据库事务之外（票 306 / ADR-0023）：一次模型调用 5–30 秒，
-			// 把它留在 WithinTx 里等于钉死连接池。顺序固定为
-			// 配额预占 → 风险扫描 → 评分 → 判定 → 落库。
-			gateVerdict, err := s.judgeQuality(ctx, cmd.QualityGate, QualityGateInput{
-				ArticleID:     articleID,
-				AuthorID:      cmd.Actor.UserID,
-				Title:         texts.Title,
-				Content:       texts.Content,
-				UpdatedAt:     s.clock.Now(),
-				AuthorIsAdmin: cmd.Actor.IsAdmin(),
-			})
-			if err != nil {
-				// 拿不到可用分数：本次提交不落库，归还配额（失败关闭）。
-				s.releaseSubmitQuota(ctx, reservation)
-				return nil, err
-			}
-			verdict = gateVerdict
-			gateRejected = !gateVerdict.Passed
-		}
+	// 事务外同步检查（配额已预占；新建文章无历史评分，不跑空 ID 风险扫描；按需跑同步质量闸门）。
+	check, err := s.pipeline().prepareSubmit(
+		ctx, cmd.Actor, articleID, domain.ArticleID(""),
+		texts.Title, texts.Content, policy, hits,
+		isSubmit, false, preReserved,
+	)
+	if err != nil {
+		return nil, err
 	}
 
-	var created *domain.Article
+	landing := resolveSubmitLanding(submitLandingInput{
+		IsCreate:            true,
+		IsSubmit:            isSubmit,
+		Policy:              policy,
+		RequestedVisibility: cmd.Visibility,
+		HitDisposition:      check.HitDisposition,
+		RiskRejected:        check.RiskRejected,
+		GateRejected:        check.GateRejected,
+	})
 
-	err := s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
+	var created *domain.Article
+	err = s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
 		if cmd.CategoryID != nil {
 			if err := ensureCategoryOwned(ctx, r, cmd.Actor.UserID, *cmd.CategoryID); err != nil {
 				return err
 			}
 		}
-		tags, err := loadUsableTags(ctx, r, cmd.TagIDs, cmd.TagLimit)
+		tags, err := loadUsableTags(ctx, r, cmd.TagIDs, policy.TagLimit)
 		if err != nil {
 			return err
 		}
 
 		now := s.clock.Now()
-		// 同步风险与关键词 reject 共用"落 REJECTED 不可改"这一条分支。
-		outcome := decideSubmit(
-			cmd.SkipExamining, cmd.ScoreEnabled, cmd.AIComplianceEnabled,
-			gateRejected, riskRejected || filterReject)
-		status := domain.StatusDraft
-		visibility := domain.NormalizeVisibility(cmd.Visibility)
 		var submittedAt *time.Time
-		// reject 是终局：不论这次目标是草稿还是提交，都落「已拒绝」。
-		// 其余情形才由 outcome 决定（draft 命中固定落草稿）。
-		if filterReject {
-			status = outcome.Status
-			visibility = outcome.Visibility
-			t := now
-			submittedAt = &t
-		} else if target == domain.StatusExamining && !filterDraft {
-			status = outcome.Status
-			visibility = outcome.Visibility
+		if landing.SetSubmittedAt {
 			t := now
 			submittedAt = &t
 		}
@@ -229,8 +153,8 @@ func (s *Service) Create(ctx context.Context, cmd CreateArticleCmd) (*CreateResu
 			CategoryID:     cmd.CategoryID,
 			Cover:          cmd.Cover,
 			CommentsToggle: cmd.CommentsToggle,
-			Status:         status,
-			Visibility:     visibility,
+			Status:         landing.Status,
+			Visibility:     landing.Visibility,
 			SubmittedAt:    submittedAt,
 			Now:            now,
 		})
@@ -254,7 +178,7 @@ func (s *Service) Create(ctx context.Context, cmd CreateArticleCmd) (*CreateResu
 				return err
 			}
 		}
-		if riskRejected {
+		if landing.SaveRiskTask {
 			if err := saveRiskRejectionTask(ctx, s, r, article, now); err != nil {
 				return err
 			}
@@ -265,38 +189,19 @@ func (s *Service) Create(ctx context.Context, cmd CreateArticleCmd) (*CreateResu
 		}
 
 		created = article
-		// 命中处置 = draft 时发专用事件，让通知订阅者能说清"是系统因命中词退回的"，
-		// 同时不触发发布判定（那一篇已经定了，不该再评质量 / 调模型）。
-		eventName := submitEventName(status, riskRejected, false, true)
-		if filterDraft {
-			eventName = EventArticleFilterDrafted
-		}
-		return emit(ctx, r, eventName, article.ID())
+		return emit(ctx, r, landing.EventName, article.ID())
 	})
 
 	if err != nil {
-		// 提交因系统故障失败：归还额度，不因平台问题罚作者（票 304 验收标准）。
-		s.releaseSubmitQuota(ctx, reservation)
+		s.releaseSubmitQuota(ctx, check.Reservation)
 		return nil, err
 	}
-	if gateRejected {
-		// 文章已经以草稿落库（作者能继续改、能立刻重投），因此这里是"带数据的
-		// 业务拒绝"而不是 "什么都没发生"：错误码 + 分数 / 差额 / 问题列表。
-		return nil, newQualityRejection(created.ID(), verdict, cmd.QualityGate.PassScore)
+	if landing.ReturnGateRejection {
+		return nil, newQualityRejection(created.ID(), check.Verdict, policy.QualityGate.PassScore)
 	}
-	if riskRejected || filterReject {
-		// 文章已以 REJECTED 落库（不给改），返回固定文案的业务拒绝。
-		// 命中词、维度、等级都不带给作者。
-		//
-		// filterReject 与"同步风险命中"共用这一句：两者对作者的效果一样
-		// （终局、不可改、读者看不到），差别只在原因（命中词 vs 风险扫描）。
-		//
-		// 这条分支是**线上验收补上的**：之前 reject 只是把文章落成已拒绝、
-		// 接口却回成功，作者看到"已提交"而不知道这一篇已经被否决了。
+	if landing.ReturnRiskRejection {
 		return nil, newRiskRejection()
 	}
-	// FilteredCount 只回答"这次写入被替换了几处"：前端据此提示「已过滤 N 处」，
-	// 永不回显命中词（ADR-0032 决策 4）。
 	return &CreateResult{Article: created, FilteredCount: filteredCount}, nil
 }
 

@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"myblogx/internal/kernel/ctype"
-	notificationapp "myblogx/internal/notification/app"
 	outboxrelay "myblogx/internal/platform/cdc/outboxrelay"
 )
 
@@ -47,25 +46,9 @@ func forceDemoteNoticeSubscriber(infra *Infra) outboxrelay.Subscriber {
 		content := fmt.Sprintf("您的文章《%s》已被管理员退回草稿：%s", payload.Title, payload.Reason)
 		linkHref := fmt.Sprintf("/article/%s", payload.ArticleID)
 
-		var exists int64
-		if err := infra.DB.WithContext(ctx).Table(noticeMessageRow{}.TableName()).
-			Where("receiver_id = ? AND link_herf = ? AND content = ?", payload.AuthorID, linkHref, content).
-			Count(&exists).Error; err != nil {
-			return err
-		}
-		if exists > 0 {
-			return nil
-		}
-
 		// action_user 记发起人（管理员）：作者看到的是"系统通知 + 是谁做的处置"。
 		// 与"质量闸门退回"那条不同 —— 那次是系统动作，这里是一次人工干预。
-		return notificationService.NotifySystem(ctx, notificationapp.SystemNotice{
-			Receiver:   payload.AuthorID.Uint64(),
-			ActionUser: payload.OperatorID.Uint64(),
-			Content:    content,
-			LinkTitle:  payload.Title,
-			LinkHref:   linkHref,
-		})
+		return sendDedupSystemNotice(ctx, infra, payload.AuthorID, payload.OperatorID, payload.Title, linkHref, content)
 	}
 }
 

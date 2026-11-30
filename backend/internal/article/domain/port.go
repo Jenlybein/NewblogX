@@ -1,6 +1,9 @@
 package domain
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Repository 是文章聚合根的持久化契约。
 //
@@ -43,6 +46,10 @@ type Repository interface {
 
 	// ListTopByAuthor 按阅读量倒序列出某作者的文章（个人概览的"阅读 Top 5"）。
 	ListTopByAuthor(ctx context.Context, authorID UserID, limit int) ([]*Article, error)
+
+	// ListStaleExaminingWithoutPendingTask 列出「审核中 + 无待处理审核任务 + updated_at < before」的文章 ID
+	// （ADR-0028 额度延迟重审每日兜底扫描用）。
+	ListStaleExaminingWithoutPendingTask(ctx context.Context, before time.Time, limit int) ([]ArticleID, error)
 }
 
 // ContentStats 是某作者内容的聚合数字（票 354）。

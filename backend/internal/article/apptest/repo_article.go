@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"myblogx/internal/article/domain"
 )
@@ -23,11 +24,12 @@ func (errConflict) Error() string { return "apptest: 唯一键冲突" }
 //   - Create 撞 ID 返回 ErrConflict，可用来测"重复创建"；
 //   - 支持故障注入与事务回滚。
 type ArticleRepo struct {
-	mu    sync.Mutex
-	byID  map[domain.ArticleID]*domain.Article
-	seq   []domain.ArticleID // 保持插入顺序，List 结果才稳定
-	fault fault
-	count counter
+	mu             sync.Mutex
+	byID           map[domain.ArticleID]*domain.Article
+	seq            []domain.ArticleID // 保持插入顺序，List 结果才稳定
+	hasPendingTask func(domain.ArticleID) bool
+	fault          fault
+	count          counter
 }
 
 // NewArticleRepo 创建空仓储。
@@ -389,4 +391,42 @@ func (r *ArticleRepo) listByAuthor(
 		picked = picked[:limit]
 	}
 	return picked, nil
+}
+
+// ListStaleExaminingWithoutPendingTask 列出「审核中 + 无待处理任务 + updated_at < before」的文章 ID。
+func (r *ArticleRepo) ListStaleExaminingWithoutPendingTask(_ context.Context, before time.Time, limit int) ([]domain.ArticleID, error) {
+	r.count.inc("ListStaleExaminingWithoutPendingTask")
+	if err := r.fault.take("ListStaleExaminingWithoutPendingTask"); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		return nil, nil
+	}
+	r.mu.Lock()
+	var candidates []*domain.Article
+	for _, a := range r.byID {
+		if a.Deleted() || a.Status() != domain.StatusExamining || !a.UpdatedAt().Before(before) {
+			continue
+		}
+		candidates = append(candidates, cloneArticle(a))
+	}
+	hasPending := r.hasPendingTask
+	r.mu.Unlock()
+
+	for i := 1; i < len(candidates); i++ {
+		for j := i; j > 0 && candidates[j].UpdatedAt().Before(candidates[j-1].UpdatedAt()); j-- {
+			candidates[j], candidates[j-1] = candidates[j-1], candidates[j]
+		}
+	}
+	var out []domain.ArticleID
+	for _, a := range candidates {
+		if hasPending != nil && hasPending(a.ID()) {
+			continue
+		}
+		out = append(out, a.ID())
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
 }

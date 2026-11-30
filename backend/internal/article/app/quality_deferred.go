@@ -41,12 +41,11 @@ func evaluateQuality(
 	}
 }
 
-// AssessDeferredQuality 用**已有的评分记录**做异步判定（ADR-0030）。
+// assessDeferredQuality 用**已有的评分记录**做异步判定（ADR-0030）。
 //
-// 它不做任何模型调用：评分由发件箱的 scoreSubscriber 先行生成，这里只读结论。
-// 没有评分记录或端口缺失一律按"拿不到分数"报错——异步链路失败关闭：文章继续
-// 停在「已发布待可见」，发件箱重试；重试耗尽也不能当干净放行。
-func (s *Service) AssessDeferredQuality(
+// 它不做任何模型调用：评分由 publishJudge 先行补算，这里只读结论。
+// 没有评分记录或端口缺失一律按"拿不到分数"报错——异步链路失败关闭。
+func (s *Service) assessDeferredQuality(
 	ctx context.Context, articleID domain.ArticleID, policy QualityGatePolicy,
 ) (QualityAssessment, error) {
 	if !policy.Enabled {
@@ -97,11 +96,11 @@ func parseScoreDimensions(raw string) []QualityDimension {
 	return out
 }
 
-// DemotePendingForQuality 把异步质量判定未达标的「已发布待可见」文章退回草稿。
+// demotePendingForQuality 把异步质量判定未达标的「已发布待可见」文章退回草稿。
 //
 // 返回 demoted=false 表示文章已经不在"等判定"这一档（作者又改过、已被合规
 // 处理、或重复投递），不需要也不该再动它。
-func (s *Service) DemotePendingForQuality(
+func (s *Service) demotePendingForQuality(
 	ctx context.Context, articleID domain.ArticleID, reason string,
 ) (bool, error) {
 	var demoted bool

@@ -340,7 +340,7 @@ _Avoid_: 用「每日配额」指那个**单一站点级数字**（该字段 `da
 
 **额度延迟重审（quota-deferred review）**：
 作者当日合规判定额度用尽时的收尾：文章从「已发布 + 待可见」改回**「审核中」但不建待处理任务**，同一条合规事件推迟到次日零点后（带抖动）重投，作者收到系统通知；每日兜底扫描把「审核中 + 无待处理任务 + 超过 24 小时」的文章转人工，防止投递丢失导致永久悬挂。
-位置：`backend/internal/article/app/compliance_transition.go`（`DeferForCompliance`）、`compliance_sweep.go`（`EscalateForReview`）、`backend/app/{outbox_wiring.go,cron_wiring.go}`、`internal/platform/cdc/outboxrelay/reschedule.go`；决定见 [ADR-0028](./docs/adr/0028-ai-daily-quota.md)。
+位置：`backend/internal/article/app/{publish_judge.go,compliance_transition.go,compliance_sweep.go}`、`backend/app/{publish_judge.go,cron_wiring.go}`、`internal/platform/cdc/outboxrelay/reschedule.go`；决定见 [ADR-0028](./docs/adr/0028-ai-daily-quota.md)。
 易混：它与「转人工」不是同一落点——转人工会建一条待处理任务，延迟重审当天**不建**；只有兜底扫描（事件丢了）才把它转人工补上任务。
 _Avoid_: 叫它「审核失败」或「合规拒绝」；说"额度用完作者就发不出文章"（作者不会被拒稿，只是当天不可见、次日重审）。
 
@@ -745,8 +745,9 @@ _Avoid_: 说「命中即拒」（那是已退场的旧口径）；把过滤放�
 原因，作者不会收到三条并行判定互相矛盾的理由。
 三环的开关分别在两个运行期配置段：关键词在 `content_filter.auto_dispose`，另两环在
 `site.article`（`score_enabled` / `ai_compliance_enabled` / `ai_failure_action`）。
-位置：`backend/internal/article/app/filter.go`（第①环的事实与档位）、`create.go` /
-`update.go`（落点）、`backend/app/publish_judge.go`（②③环）。
+位置：`backend/internal/article/app/filter.go`（第①环的事实与档位）、`submit_pipeline.go` /
+`publish_policy.go`（同步落点与策略分流）、`publish_judge.go`（②③环编排）、
+`backend/app/publish_judge.go`（发件箱薄适配器）。
 易混：它不是「机审」的同义词——机审是历史口径下的三层自动筛查，第①环已从"拦人"改成
 "改文本 + 定处置"；也不是「人工审核」（那是队列，不是链路）。
 _Avoid_: 说三道闸门"并行判定"；在短路之后"顺便补个分数"；把命中处置当成链路之外的设置。
@@ -759,8 +760,9 @@ _Avoid_: 说三道闸门"并行判定"；在短路之后"顺便补个分数"；�
 `draft` 与 `reject` 的差别是**能不能改**：草稿可改可重投（但提交配额不归还），已拒绝
 是终局。改造前的 `mask` 与 `release` 同义，读面就地映射、保存时升级。
 评论面只有两档语义：`release` 打星，其余**一律拒收**（评论没有草稿态，也没有申诉通道）。
-位置：`backend/internal/article/app/filter.go`（`dispositionAfterFilter` / `maxDisposition`）、
-`backend/internal/comment/app/service.go`、`backend/conf/conf_content_filter.go`。
+位置：`backend/conf/conf_content_filter.go`（`ContentFilterAutoDispose.Effective` / `EffectiveContentFilterAction`）、
+`backend/internal/article/app/filter.go`（`dispositionAfterFilter` / `maxDisposition`）、
+`backend/internal/comment/app/service.go`。
 易混：它与「内容过滤」不是一回事——过滤改文本，处置定"这篇去哪"；「打星」是 `release`
 的结果，不是处置本身。
 _Avoid_: 说"命中即拒"（那是 `reject` 一档）；把 `draft` 说成"进待审队列"（它是草稿，不进
@@ -789,9 +791,10 @@ _Avoid_: 关掉评分后把闸门留着开；只隐藏界面不改接口；把�
 配置**，后者是**临时放行**；两者合并到同一个代码分支，避免两份几乎相同的判定散落两处。
 它也与「AI 总闸」（`site.ai.enable`）不同：总闸管"服务端能不能调模型"，关掉之后这一环
 根本无从谈起（装配层按 `aiService == nil` 走「AI 不可用落点」）。
-位置：`backend/internal/article/app/compliance_transition.go`、
+位置：`backend/internal/article/app/publish_policy.go`（`NeedsAsyncJudge`）、
 `backend/internal/article/app/submit_outcome.go`（`decideSubmit`）、
-`backend/app/publish_judge.go`（`continueAfterQuality`）。
+`backend/internal/article/app/publish_judge.go`（`continueAfterQuality`）、
+`backend/internal/article/app/compliance_transition.go`。
 易混：它与「质量闸门」不是一回事（闸门判"文章够不够好"，它判"文章合不合规"）。
 _Avoid_: 把"关掉合规判定"说成"判定失败也放行"；把总闸与这一项混成一个开关。
 
@@ -804,7 +807,8 @@ AI 合规判定**调用失败**（未装配 / 报错且重试一次仍失败）�
 `hold`（重试注定再被拒、还会白扣一次）；连续三次拿不到分数 → 仍转人工。
 `release` 是临时兜底：放行的文章没有合规结论，"事后自动撤下"对它不生效，所以日志必须
 点名"这是兜底不是判过"。
-位置：`backend/app/outbox_wiring.go`（`settleAIFailure` / `aiFailureAction`）、
+位置：`backend/internal/article/app/publish_judge.go`（`settleAIFailure`）、
+`backend/internal/article/app/publish_policy.go`（`EffectiveAIFailureAction`）、
 `backend/conf/site/enter.go`（四档常量 `AIFailureManual/Hold/Draft/Release`）。
 易混：它与「评分失败」不是一回事（评分失败走转人工，不看这一项）；也不是"重试策略"
 （重试次数固定一次，这一项决定的是重试之后）。
@@ -932,7 +936,7 @@ _Avoid_: 往里加"通道有没有配好""限流阈值""密钥掩码"（能力�
 
 **发布判定（publish judge）**：
 把文章推向"对读者可见"的那道**唯一**关口：评分 → 质量闸门 → 合规判定，按这个顺序在**一处**跑完，前一步没有结论就轮不到下一步。因此任何"把文章推向可见"的新逻辑都必须加进它内部，不能另起一个订阅者——否则"先闸门后放行"就只有约定、没有保障。
-位置：`backend/app/publish_judge.go`（合成根里的 outbox 订阅者）；相邻概念见十二、的「发布质量闸门」「机审」「待可见」；决定见 [ADR-0030](./docs/adr/0030-async-quality-gate.md) 与 [ADR-0023](./docs/adr/0023-quality-gate.md)。
+位置：`backend/internal/article/app/publish_judge.go`（`Service.JudgePendingPublish` 与未导出协作者 `publishJudge`）、`backend/app/publish_judge.go`（合成根里的 outbox 薄适配器）；相邻概念见十二、的「发布质量闸门」「机审」「待可见」；决定见 [ADR-0030](./docs/adr/0030-async-quality-gate.md) 与 [ADR-0023](./docs/adr/0023-quality-gate.md)。
 易混：它不是「发布质量闸门」（闸门只是其中一步，评分与合规判定不归闸门管）；也不是"提交时的同步扫描"（那判断文章一开始该进队列还是直接拒）。
 _Avoid_: 把它叫「质量闸门」或「合规判定」；说"闸门过了就会自动可见"（还差合规判定）；用"订阅者注册顺序"解释它的顺序（顺序必须是代码事实，不能只是注释里的承诺）。
 

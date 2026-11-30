@@ -70,7 +70,7 @@ func newArticleService(infra *Infra) *articleapp.Service {
 	// 上限取生效值的**现读闭包**，所以后台改完下一次请求即生效；管理员豁免在
 	// 用例层判定（这里不传角色）。Redis 不可用时适配器返回错误 —— 失败关闭。
 	quota := adapterredis.NewSubmitQuota(counterOptions, infra.Effective.ArticleSubmitDailyMaxFunc())
-	return articleapp.New(
+	svc := articleapp.New(
 		uow,
 		realClock{},
 		snowflakeIDs{},
@@ -78,17 +78,23 @@ func newArticleService(infra *Infra) *articleapp.Service {
 		newArticleModerationScores(infra.DB),
 		qualityGatePort{},
 	).
+		WithPublishPolicy(effectivePublishPolicyReader{effective: infra.Effective}).
+		WithScoreEnsurer(aiScoreEnsurer{}).
+		WithQualityFailureCounter(redisQualityFailureCounter{redis: infra.Redis}).
+		WithPublishNotifier(dedupPublishNotifier{infra: infra}).
+		WithJudgeLogger(judgeLoggerAdapter{logger: infra.Logger}).
 		// 内容过滤（票 397 / ADR-0032）：两个面各自一个 bridge，面枚举钉死在装配层。
-		// 文章面多接一个"block 档命中是否拒发"的现读判定（content_filter.auto_dispose），
-		// 合集面不接 —— 本期只有文章标题 / 摘要 / 正文按配置拒发。
 		WithContentFilter(articleTextFilterBridge{svc: infra.Filter}).
 		// 命中处置档位（串行链路第①环）：用例层拿它决定"命中之后文章去哪"。
-		//
-		// 桥只报事实（哪一档真的被打星），档位判定在用例层做 —— 三档化之后
-		// "报事实"与"定落点"必须分开：draft 与 reject 用的是同一份命中事实。
 		WithFilterDisposition(contentFilterDispositionReader(infra)).
-		WithCollectionContentFilter(collectionTextFilterBridge{svc: infra.Filter}).
-		WithActivity(&articleActivity{opts: analyticsLogOptions(infra)})
+		WithCollectionContentFilter(collectionTextFilterBridge{svc: infra.Filter})
+	if infra.Config != nil {
+		svc.WithActivity(&articleActivity{opts: analyticsLogOptions(infra)})
+	}
+	if aiService != nil {
+		svc.WithComplianceChecker(aiComplianceChecker{infra: infra})
+	}
+	return svc
 }
 
 // contentFilterDisposition 返回两档命中处置的现读闭包（2026-11-28 三档化）。
@@ -104,14 +110,8 @@ func contentFilterDisposition(infra *Infra) func() (block, watch string) {
 		if infra == nil || infra.RuntimeSite == nil {
 			return articleapp.HitRelease, articleapp.HitRelease
 		}
-		dispose := infra.RuntimeSite.GetRuntimeContentFilter().AutoDispose
-		// 旧值 mask 就地读成 release（2026-11-28 三档化）：
-		//
-		// 库里的 JSON 是按 key 存的，老配置里写的是 mask —— 它表达的正是「只打星
-		// 照常走」。保存路径会把它升级成 release（normalizeDisposeAction），但
-		// 在运营还没打开过设置页之前，读面必须已经按新语义工作，否则一次发版
-		// 就让线上所有命中词从「放行」变成「被当成未知档位」。
-		return upgradeLegacyDisposition(dispose.BlockAction), upgradeLegacyDisposition(dispose.WatchAction)
+		dispose := infra.RuntimeSite.GetRuntimeContentFilter().AutoDispose.Effective()
+		return dispose.BlockAction, dispose.WatchAction
 	}
 }
 
@@ -413,15 +413,4 @@ func (qualityGatePort) Evaluate(ctx context.Context, in articleapp.QualityGateIn
 		Dimensions: dimensions,
 		Issues:     issues,
 	}, nil
-}
-
-// upgradeLegacyDisposition 把改造前的取值映射到三档语义（2026-11-28）。
-//
-// 只有 mask → release 一条：mask 是「只打星、文本照常入库」，与 release 完全同义。
-// 其余取值原样返回 —— 空串由调用方按 release 兜底，非法值在保存侧就被拒了。
-func upgradeLegacyDisposition(action string) string {
-	if action == "mask" {
-		return articleapp.HitRelease
-	}
-	return action
 }

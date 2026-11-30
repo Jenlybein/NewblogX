@@ -211,13 +211,13 @@ func (s *Service) dispositionAfterFilter(facts hitFacts) string {
 	if s.disposition == nil {
 		return HitRelease
 	}
-	conf := s.disposition()
+	cfg := s.disposition()
 	best := HitRelease
 	if facts.Block {
-		best = maxDisposition(best, conf.Block)
+		best = maxDisposition(best, conf.EffectiveContentFilterAction(cfg.Block))
 	}
 	if facts.Watch {
-		best = maxDisposition(best, conf.Watch)
+		best = maxDisposition(best, conf.EffectiveContentFilterAction(cfg.Watch))
 	}
 	return best
 }

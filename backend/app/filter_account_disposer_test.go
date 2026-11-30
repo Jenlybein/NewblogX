@@ -86,3 +86,24 @@ func TestAccountDisposerBridgeMuteSetsUntil(t *testing.T) {
 		t.Fatalf("天数越界应被拒（mute_days_invalid），实际 %v", err)
 	}
 }
+
+func TestCommentAccountDisposerBridgeExplicitPermanentVsFinite(t *testing.T) {
+	t.Parallel()
+
+	svc, repos := newGateUserService()
+	target := seedPunishableUser(t, repos)
+	bridge := commentAccountDisposerBridge{users: svc}
+
+	// 有限天数接口绝不把 0 解释为永久（也不静默回落默认天数）。
+	if _, err := bridge.Mute(context.Background(), ctype.ID(accountActor), target.ID, 0); !apperr.IsCode(err, apperr.CodeUserMuteDaysInvalid) {
+		t.Fatalf("commentAccountDisposerBridge.Mute(0) 应返回 mute_days_invalid，实际 %v", err)
+	}
+	// 永久禁言必须走显式 MuteForever。
+	until, err := bridge.MuteForever(context.Background(), ctype.ID(accountActor), target.ID)
+	if err != nil {
+		t.Fatalf("MuteForever 不该失败: %v", err)
+	}
+	if !until.After(gateBaseTime.Add(365 * 24 * time.Hour)) {
+		t.Fatalf("MuteForever 应返回远期时间点，实际 %v", until)
+	}
+}

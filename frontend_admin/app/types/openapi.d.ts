@@ -9897,8 +9897,16 @@ export interface components {
         "internal_site_adapter_http.AdminSidebarCardsResponse": {
             list?: components["schemas"]["internal_site_adapter_http.AdminSidebarCardItem"][];
         };
+        "internal_site_adapter_http.ArticleReviewAutoDisposePatch": {
+            /** @enum {string} */
+            block_action?: "release" | "draft" | "reject";
+            /** @enum {string} */
+            comment_action?: "release" | "reject";
+            /** @enum {string} */
+            watch_action?: "release" | "draft";
+        };
         "internal_site_adapter_http.ArticleReviewContentFilterPatch": {
-            auto_dispose?: components["schemas"]["conf.ContentFilterAutoDispose"];
+            auto_dispose?: components["schemas"]["internal_site_adapter_http.ArticleReviewAutoDisposePatch"];
         };
         "internal_site_adapter_http.ArticleReviewSaveRequest": {
             /**

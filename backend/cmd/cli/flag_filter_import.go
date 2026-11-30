@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"myblogx/conf"
-	"myblogx/internal/platform/config"
 	"myblogx/internal/platform/contentfilter"
+	siteapp "myblogx/internal/site/app"
 
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
@@ -31,27 +31,13 @@ import (
 // filterWordStore 是导入命令需要的词表读写能力。
 //
 // 抽成接口是为了让"dry-run 不写 / apply 幂等"这两条能被测试直接断言，
-// 不必为此在测试里拉一个真实 MySQL。
+// 不必为此在测试里拉一个真实 MySQL。生产路径直接传入 *siteapp.Service，
+// 走与 HTTP 保存相同的 PatchContentFilter 补丁与归一化路径（保留白名单/处置/保留期并校验归一化）。
 type filterWordStore interface {
-	// ContentFilter 返回当前词表段。
-	ContentFilter() conf.ContentFilter
-	// UpdateContentFilter 覆盖词表段。
-	UpdateContentFilter(contentFilter conf.ContentFilter) error
-}
-
-// runtimeFilterWordStore 把运行时配置服务包成 filterWordStore。
-type runtimeFilterWordStore struct {
-	svc *config.RuntimeConfigService
-}
-
-// ContentFilter 实现 filterWordStore。
-func (s runtimeFilterWordStore) ContentFilter() conf.ContentFilter {
-	return s.svc.GetRuntimeContentFilter()
-}
-
-// UpdateContentFilter 实现 filterWordStore。
-func (s runtimeFilterWordStore) UpdateContentFilter(contentFilter conf.ContentFilter) error {
-	return s.svc.UpdateContentFilter(contentFilter)
+	// AdminContentFilter 返回当前词表段。
+	AdminContentFilter() conf.ContentFilter
+	// PatchContentFilter 按字段级补丁更新词表段（走同一份归一化与写锁）。
+	PatchContentFilter(patch siteapp.ContentFilterPatch) error
 }
 
 // filterImportReport 是一次导入的结果，用来打印与写日志。
@@ -103,7 +89,8 @@ func FlagFilterImport(db *gorm.DB, logger *logrus.Logger, configFile, file strin
 		return fmt.Errorf("初始词表导入失败: %w", err)
 	}
 
-	report, err := importContentFilter(runtimeFilterWordStore{svc: svc}, entries, apply)
+	siteSvc := siteapp.New(nil, nil, svc, "", nil, logger, nil)
+	report, err := importContentFilter(siteSvc, entries, apply)
 	if err != nil {
 		return fmt.Errorf("初始词表导入失败: %w", err)
 	}
@@ -149,7 +136,7 @@ func importContentFilter(store filterWordStore, entries []conf.ContentFilterWord
 
 	current := conf.ContentFilter{}
 	if store != nil {
-		current = store.ContentFilter()
+		current = store.AdminContentFilter()
 	}
 	merged := make([]conf.ContentFilterWord, 0, len(current.Words)+len(normalized))
 	seen := make(map[string]struct{}, len(current.Words)+len(normalized))
@@ -189,14 +176,9 @@ func importContentFilter(store filterWordStore, entries []conf.ContentFilterWord
 	if !apply || report.Added == 0 {
 		return report, nil
 	}
-	// 只替换词表，其余字段原样带回：这一条命令的职责是"补词"，不是"重置这一段配置"。
-	//
-	// 上一版手写了 {Words, Whitelist} 两个字面量，于是每跑一次导入就把
-	// WhitelistPhrases 与 RetainDays 清空 —— 而体检与清洗的报错文案正是让人去跑
-	// 这条命令，等于提示运维"用这个动作把短语白名单删掉"。新增字段时必须走整段回写。
-	updated := current
-	updated.Words = merged
-	if err := store.UpdateContentFilter(updated); err != nil {
+	// 只打 words 字段补丁，走与后台保存相同的 PatchContentFilter 归一化路径：
+	// 既保留白名单 / 短语白名单 / 保留天数 / 命中处置，也顺带把旧值（如 retain_days=0、mask）归一化。
+	if err := store.PatchContentFilter(siteapp.ContentFilterPatch{Words: &merged}); err != nil {
 		return report, fmt.Errorf("写入词表失败: %w", err)
 	}
 	return report, nil

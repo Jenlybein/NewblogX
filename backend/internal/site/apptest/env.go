@@ -10,6 +10,7 @@ import (
 	"myblogx/conf"
 	"myblogx/internal/apperr"
 	"myblogx/internal/kernel/ctype"
+	"myblogx/internal/platform/config"
 	"myblogx/internal/site/app"
 	"myblogx/internal/site/domain"
 )
@@ -188,20 +189,10 @@ func (i *Images) IDsByURLs(_ context.Context, urls []string) (map[string]uint64,
 	return out, nil
 }
 
-// Runtime 是运行时配置的内存实现。
+// Runtime 是运行时配置的内存实现（仅 2 个方法，与 domain.RuntimeConfig 对齐）。
 type Runtime struct {
-	mu            sync.Mutex
-	site          conf.Site
-	ai            conf.AI
-	mail          conf.Mail
-	storage       conf.QiNiu
-	oauth         conf.QQ
-	sms           conf.SMS
-	log           conf.Logrus
-	deco          conf.Deco
-	imageGC       conf.ImageGC
-	contentFilter conf.ContentFilter
-	captcha       conf.Captcha
+	mu  sync.Mutex
+	cfg config.RuntimeConfig
 }
 
 var _ domain.RuntimeConfig = (*Runtime)(nil)
@@ -212,175 +203,63 @@ var _ domain.RuntimeConfig = (*Runtime)(nil)
 // 替身若用零值，任何依赖默认开着的用例都会悄悄变成反面。
 func NewRuntime(site conf.Site, ai conf.AI) *Runtime {
 	return &Runtime{
-		site: site,
-		ai:   ai,
-		deco: conf.Deco{Charm: conf.Charm{Enable: true, LogoSize: conf.CharmLogoSizeDefault}},
+		cfg: config.RuntimeConfig{
+			Site: site,
+			AI:   ai,
+			Deco: conf.Deco{Charm: conf.Charm{Enable: true, LogoSize: conf.CharmLogoSizeDefault}},
+		},
 	}
 }
 
-// Site 实现 domain.RuntimeConfig。
-func (r *Runtime) Site() conf.Site {
+// Snapshot 实现 domain.RuntimeConfig。
+func (r *Runtime) Snapshot() config.RuntimeConfig {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.site
+	return cloneRuntimeConfig(r.cfg)
 }
 
-// AI 实现 domain.RuntimeConfig。
-func (r *Runtime) AI() conf.AI {
+// Mutate 实现 domain.RuntimeConfig：加锁读-改-写，fn 返回错误时不改内存状态。
+func (r *Runtime) Mutate(_ []config.SectionName, fn func(*config.RuntimeConfig) error) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.ai
-}
-
-// UpdateSite 实现 domain.RuntimeConfig。
-func (r *Runtime) UpdateSite(site conf.Site) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.site = site
+	draft := cloneRuntimeConfig(r.cfg)
+	if err := fn(&draft); err != nil {
+		return err
+	}
+	r.cfg = cloneRuntimeConfig(draft)
 	return nil
 }
 
-// UpdateAI 实现 domain.RuntimeConfig。
-func (r *Runtime) UpdateAI(ai conf.AI) error {
+// Set 在测试初始化阶段直接修改内存替身状态。
+func (r *Runtime) Set(fn func(*config.RuntimeConfig)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.ai = ai
-	return nil
+	fn(&r.cfg)
 }
 
-// Mail 实现 domain.RuntimeConfig。
-func (r *Runtime) Mail() conf.Mail {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.mail
-}
-
-// Storage 实现 domain.RuntimeConfig。
-func (r *Runtime) Storage() conf.QiNiu {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.storage
-}
-
-// OAuth 实现 domain.RuntimeConfig。
-func (r *Runtime) OAuth() conf.QQ {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.oauth
-}
-
-// SMS 实现 domain.RuntimeConfig。
-func (r *Runtime) SMS() conf.SMS {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.sms
-}
-
-// Log 实现 domain.RuntimeConfig。
-func (r *Runtime) Log() conf.Logrus {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.log
-}
-
-// UpdateMail 实现 domain.RuntimeConfig。
-func (r *Runtime) UpdateMail(mail conf.Mail) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.mail = mail
-	return nil
-}
-
-// UpdateStorage 实现 domain.RuntimeConfig。
-func (r *Runtime) UpdateStorage(storage conf.QiNiu) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.storage = storage
-	return nil
-}
-
-// UpdateOAuth 实现 domain.RuntimeConfig。
-func (r *Runtime) UpdateOAuth(oauth conf.QQ) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.oauth = oauth
-	return nil
-}
-
-// UpdateSMS 实现 domain.RuntimeConfig。
-func (r *Runtime) UpdateSMS(sms conf.SMS) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.sms = sms
-	return nil
-}
-
-// UpdateLog 实现 domain.RuntimeConfig。
-func (r *Runtime) UpdateLog(log conf.Logrus) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.log = log
-	return nil
-}
-
-// Deco 实现 domain.RuntimeConfig。
-func (r *Runtime) Deco() conf.Deco {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.deco
-}
-
-// UpdateDeco 实现 domain.RuntimeConfig。
-func (r *Runtime) UpdateDeco(deco conf.Deco) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.deco = deco
-	return nil
-}
-
-// ImageGC 实现 domain.RuntimeConfig。
-func (r *Runtime) ImageGC() conf.ImageGC {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.imageGC
-}
-
-// UpdateImageGC 实现 domain.RuntimeConfig。
-func (r *Runtime) UpdateImageGC(imageGC conf.ImageGC) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.imageGC = imageGC
-	return nil
-}
-
-// Captcha 实现 domain.RuntimeConfig。
-func (r *Runtime) Captcha() conf.Captcha {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.captcha
-}
-
-// UpdateCaptcha 实现 domain.RuntimeConfig。
-func (r *Runtime) UpdateCaptcha(captcha conf.Captcha) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.captcha = captcha
-	return nil
-}
-
-// ContentFilter 实现 domain.RuntimeConfig。
-func (r *Runtime) ContentFilter() conf.ContentFilter {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.contentFilter
-}
-
-// UpdateContentFilter 实现 domain.RuntimeConfig。
-func (r *Runtime) UpdateContentFilter(contentFilter conf.ContentFilter) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.contentFilter = contentFilter
-	return nil
+func cloneRuntimeConfig(c config.RuntimeConfig) config.RuntimeConfig {
+	out := c
+	if c.AI.SceneSkills != nil {
+		out.AI.SceneSkills = make(map[string][]string, len(c.AI.SceneSkills))
+		for k, v := range c.AI.SceneSkills {
+			if v != nil {
+				out.AI.SceneSkills[k] = append([]string(nil), v...)
+			}
+		}
+	}
+	if c.Storage.Whitelist != nil {
+		out.Storage.Whitelist = append([]string(nil), c.Storage.Whitelist...)
+	}
+	if c.ContentFilter.Words != nil {
+		out.ContentFilter.Words = append([]conf.ContentFilterWord(nil), c.ContentFilter.Words...)
+	}
+	if c.ContentFilter.Whitelist != nil {
+		out.ContentFilter.Whitelist = append([]string(nil), c.ContentFilter.Whitelist...)
+	}
+	if c.ContentFilter.WhitelistPhrases != nil {
+		out.ContentFilter.WhitelistPhrases = append([]string(nil), c.ContentFilter.WhitelistPhrases...)
+	}
+	return out
 }
 
 // Env 打包一组替身。

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"myblogx/conf"
+	sitecfg "myblogx/internal/platform/config"
 	sitehttp "myblogx/internal/site/adapter/http"
 	sitetest "myblogx/internal/site/apptest"
 
@@ -216,9 +217,9 @@ func TestGeneratedDecoParametersAreExposedByContractAndHTTP(t *testing.T) {
 		defaults[parameter.Key] = parameter.Default
 		tooLarge[parameter.Key] = parameter.Max + 1
 	}
-	if err := env.Runtime.UpdateDeco(conf.Deco{Charm: decoCharmFromNumericValues(t, defaults)}); err != nil {
-		t.Fatalf("预置装饰配置失败: %v", err)
-	}
+	env.Runtime.Set(func(cfg *sitecfg.RuntimeConfig) {
+		cfg.Deco = conf.Deco{Charm: decoCharmFromNumericValues(t, defaults)}
+	})
 
 	t.Run("GET /site/deco 返回参数表的默认值", func(t *testing.T) {
 		recorder := callDecoSection(t, handler, handler.PublicDecoSection, "GET", "/site/deco", "")
@@ -238,7 +239,7 @@ func TestGeneratedDecoParametersAreExposedByContractAndHTTP(t *testing.T) {
 		if recorder.Code != 200 {
 			t.Fatalf("PUT /site/deco 应成功，实际 %d，body: %s", recorder.Code, recorder.Body.String())
 		}
-		assertDecoNumericValues(t, "PUT /site/deco 后的生效值", decoCharmNumericValues(t, env.Runtime.Deco().Charm), table,
+		assertDecoNumericValues(t, "PUT /site/deco 后的生效值", decoCharmNumericValues(t, env.Runtime.Snapshot().Deco.Charm), table,
 			func(parameter decoParameterSpec) float64 { return parameter.Max })
 
 		readBack := callDecoSection(t, handler, handler.AdminDecoSection, "GET", "/site/admin/deco", "")

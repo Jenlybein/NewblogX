@@ -4172,10 +4172,37 @@
                 },
                 "type": "object"
             },
+            "internal_site_adapter_http.ArticleReviewAutoDisposePatch": {
+                "properties": {
+                    "block_action": {
+                        "enum": [
+                            "release",
+                            "draft",
+                            "reject"
+                        ],
+                        "type": "string"
+                    },
+                    "comment_action": {
+                        "enum": [
+                            "release",
+                            "reject"
+                        ],
+                        "type": "string"
+                    },
+                    "watch_action": {
+                        "enum": [
+                            "release",
+                            "draft"
+                        ],
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "internal_site_adapter_http.ArticleReviewContentFilterPatch": {
                 "properties": {
                     "auto_dispose": {
-                        "$ref": "#/components/schemas/conf.ContentFilterAutoDispose"
+                        "$ref": "#/components/schemas/internal_site_adapter_http.ArticleReviewAutoDisposePatch"
                     }
                 },
                 "type": "object"

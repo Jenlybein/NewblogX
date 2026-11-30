@@ -97,10 +97,18 @@ type ArticleReviewSaveRequest struct {
 	ContentFilter *ArticleReviewContentFilterPatch `json:"content_filter"`
 }
 
+// ArticleReviewAutoDisposePatch 是聚合端点里 auto_dispose 的字段级补丁：
+// 任一字段缺省（nil）都保留现值，避免只改评论档时把文章拦截/观察档抹回默认。
+type ArticleReviewAutoDisposePatch struct {
+	BlockAction   *string `json:"block_action,omitempty" enums:"release,draft,reject"`
+	CommentAction *string `json:"comment_action,omitempty" enums:"release,reject"`
+	WatchAction   *string `json:"watch_action,omitempty" enums:"release,draft"`
+}
+
 // ArticleReviewContentFilterPatch 是聚合端点里 content_filter 段的白名单。
 //
 // 刻意**只**开 auto_dispose 一个键：词表动辄六万条、与命中处置是完全两件事，
 // 让这个端点也能改词表等于把「一次保存只碰一段」这条约束打开一个缺口。
 type ArticleReviewContentFilterPatch struct {
-	AutoDispose *conf.ContentFilterAutoDispose `json:"auto_dispose"`
+	AutoDispose *ArticleReviewAutoDisposePatch `json:"auto_dispose"`
 }

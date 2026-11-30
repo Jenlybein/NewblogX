@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"myblogx/conf"
+	siteapp "myblogx/internal/site/app"
 	"myblogx/internal/testkit/schema"
 	"myblogx/test/testutil"
 )
@@ -19,15 +21,26 @@ type fakeFilterStore struct {
 	failWrite bool
 }
 
-// ContentFilter 实现 filterWordStore。
-func (f *fakeFilterStore) ContentFilter() conf.ContentFilter { return f.current }
+// AdminContentFilter 实现 filterWordStore。
+func (f *fakeFilterStore) AdminContentFilter() conf.ContentFilter { return f.current }
 
-// UpdateContentFilter 实现 filterWordStore。
-func (f *fakeFilterStore) UpdateContentFilter(contentFilter conf.ContentFilter) error {
+// PatchContentFilter 实现 filterWordStore。
+func (f *fakeFilterStore) PatchContentFilter(patch siteapp.ContentFilterPatch) error {
 	if f.failWrite {
 		return errors.New("磁盘满了")
 	}
-	f.current = contentFilter
+	if patch.Words != nil {
+		f.current.Words = *patch.Words
+	}
+	if patch.Whitelist != nil {
+		f.current.Whitelist = *patch.Whitelist
+	}
+	if patch.WhitelistPhrases != nil {
+		f.current.WhitelistPhrases = *patch.WhitelistPhrases
+	}
+	if patch.RetainDays != nil {
+		f.current.RetainDays = *patch.RetainDays
+	}
 	f.writes++
 	return nil
 }
@@ -294,5 +307,43 @@ func TestImportContentFilterPreservesOtherFields(t *testing.T) {
 	}
 	if len(store.current.Whitelist) != 1 || store.current.Whitelist[0] != "独立" {
 		t.Fatalf("导入不该动词级白名单，实际 %v", store.current.Whitelist)
+	}
+}
+
+// TestFlagFilterImportNormalizesLegacyFields 钉住 CLI 导入走与后台保存相同的归一化路径：
+// 既保留已有白名单，又把 retain_days=0 归一成 90、旧值 mask 升级为 release、白名单去空白去重。
+func TestFlagFilterImportNormalizesLegacyFields(t *testing.T) {
+	db := testutil.SetupSQLite(t, &schema.RuntimeConfigRow{})
+	legacyPayload := `{"words":[],"whitelist":[" 独立 ","独立",""],"whitelist_phrases":[" 安全套接层 "],"retain_days":0,"auto_dispose":{"block_action":"mask","watch_action":"mask","comment_action":"mask"}}`
+	if err := db.Create(&schema.RuntimeConfigRow{Name: "content_filter", Payload: legacyPayload}).Error; err != nil {
+		t.Fatalf("预置旧数据失败: %v", err)
+	}
+
+	path := writeTempWordlist(t, "冰毒\tblock\tdrugs\n")
+	if err := FlagFilterImport(db, nil, "", path, true); err != nil {
+		t.Fatalf("导入失败: %v", err)
+	}
+
+	var row schema.RuntimeConfigRow
+	if err := db.Take(&row, "name = ?", "content_filter").Error; err != nil {
+		t.Fatalf("读取 content_filter 失败: %v", err)
+	}
+	var got conf.ContentFilter
+	if err := json.Unmarshal([]byte(row.Payload), &got); err != nil {
+		t.Fatalf("解析写回 JSON 失败: %v", err)
+	}
+	if got.RetainDays != siteapp.DefaultContentFilterRetainDays {
+		t.Fatalf("retain_days=0 应被归一化为 %d，实际 %d", siteapp.DefaultContentFilterRetainDays, got.RetainDays)
+	}
+	if got.AutoDispose.BlockAction != conf.ContentFilterActionRelease ||
+		got.AutoDispose.WatchAction != conf.ContentFilterActionRelease ||
+		got.AutoDispose.CommentAction != conf.ContentFilterActionRelease {
+		t.Fatalf("旧值 mask 应升级为 release，实际 %+v", got.AutoDispose)
+	}
+	if len(got.Whitelist) != 1 || got.Whitelist[0] != "独立" {
+		t.Fatalf("词级白名单应去空白去重并保留，实际 %v", got.Whitelist)
+	}
+	if len(got.WhitelistPhrases) != 1 || got.WhitelistPhrases[0] != "安全套接层" {
+		t.Fatalf("短语白名单应去空白并保留，实际 %v", got.WhitelistPhrases)
 	}
 }

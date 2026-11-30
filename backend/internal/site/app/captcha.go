@@ -8,6 +8,7 @@ import (
 	"myblogx/conf"
 	"myblogx/internal/apperr"
 	"myblogx/internal/platform/captcha"
+	"myblogx/internal/platform/config"
 )
 
 // 图形验证码段的边界（第 12 段，ADR-0033）。
@@ -54,7 +55,7 @@ const DefaultCaptchaSource = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 const DefaultCaptchaBgColor = "#0A14320A"
 
 // AdminCaptcha 返回管理端的图形验证码配置。
-func (s *Service) AdminCaptcha() conf.Captcha { return s.runtime.Captcha() }
+func (s *Service) AdminCaptcha() conf.Captcha { return s.snapshot().Captcha }
 
 // UpdateCaptcha 覆盖图形验证码配置。
 //
@@ -64,11 +65,14 @@ func (s *Service) UpdateCaptcha(input conf.Captcha) error {
 	if s.runtime == nil {
 		return apperr.New(apperr.CodeSiteConfigMissing)
 	}
-	normalized, err := NormalizeCaptcha(input)
-	if err != nil {
-		return err
-	}
-	return s.runtime.UpdateCaptcha(normalized)
+	return s.runtime.Mutate([]config.SectionName{config.SectionCaptcha}, func(cfg *config.RuntimeConfig) error {
+		normalized, err := NormalizeCaptcha(input)
+		if err != nil {
+			return err
+		}
+		cfg.Captcha = normalized
+		return nil
+	})
 }
 
 // NormalizeCaptcha 整理并校验图形验证码段。

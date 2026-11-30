@@ -94,15 +94,10 @@ ADR-0029 的原则是"一个页面只碰一个配置段"，否则保存按钮会
 
 两页共用一个聚合端点 `PUT /site/article-review`：
 
-- 请求体两段都可选（`article` 整段 read-modify-write、`auto_dispose` 字段级补丁），
-  两段都不传报 1001；
-- **先校验后写**：两段都归一化，任何一段不合法就一个字节都不写。跨段事务做不到
-  （运行时配置服务是两段各自写的），但"填错了值"这个最常见的失败模式不会留下半套
-  配置。
+- 请求体两段都可选（`article` 整段 read-modify-write、`auto_dispose` 字段级补丁，契约使用可选指针字段的 `ArticleReviewAutoDisposePatch`），两段都不传报 1001；
+- **同事务原子落库**：通过 `RuntimeConfigService.Mutate` 在写锁保护与单个数据库事务内完成「读现值 → 校验与归一化 → 双段 upsert → 刷缓存」，任何一段不合法或写库失败都不会留下半套配置。
 
-同时 `PUT /site/content_filter` 从整段覆盖改为**字段级补丁**（按 raw JSON 判断哪些
-键真的传了，现值兜底）：词表页与命中处理页写同一段，整段覆盖会让任一方保存时把对方
-的值静默恢复默认。
+同时 `PUT /site/content_filter` 与 `PUT /site/article-review` 共用用例层强类型补丁（`ContentFilterPatch` / `AutoDisposePatch` + `applyContentFilterPatch`）：缺省指针保留现值，词表页与命中处理页互不覆盖，单改 `comment_action` 也不会抹掉已有的 `block_action` / `watch_action`。
 
 ### 6. 删掉 `quality_auto_release`
 
@@ -156,8 +151,7 @@ ADR-0029 的原则是"一个页面只碰一个配置段"，否则保存按钮会
    一律返回 `article.score_disabled`（`1001`）：只隐藏界面不改接口 = 开关没生效。
 5. `ai_failure_action` 只支配「调用失败」；模型结论与额度用尽**不得**读它。
 6. 评论面只有二档：`release` 打星、其余一律拒收；不得为评论引入第三态。
-7. 聚合端点必须**先校验后写**；`article` 是全量覆盖、`auto_dispose` 是字段级补丁；
-   `PUT /site/content_filter` 必须是字段级补丁（缺键保留现值）。
+7. 聚合端点必须**同事务原子落库**（`RuntimeConfigService.Mutate`）；`article` 是全量覆盖、`auto_dispose` 是字段级补丁；`PUT /site/content_filter` 与 `PUT /site/article-review` 共用强类型指针补丁（缺键保留现值）。
 8. 旧值 `mask` 在**读面**必须映射为 `release`；保存路径负责把库里的值升级。
 9. 新增字段必须在 `config/site_default_settings.yaml` 里显式写出（缺键会静默变零值，
    而这里三个新开关的零值恰好都是"关"，会把默认行为翻转）。
@@ -207,12 +201,10 @@ ADR-0029 的原则是"一个页面只碰一个配置段"，否则保存按钮会
    「AI 助手浮窗」住在不同页（D16）：总闸管的是全站模型能力，放在某个功能的设置页里
    会让人误会。代价是该页保存时两段各自 read-modify-write，且不在一个事务里 ——
    接受这个代价，因为两段互不依赖，各自失败只会退回其中一段（前端会收到错误）。
-3. **`PUT /site/content_filter` 的请求体在 handler 里按 raw JSON 绑定，不走
-   `mw.BindJson` 的强类型绑定。**
-   configuration.md 要求写端点用强类型绑定；但这一段的语义是**字段级补丁**
-   （缺键保留现值），而强类型绑定无法区分"没传这个键"与"传了零值"（false / 0 /
-   空数组都是合法现值）。注解与实现一起写明这一点，判据仍然只有一处
-   （`mergeContentFilterPatch`，4 条单测守住）。
+3. **`PUT /site/content_filter` 与 `PUT /site/article-review` 共用强类型指针字段补丁。**
+   HTTP 适配器把请求体绑定为带可选指针字段的补丁结构（`contentFilterPatchRequest` / `ArticleReviewAutoDisposePatch`），
+   统一转换为用例层 `siteapp.ContentFilterPatch` / `AutoDisposePatch` 后交由 `applyContentFilterPatch`
+   在 `Mutate` 写锁内合并并归一化，既能区分"未传"与"显式零值（空数组 / 0）"，又消除 raw JSON 拼接与两处分叉。
 
 英文术语上，`release` / `draft` / `reject` 三个取值只在 `conf` 包定义一次
 （`conf.ContentFilterAction*`），用例层与迁移都引用它，不再各写一份字面量 ——

@@ -80,7 +80,7 @@ func (h *Handler) UpdateSiteSection(c *gin.Context) {
 	if err := updateNamedSection(c, func(v SiteSectionSiteRequest) error {
 		return h.svc.UpdateSite(conf.Site(v))
 	}); err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("配置更新成功", c)
@@ -110,15 +110,15 @@ func (h *Handler) UpdateArticleReviewSection(c *gin.Context) {
 	body := middleware.GetBindJson[ArticleReviewSaveRequest](c)
 
 	if body.Article == nil && body.ContentFilter == nil {
-		fail(c, apperr.NewWithMessage(apperr.CodeSiteArticleInvalid,
-			"请求体里 article 与 content_filter 至少要有一段"))
+		res.Fail(apperr.NewWithMessage(apperr.CodeSiteArticleInvalid,
+			"请求体里 article 与 content_filter 至少要有一段"), c)
 		return
 	}
 	if body.ContentFilter != nil && body.ContentFilter.AutoDispose == nil {
 		// content_filter 这一段只开 auto_dispose 一个键：传了空对象就是"什么都没改"，
 		// 与两段都不传同义 —— 一样按 1001 拒绝，而不是静默成功。
-		fail(c, apperr.NewWithMessage(apperr.CodeSiteContentFilterInvalid,
-			"content_filter 里只有 auto_dispose 可写，且不能为空"))
+		res.Fail(apperr.NewWithMessage(apperr.CodeSiteContentFilterInvalid,
+			"content_filter 里只有 auto_dispose 可写，且不能为空"), c)
 		return
 	}
 
@@ -128,7 +128,7 @@ func (h *Handler) UpdateArticleReviewSection(c *gin.Context) {
 	}
 
 	if err := h.svc.UpdateArticleReview(body.Article, autoDispose); err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	// 响应与 PUT /site/site 同一个形状（完整 site 快照）：保存之后前端不必再发
@@ -167,7 +167,7 @@ func (h *Handler) UpdateAiSection(c *gin.Context) {
 	if err := updateNamedSection(c, func(v SiteSectionAiRequest) error {
 		return h.svc.UpdateAI(conf.AI(v))
 	}); err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("配置更新成功", c)
@@ -198,7 +198,7 @@ func (h *Handler) UpdateMailSection(c *gin.Context) {
 	if err := updateNamedSection(c, func(v SiteSectionMailRequest) error {
 		return h.svc.UpdateMail(conf.Mail(v))
 	}); err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("配置更新成功", c)
@@ -229,7 +229,7 @@ func (h *Handler) UpdateStorageSection(c *gin.Context) {
 	if err := updateNamedSection(c, func(v SiteSectionStorageRequest) error {
 		return h.svc.UpdateStorage(conf.QiNiu(v))
 	}); err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("配置更新成功", c)
@@ -260,7 +260,7 @@ func (h *Handler) UpdateOauthSection(c *gin.Context) {
 	if err := updateNamedSection(c, func(v SiteSectionOauthRequest) error {
 		return h.svc.UpdateOAuth(conf.QQ(v))
 	}); err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("配置更新成功", c)
@@ -291,7 +291,7 @@ func (h *Handler) UpdateSmsSection(c *gin.Context) {
 	if err := updateNamedSection(c, func(v SiteSectionSmsRequest) error {
 		return h.svc.UpdateSMS(conf.SMS(v))
 	}); err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("配置更新成功", c)
@@ -322,7 +322,7 @@ func (h *Handler) UpdateLogSection(c *gin.Context) {
 	if err := updateNamedSection(c, func(v SiteSectionLogRequest) error {
 		return h.svc.UpdateLog(conf.Logrus(v))
 	}); err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("配置更新成功", c)
@@ -353,7 +353,7 @@ func (h *Handler) UpdateDecoSection(c *gin.Context) {
 	if err := updateNamedSection(c, func(v SiteSectionDecoRequest) error {
 		return h.svc.UpdateDeco(conf.Deco(v))
 	}); err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("配置更新成功", c)
@@ -384,7 +384,7 @@ func (h *Handler) UpdateImageGcSection(c *gin.Context) {
 	if err := updateNamedSection(c, func(v SiteSectionImageGcRequest) error {
 		return h.svc.UpdateImageGC(conf.ImageGC(v))
 	}); err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("配置更新成功", c)
@@ -499,7 +499,7 @@ func (h *Handler) UpdateCaptchaSection(c *gin.Context) {
 	if err := updateNamedSection(c, func(v SiteSectionCaptchaRequest) error {
 		return h.svc.UpdateCaptcha(conf.Captcha(v))
 	}); err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("配置更新成功", c)
@@ -532,7 +532,7 @@ type contentFilterPatchRequest struct {
 func (h *Handler) UpdateContentFilterSection(c *gin.Context) {
 	var body contentFilterPatchRequest
 	if err := c.ShouldBindJSON(&body); err != nil {
-		fail(c, apperr.NewWithMessage(apperr.CodeSiteContentFilterInvalid, err.Error()))
+		res.Fail(apperr.NewWithMessage(apperr.CodeSiteContentFilterInvalid, err.Error()), c)
 		return
 	}
 	patch := siteapp.ContentFilterPatch{
@@ -543,7 +543,7 @@ func (h *Handler) UpdateContentFilterSection(c *gin.Context) {
 		AutoDispose:      toAutoDisposePatch(body.AutoDispose),
 	}
 	if err := h.svc.PatchContentFilter(patch); err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("配置更新成功", c)

@@ -47,7 +47,7 @@ func (h *Handler) Follow(c *gin.Context) {
 		return
 	}
 	if err := h.svc.Follow(c.Request.Context(), viewerID(c), id); err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("关注成功", c)
@@ -67,7 +67,7 @@ func (h *Handler) Unfollow(c *gin.Context) {
 		return
 	}
 	if err := h.svc.Unfollow(c.Request.Context(), viewerID(c), id); err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("取消关注成功", c)
@@ -80,13 +80,13 @@ func pathID(c *gin.Context) (uint64, bool) {
 	for i := 0; i < len(raw); i++ {
 		ch := raw[i]
 		if ch < '0' || ch > '9' {
-			res.FailWithError(apperr.New(apperr.CodeFollowTargetNotFound), c)
+			res.Fail(apperr.New(apperr.CodeFollowTargetNotFound), c)
 			return 0, false
 		}
 		id = id*10 + uint64(ch-'0')
 	}
 	if id == 0 {
-		res.FailWithError(apperr.New(apperr.CodeFollowTargetNotFound), c)
+		res.Fail(apperr.New(apperr.CodeFollowTargetNotFound), c)
 		return 0, false
 	}
 	return id, true

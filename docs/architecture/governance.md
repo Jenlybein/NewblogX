@@ -156,7 +156,7 @@
 | R5 | — | api 层禁止 import repository（分层倒置） | error | — |
 | R6 | — | 单文件不得超过 2200 行 | warn | — |
 | R7 | — | 禁止裸 `go` 语句（应使用 `safego.Go`） | warn | ✅ |
-| R8 | — | 禁止 `errors.New` 使用中文字面量（应使用 apperr 错误码） | warn | ✅ |
+| R8 | — | 禁止 `errors.New` 使用中文字面量（应使用 apperr 错误码），且 `internal/*/adapter/http/` 必须通过 `res.Fail` 返回错误（禁止 `res.FailWithError` / `res.FailWithValidError`） | warn | ✅ |
 | R9 | `log-no-any` | **日志输入禁 `any` / 禁同包类型 / `Extra` 必须 `map[string]string`** | error | — |
 | R10 | `mod-no-models` | 业务模块禁止 import models（row 结构应放本模块 adapter） | warn | —（**必须查测试文件**） |
 | R11 | `mod-no-cross-adapter` | 禁止跨模块 import 其他模块的 adapter | warn | —（**必须查测试文件**） |

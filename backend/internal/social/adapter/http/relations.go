@@ -55,13 +55,13 @@ func (h *Handler) ListRelations(c *gin.Context) {
 	}
 	kind, ok := domain.ParseRelationKind(q.Type)
 	if !ok {
-		res.FailWithError(apperr.New(apperr.CodeCommonInvalidArgument), c)
+		res.Fail(apperr.New(apperr.CodeCommonInvalidArgument), c)
 		return
 	}
 	list, hasMore, err := h.svc.ListRelations(c.Request.Context(), viewerID(c), q.UserID.Uint64(), kind,
 		domain.Page{Page: q.Page, Limit: q.Limit})
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithHasMoreList(list, hasMore, c)
@@ -84,7 +84,7 @@ func (h *Handler) RelationCounts(c *gin.Context) {
 	}
 	counts, err := h.svc.CountRelations(c.Request.Context(), viewerID(c), q.UserID.Uint64())
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(counts, c)
@@ -105,7 +105,7 @@ func (h *Handler) RemoveFan(c *gin.Context) {
 		return
 	}
 	if err := h.svc.RemoveFan(c.Request.Context(), viewerID(c), id); err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("已移除该粉丝", c)

@@ -134,7 +134,7 @@ func (h *Handler) ProviderCreate(c *gin.Context) {
 	}
 	created, err := h.providers.Create(c.Request.Context(), toProviderInput(payload))
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(toProviderItem(created), c)
@@ -165,7 +165,7 @@ func (h *Handler) ProviderUpdate(c *gin.Context) {
 		return
 	}
 	if err := h.providers.Update(c.Request.Context(), cr.ID, toProviderInput(payload)); err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("配置已更新", c)
@@ -189,7 +189,7 @@ func (h *Handler) ProviderEnable(c *gin.Context) {
 		return
 	}
 	if err := h.providers.Enable(c.Request.Context(), cr.ID); err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("已启用该配置", c)
@@ -213,7 +213,7 @@ func (h *Handler) ProviderRemove(c *gin.Context) {
 		return
 	}
 	if err := h.providers.Delete(c.Request.Context(), cr.ID); err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("配置已删除", c)

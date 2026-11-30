@@ -49,7 +49,7 @@ func (h *Handler) SearchUsers(c *gin.Context) {
 
 	items, total, err := h.svc.SearchUsers(c.Request.Context(), key, page, limit)
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 

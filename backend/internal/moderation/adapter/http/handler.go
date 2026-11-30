@@ -89,7 +89,7 @@ func (h *Handler) MySummary(c *gin.Context) {
 	}
 	summary, err := h.svc.Summary(c.Request.Context(), userID)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(toSummaryResponse(summary), c)
@@ -116,7 +116,7 @@ func (h *Handler) SubmitAppeal(c *gin.Context) {
 	}
 	appeal, err := h.svc.SubmitAppeal(c.Request.Context(), userID, req.EventID, req.Reason)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(toAppealItem(appeal), c)
@@ -140,7 +140,7 @@ func (h *Handler) ListAppeals(c *gin.Context) {
 	}
 	appeals, err := h.svc.ListAppeals(c.Request.Context(), status)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	items := make([]AppealItem, 0, len(appeals))
@@ -176,7 +176,7 @@ func (h *Handler) HandleAppeal(c *gin.Context) {
 	}
 	appeal, err := h.svc.HandleAppeal(c.Request.Context(), id, operator, req.Approve, req.Note)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(toAppealItem(appeal), c)
@@ -246,7 +246,7 @@ func parseID(c *gin.Context) (ctype.ID, bool) {
 		return "", false
 	}
 	if req.ID.IsZero() {
-		res.FailWithError(apperr.New(apperr.CodeModerationEventNotFound), c)
+		res.Fail(apperr.New(apperr.CodeModerationEventNotFound), c)
 		return "", false
 	}
 	return req.ID, true

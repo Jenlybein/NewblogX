@@ -145,7 +145,7 @@ func (h *Handler) Sessions(c *gin.Context) {
 		target = uid
 	case 2:
 		if !admin {
-			res.FailWithError(apperr.New(apperr.CodeChatNoPermission), c)
+			res.Fail(apperr.New(apperr.CodeChatNoPermission), c)
 			return
 		}
 		if target.IsZero() {
@@ -155,7 +155,7 @@ func (h *Handler) Sessions(c *gin.Context) {
 	}
 	list, count, err := h.svc.Sessions(c.Request.Context(), uid, target, admin, domain.Page{Page: q.Page, Limit: q.Limit})
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithList(list, count, c)
@@ -185,7 +185,7 @@ func (h *Handler) Messages(c *gin.Context) {
 		target = uid
 	case 2:
 		if !admin {
-			res.FailWithError(apperr.New(apperr.CodeChatNoPermission), c)
+			res.Fail(apperr.New(apperr.CodeChatNoPermission), c)
 			return
 		}
 		if target.IsZero() {
@@ -197,7 +197,7 @@ func (h *Handler) Messages(c *gin.Context) {
 	page, err := h.svc.Messages(c.Request.Context(), uid, target, q.SessionID, admin,
 		domain.Page{Page: q.Page, Limit: q.Limit}, cursor)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithCursorList(domain.MessageListData{
@@ -233,7 +233,7 @@ func (h *Handler) Send(c *gin.Context) {
 	uid, _ := viewer(c)
 	msg, err := h.svc.Send(c.Request.Context(), uid, req.ReceiverID, domain.MsgType(req.MsgType), req.Content, req.ClientMsgID)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	// 响应体与消息列表里的行完全同形，前端可以直接用它替换乐观消息。
@@ -280,7 +280,7 @@ func (h *Handler) Read(c *gin.Context) {
 		msgs, err = h.svc.MarkRead(c.Request.Context(), uid, req.MsgIDList)
 	}
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	// 0 条命中是幂等的正常结局：前端的静默重试不该看到"没有可标记已读的消息"
@@ -307,7 +307,7 @@ func (h *Handler) DeleteMessages(c *gin.Context) {
 	uid, _ := viewer(c)
 	count, err := h.svc.DeleteMessages(c.Request.Context(), uid, req.MsgIDList)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg(fmt.Sprintf("请求删除消息%d个，成功%d条", len(req.MsgIDList), count), c)
@@ -330,7 +330,7 @@ func (h *Handler) DeleteSessions(c *gin.Context) {
 	uid, _ := viewer(c)
 	count, err := h.svc.DeleteSessions(c.Request.Context(), uid, req.SessionIDList)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg(fmt.Sprintf("请求删除会话%d个，成功%d条", len(req.SessionIDList), count), c)
@@ -420,17 +420,17 @@ func (h *Handler) authenticateWS(ctx context.Context, c *gin.Context) (ctype.ID,
 	}
 	ticket := c.Query("ticket")
 	if ticket == "" || h.auth == nil {
-		res.FailWithError(apperr.New(apperr.CodeAuthRequired), c)
+		res.Fail(apperr.New(apperr.CodeAuthRequired), c)
 		return "", 0, false
 	}
 	uid, sid, ok, err := h.tickets.Consume(ctx, ticket)
 	if err != nil || !ok {
-		res.FailWithError(apperr.New(apperr.CodeUserTokenInvalid), c)
+		res.Fail(apperr.New(apperr.CodeUserTokenInvalid), c)
 		return "", 0, false
 	}
 	active, err := h.auth.SessionActive(ctx, uid, sid)
 	if err != nil || !active {
-		res.FailWithError(apperr.New(apperr.CodeUserSessionExpired), c)
+		res.Fail(apperr.New(apperr.CodeUserSessionExpired), c)
 		return "", 0, false
 	}
 	return ctype.NewID(uid), sid, true

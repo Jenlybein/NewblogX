@@ -44,18 +44,12 @@ func isAdmin(c *gin.Context) bool {
 	return claims != nil && claims.IsAdmin()
 }
 
-// fail 把错误值原样交给共享响应层：协议码、中文文案与失败载荷只由
-// apperr + res 决定。适配器不挑错误码分支、不重写文案、不拼内部报错原文。
-func fail(c *gin.Context, err error) {
-	res.Fail(err, c)
-}
-
 // requireAdmin 把"需要管理员"表达成一个错误值，而不是一句中文文案。
 func requireAdmin(c *gin.Context) bool {
 	if isAdmin(c) {
 		return true
 	}
-	fail(c, apperr.New(apperr.CodeNotifAdminRequired))
+	res.Fail(apperr.New(apperr.CodeNotifAdminRequired), c)
 	return false
 }
 
@@ -75,20 +69,20 @@ func (h *Handler) GlobalList(c *gin.Context) {
 		return
 	}
 	if cr.Order != "" {
-		fail(c, apperr.New(apperr.CodeCommonInvalidOrder))
+		res.Fail(apperr.New(apperr.CodeCommonInvalidOrder), c)
 		return
 	}
 	admin := false
 	switch cr.Type {
 	case 2:
 		if !isAdmin(c) {
-			fail(c, apperr.New(apperr.CodeNotifForbidden))
+			res.Fail(apperr.New(apperr.CodeNotifForbidden), c)
 			return
 		}
 		admin = true
 	case 1:
 	default:
-		fail(c, apperr.New(apperr.CodeNotifInvalidArgument))
+		res.Fail(apperr.New(apperr.CodeNotifInvalidArgument), c)
 		return
 	}
 	items, hasMore, err := h.svc.ListGlobal(c.Request.Context(), userID(c), admin, domain.Page{
@@ -97,7 +91,7 @@ func (h *Handler) GlobalList(c *gin.Context) {
 		Key:   cr.Key,
 	})
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	list := make([]GlobalListResponse, 0, len(items))
@@ -143,7 +137,7 @@ func (h *Handler) GlobalCreate(c *gin.Context) {
 	if err != nil {
 		// 只转发错误值：领域错误自带文案，未知错误由共享响应层换成通用文案，
 		// 内部报错原文绝不拼进响应。
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(GlobalCreateResponse{
@@ -172,12 +166,12 @@ func (h *Handler) GlobalRead(c *gin.Context) {
 		return
 	}
 	if len(cr.IDList) == 0 {
-		fail(c, apperr.New(apperr.CodeNotifReadSelectionEmpty))
+		res.Fail(apperr.New(apperr.CodeNotifReadSelectionEmpty), c)
 		return
 	}
 	count, err := h.svc.MarkGlobalRead(c.Request.Context(), userID(c), cr.IDList)
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg(fmt.Sprintf("标记已读%d条消息", count), c)
@@ -204,7 +198,7 @@ func (h *Handler) GlobalUserRemove(c *gin.Context) {
 	}
 	count, err := h.svc.DeleteGlobalForUser(c.Request.Context(), userID(c), cr.IDList)
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg(fmt.Sprintf("请求删除公告%d个，成功%d条", len(cr.IDList), count), c)
@@ -225,12 +219,12 @@ func (h *Handler) GlobalAdminRemove(c *gin.Context) {
 		return
 	}
 	if len(cr.IDList) == 0 {
-		fail(c, apperr.New(apperr.CodeNotifDeleteSelectionEmpty))
+		res.Fail(apperr.New(apperr.CodeNotifDeleteSelectionEmpty), c)
 		return
 	}
 	count, err := h.svc.DeleteGlobal(c.Request.Context(), cr.IDList)
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg(fmt.Sprintf("请求删除公告%d个，成功%d条", len(cr.IDList), count), c)
@@ -252,7 +246,7 @@ func (h *Handler) Messages(c *gin.Context) {
 		return
 	}
 	if cr.Order != "" {
-		fail(c, apperr.New(apperr.CodeCommonInvalidOrder))
+		res.Fail(apperr.New(apperr.CodeCommonInvalidOrder), c)
 		return
 	}
 	rows, hasMore, err := h.svc.ListMessages(c.Request.Context(), userID(c), domain.Group(cr.T), domain.Page{
@@ -260,7 +254,7 @@ func (h *Handler) Messages(c *gin.Context) {
 		Limit: cr.Limit,
 	})
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	list := make([]MessageItem, 0, len(rows))
@@ -285,7 +279,7 @@ func (h *Handler) MessageRead(c *gin.Context) {
 		return
 	}
 	if cr.ID.IsZero() && cr.T == 0 {
-		fail(c, apperr.New(apperr.CodeMessageIDAndTypeEmpty))
+		res.Fail(apperr.New(apperr.CodeMessageIDAndTypeEmpty), c)
 		return
 	}
 	ctx := c.Request.Context()
@@ -293,7 +287,7 @@ func (h *Handler) MessageRead(c *gin.Context) {
 	if !cr.ID.IsZero() {
 		err := h.svc.MarkMessageRead(ctx, uid, cr.ID.Uint64())
 		if err != nil {
-			fail(c, err)
+			res.Fail(err, c)
 			return
 		}
 		res.OkWithMsg("标记已读成功", c)
@@ -301,7 +295,7 @@ func (h *Handler) MessageRead(c *gin.Context) {
 	}
 	count, err := h.svc.MarkGroupRead(ctx, uid, domain.Group(cr.T))
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg(fmt.Sprintf("批量标记已读%d条消息", count), c)
@@ -322,7 +316,7 @@ func (h *Handler) MessageRemove(c *gin.Context) {
 		return
 	}
 	if cr.ID.IsZero() && cr.T == 0 {
-		fail(c, apperr.New(apperr.CodeMessageIDAndTypeEmpty))
+		res.Fail(apperr.New(apperr.CodeMessageIDAndTypeEmpty), c)
 		return
 	}
 	ctx := c.Request.Context()
@@ -330,7 +324,7 @@ func (h *Handler) MessageRemove(c *gin.Context) {
 	if !cr.ID.IsZero() {
 		err := h.svc.DeleteMessage(ctx, uid, cr.ID.Uint64())
 		if err != nil {
-			fail(c, err)
+			res.Fail(err, c)
 			return
 		}
 		res.OkWithMsg("消息删除成功", c)
@@ -338,7 +332,7 @@ func (h *Handler) MessageRemove(c *gin.Context) {
 	}
 	count, err := h.svc.DeleteGroup(ctx, uid, domain.Group(cr.T))
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg(fmt.Sprintf("批量删除%d条消息", count), c)
@@ -354,7 +348,7 @@ func (h *Handler) MessageRemove(c *gin.Context) {
 func (h *Handler) Conf(c *gin.Context) {
 	conf, err := h.svc.GetConf(c.Request.Context(), userID(c))
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(ConfRequest{
@@ -386,7 +380,7 @@ func (h *Handler) ConfUpdate(c *gin.Context) {
 		PrivateChatNoticeEnabled: cr.PrivateChatNoticeEnabled,
 	})
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("用户配置信息更新成功", c)
@@ -402,7 +396,7 @@ func (h *Handler) ConfUpdate(c *gin.Context) {
 func (h *Handler) Unread(c *gin.Context) {
 	counts, err := h.svc.UnreadCounts(c.Request.Context(), userID(c))
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(UnreadResponse{

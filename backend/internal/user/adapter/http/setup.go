@@ -55,7 +55,7 @@ type SetupAdminResponse struct {
 func (h *Handler) SetupStatus(c *gin.Context) {
 	status, err := h.svc.SetupStatus(c.Request.Context())
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(SetupStatusResponse{NeedsAdmin: status.NeedsAdmin}, c)
@@ -75,7 +75,7 @@ func (h *Handler) SetupStatus(c *gin.Context) {
 func (h *Handler) SetupAdmin(c *gin.Context) {
 	var req SetupAdminRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 
@@ -101,7 +101,7 @@ func (h *Handler) SetupAdmin(c *gin.Context) {
 			res.FailWithMsg("站点已初始化完成，该入口已关闭", c)
 			return
 		}
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 

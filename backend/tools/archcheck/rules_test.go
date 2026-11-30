@@ -401,6 +401,76 @@ var ErrBad = errors.New("invalid credentials")
 			ruleID:   "R8",
 			wantHits: 0,
 		},
+		{
+			name: "HTTP 适配器调用 res.FailWithError 应被拦下",
+			rel:  "internal/site/adapter/http/handler.go",
+			src: `package http
+
+import "myblogx/internal/platform/http/res"
+
+func Handle(err error) {
+	res.FailWithError(err, nil)
+}
+`,
+			ruleID:   "R8",
+			wantHits: 1,
+		},
+		{
+			name: "HTTP 适配器调用 res.FailWithValidError 应被拦下",
+			rel:  "internal/article/adapter/http/handler.go",
+			src: `package http
+
+import "myblogx/internal/platform/http/res"
+
+func Handle(err error) {
+	res.FailWithValidError(err, nil)
+}
+`,
+			ruleID:   "R8",
+			wantHits: 1,
+		},
+		{
+			name: "HTTP 适配器使用包别名调用 FailWithError 同样拦下",
+			rel:  "internal/user/adapter/http/handler.go",
+			src: `package http
+
+import r "myblogx/internal/platform/http/res"
+
+func Handle(err error) {
+	r.FailWithError(err, nil)
+}
+`,
+			ruleID:   "R8",
+			wantHits: 1,
+		},
+		{
+			name: "HTTP 适配器统一调用 res.Fail 放行",
+			rel:  "internal/site/adapter/http/handler.go",
+			src: `package http
+
+import "myblogx/internal/platform/http/res"
+
+func Handle(err error) {
+	res.Fail(err, nil)
+}
+`,
+			ruleID:   "R8",
+			wantHits: 0,
+		},
+		{
+			name: "非业务 HTTP 适配器目录不在范围",
+			rel:  "internal/platform/http/middleware/bind.go",
+			src: `package middleware
+
+import "myblogx/internal/platform/http/res"
+
+func Handle(err error) {
+	res.FailWithError(err, nil)
+}
+`,
+			ruleID:   "R8",
+			wantHits: 0,
+		},
 	}
 	for _, c := range cases {
 		runOne(t, c)

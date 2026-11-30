@@ -465,10 +465,10 @@ func (h *Handler) RemoveFavoriteItems(c *gin.Context) {
 	if removed == 0 {
 		if firstErr == nil {
 			// 请求体没有文章 ID（绑定层通常已拦下，这里兜底成参数错误）。
-			res.FailWithError(apperr.New(apperr.CodeCommonInvalidArgument), c)
+			res.Fail(apperr.New(apperr.CodeCommonInvalidArgument), c)
 			return
 		}
-		res.FailWithError(firstErr, c)
+		res.Fail(firstErr, c)
 		return
 	}
 
@@ -593,7 +593,7 @@ func (h *Handler) History(c *gin.Context) {
 		//
 		// 错误值由 parseViewHistoryCursor 用 apperr 产生（文案集中在错误码表），
 		// 响应码仍是"参数错误"的 1001 —— 不是 1002（服务异常）。
-		res.FailWithValidError(err, c)
+		res.Fail(err, c)
 		return
 	}
 

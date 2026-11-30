@@ -102,7 +102,7 @@ func (h *Handler) DeadLetterListView(c *gin.Context) {
 	query := deadLetterQuery(cr)
 	total, err := h.deadLetters.Count(c.Request.Context(), query)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	// 偏移由 GetOffset 统一算：它会顺手把 page=9999 夹到最后一页。
@@ -111,7 +111,7 @@ func (h *Handler) DeadLetterListView(c *gin.Context) {
 
 	list, err := h.deadLetters.Query(c.Request.Context(), query)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 
@@ -162,7 +162,7 @@ func (h *Handler) DeadLetterReplayView(c *gin.Context) {
 
 	results, err := h.replayer.Replay(c.Request.Context(), cr.IDList)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 
@@ -204,7 +204,7 @@ func (h *Handler) DeadLetterDeleteView(c *gin.Context) {
 
 	deleted, err := h.deadLetters.Delete(c.Request.Context(), cr.IDList)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(DeadLetterDeleteResultResponse{Deleted: int(deleted)}, c)

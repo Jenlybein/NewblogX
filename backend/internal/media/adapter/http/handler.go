@@ -104,7 +104,7 @@ func (h *Handler) CreateUploadTask(c *gin.Context) {
 	// 原样转发指针：nil=请求体没带 purpose，非 nil=带了（含空串，由用例层判合法）。
 	result, err := h.svc.CreateTask(c.Request.Context(), userID, req.FileName, req.Size, req.MimeType, req.Hash, req.Purpose)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	if result.SkipUpload && result.Snapshot != nil {
@@ -158,7 +158,7 @@ func (h *Handler) CompleteUploadTask(c *gin.Context) {
 	}
 	result, err := h.svc.ConfirmByUser(c.Request.Context(), req.UploadID.Uint64(), userID, req.ObjectKey)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(toCompleteTaskResponse(result.Snapshot), c)
@@ -183,7 +183,7 @@ func (h *Handler) UploadTaskStatus(c *gin.Context) {
 	}
 	result, err := h.svc.GetStatus(c.Request.Context(), id, userID)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(toTaskStatusResponse(result.Snapshot), c)
@@ -199,30 +199,30 @@ func (h *Handler) UploadTaskStatus(c *gin.Context) {
 func (h *Handler) QiniuCallback(c *gin.Context) {
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	c.Request.Body = io.NopCloser(bytes.NewReader(body))
 
 	ok, err := h.svc.VerifyCallback(c.Request)
 	if err != nil || !ok {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 
 	var payload callbackRequest
 	if err := json.Unmarshal(body, &payload); err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	if payload.Key == "" {
-		res.FailWithError(apperrObjectKeyMissing(), c)
+		res.Fail(apperrObjectKeyMissing(), c)
 		return
 	}
 
 	result, err := h.svc.ConfirmByCallback(c.Request.Context(), payload.Key, payload.Bucket, payload.Hash, payload.Fsize)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(toCompleteTaskResponse(result.Snapshot), c)
@@ -238,18 +238,18 @@ func (h *Handler) QiniuCallback(c *gin.Context) {
 func (h *Handler) QiniuAuditCallback(c *gin.Context) {
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	c.Request.Body = io.NopCloser(bytes.NewReader(body))
 
 	ok, err := h.svc.VerifyCallback(c.Request)
 	if err != nil || !ok {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	if err := h.svc.HandleAuditCallback(c.Request.Context(), body); err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("七牛审核回调处理成功", c)
@@ -290,7 +290,7 @@ func (h *Handler) Audit(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(AuditResponse{
@@ -321,7 +321,7 @@ func (h *Handler) ProbeStyles(c *gin.Context) {
 	}
 	report, err := h.svc.ProbeImageStyles(c.Request.Context(), req.ObjectKey)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	items := make([]StyleProbeItem, 0, len(report.Items))
@@ -373,7 +373,7 @@ func (h *Handler) List(c *gin.Context) {
 
 	images, total, err := h.svc.List(c.Request.Context(), query)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	items := make([]ImageItem, 0, len(images))
@@ -417,7 +417,7 @@ func (h *Handler) Remove(c *gin.Context) {
 	}
 	count, err := h.svc.Remove(c.Request.Context(), req.IDList)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(sprintfDelete(count), c)

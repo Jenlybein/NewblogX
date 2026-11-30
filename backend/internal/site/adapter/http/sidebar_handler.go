@@ -27,7 +27,7 @@ func (h *Handler) SidebarCards(c *gin.Context) {
 	}
 	views, err := h.sidebar.PublicCards(c.Request.Context())
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	list := make([]SidebarCardItem, 0, len(views))
@@ -51,7 +51,7 @@ func (h *Handler) AdminSidebarCards(c *gin.Context) {
 	}
 	rows, err := h.sidebar.AdminCards(c.Request.Context())
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	list := make([]AdminSidebarCardItem, 0, len(rows))

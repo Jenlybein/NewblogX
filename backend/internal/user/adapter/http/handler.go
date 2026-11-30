@@ -53,11 +53,6 @@ func viewer(c *gin.Context) domain.Viewer {
 // userID 从 claims 取当前登录用户 ID。
 func userID(c *gin.Context) domain.UserID { return viewer(c).ID }
 
-// fail 把错误交给统一响应层：apperr 里有文案，未知错误按原样输出。
-func fail(c *gin.Context, err error) {
-	res.FailWithError(err, c)
-}
-
 // Detail 返回当前登录用户的详细资料。
 // @Summary 当前用户详情
 // @Tags user
@@ -68,7 +63,7 @@ func fail(c *gin.Context, err error) {
 func (h *Handler) Detail(c *gin.Context) {
 	view, err := h.svc.Detail(c.Request.Context(), viewer(c))
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(view, c)

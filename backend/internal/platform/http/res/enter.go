@@ -3,13 +3,16 @@
 package res
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 
 	"myblogx/internal/apperr"
 	"myblogx/utils/validate"
 
 	"github.com/gin-gonic/gin"
+	"github.com/go-playground/validator/v10"
 )
 
 type Code int
@@ -158,24 +161,58 @@ func FailWithValidError(err error, c *gin.Context) {
 	}.Json(c)
 }
 
+// isBindError 判断错误是否为请求绑定 / 参数校验类错误（validator / JSON 解码 / 空请求体）。
+//
+// 仅对未带 apperr.Code 的错误调用：如果业务层主动用 apperr.Wrap 包装了 JSON 解析错
+// （如 AI 上游返回非法 JSON），仍以 apperr.Code 的协议分类为准，不误判为客户端入参错。
+func isBindError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var validationErrs validator.ValidationErrors
+	if errors.As(err, &validationErrs) {
+		return true
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var syntaxErr *json.SyntaxError
+	if errors.As(err, &syntaxErr) {
+		return true
+	}
+	var typeErr *json.UnmarshalTypeError
+	return errors.As(err, &typeErr)
+}
+
 // Fail 是共享响应层对"错误值"的唯一出口。
 //
-// 协议码由错误码的类别决定（分类只在 apperr 一处登记）；中文文案只从
-// apperr 的消息表取；data 恒为空对象。未知错误（没有错误码）统一给通用
-// 服务异常文案：它仍然是一次失败（不吞），但 err.Error() 里的实现细节、
-// 连接串或包装前缀一律不进响应。调用方只需把错误值原样递进来。
+// 分流规则只有三条：
+//  1. 绑定 / 参数校验错误（validator.ValidationErrors、json.SyntaxError、
+//     json.UnmarshalTypeError、io.EOF / io.ErrUnexpectedEOF）→ 1001（FailValidCode），
+//     并携带字段级翻译详情。
+//  2. apperr.Error → 按 apperr.ProtocolOf(err) 路由到 1001 / 1002 / 1003，
+//     文案取自 apperr 目录；仅 ProtocolValidation 允许通过 UserMessage() 覆盖为受控具体文案。
+//  3. 未知原始错误（无错误码且非绑定错）→ 1002（FailServiceCode），统一返回通用服务异常文案，
+//     绝不把 err.Error() 里的连接串、SQL、内部路径透出到响应。
 func Fail(err error, c *gin.Context) {
 	if err == nil {
 		err = apperr.New(apperr.CodeCommonServiceFailed)
 	}
+	code, hasCode := apperr.CodeOf(err)
+	if !hasCode && isBindError(err) {
+		data, msg := validate.ValidateError(err)
+		Response{Code: FailValidCode, Data: data, Msg: msg}.Json(c)
+		return
+	}
+
 	msg := apperr.Message(apperr.CodeCommonServiceFailed)
 	protocol := apperr.ProtocolOf(err)
-	if code, ok := apperr.CodeOf(err); ok {
+	if hasCode {
 		msg = apperr.Message(code)
 	}
 	// 受控覆盖：调用方能自己修正的失败（ProtocolValidation）允许错误值自带一句
-	// 更具体的文案 —— 目前只有禁言的「到某天 / 还有 N 天」。服务异常与登录态失败
-	// 一律不覆盖：那些错误的 Error() 里可能有连接串、SQL、内部路径，绝不出响应。
+	// 更具体的文案。服务异常与登录态失败一律不覆盖：那些错误的 Error() 里可能有
+	// 连接串、SQL、内部路径，绝不出响应。
 	if protocol == apperr.ProtocolValidation {
 		var carrier interface{ UserMessage() string }
 		if errors.As(err, &carrier) {

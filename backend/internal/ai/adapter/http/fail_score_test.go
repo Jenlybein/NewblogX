@@ -90,5 +90,5 @@ func indexOf(haystack, needle string) int {
 	return -1
 }
 
-// 编译期守卫：响应层 helper 的语义（1001 vs 1002）必须与协议登记一致。
-var _ = res.FailWithValidError
+// 编译期守卫：响应层统一错误出口 res.Fail 必须存在且可引用。
+var _ = res.Fail

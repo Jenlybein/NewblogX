@@ -43,9 +43,9 @@ _Avoid_: 在 handler 里裸起 goroutine 发事件（v1 做法，已废）。
 位置：`backend/internal/platform/safego`。
 
 **apperr（错误码）**：
-应用错误码包：`Code` 用"领域.语义"命名（如 `article.not_found`），中文文案集中在一处；调用点只写错误码，判分支用 `CodeOf` / `IsCode`。
-位置：`backend/internal/apperr`；archcheck R8 拦 `errors.New("中文")`。
-_Avoid_: 按中文字符串匹配错误分支（改一个字就断）。
+应用错误码包：`Code` 用"领域.语义"命名（如 `article.not_found`），按领域文件（`codes_*.go`）在唯一目录 `catalog` 中紧邻声明 `Code`、`ProtocolKind` 与中文文案；调用点只写错误码，判分支用 `CodeOf` / `IsCode`，HTTP 适配器统一经 `res.Fail(err, c)` 出口。
+位置：`backend/internal/apperr`、`backend/internal/platform/http/res`；archcheck R8 拦 `errors.New("中文")` 与 `internal/*/adapter/http/` 内的 `res.FailWithError` / `res.FailWithValidError`。
+_Avoid_: 按中文字符串匹配错误分支（改一个字就断）；在 HTTP 适配器里绕过 `res.Fail` 调 `res.FailWithError` / `res.FailWithValidError` 或自建 `fail()` 包装。
 
 **零 DDL（零 DDL 硬约束 = 只做加法：允许新增表 + 允许补列）**：
 不做**破坏性**的既有表结构变更（列名、类型、列顺序、删列全禁）；允许 `CREATE TABLE IF NOT EXISTS` 新建表，也允许给既有表**补列 / 补唯一索引**——但补列必须登记在 `backend/internal/platform/mysql/ddl/migrate.go` 的 `columnAdditions`，由 `-db` 幂等执行（先查 `information_schema` 再决定是否 `ALTER`）。这样做的原因还是 **CDC 按列名解析 binlog 行**（ES 文章投影与 image-ref 两条链路都从行快照按列名取值，不是只有 ES 投影）：改名 / 改类型 / 删列会让同步静默错位，而在末尾补一个 NULL 列不会。

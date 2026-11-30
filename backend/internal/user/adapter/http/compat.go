@@ -31,7 +31,7 @@ func (h *Handler) BaseInfo(c *gin.Context) {
 	}
 	p, err := h.svc.BaseInfo(c.Request.Context(), viewer(c).ID, ctype.NewID(id))
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(BaseInfoResponse{
@@ -73,7 +73,7 @@ func (h *Handler) UpdateInfo(c *gin.Context) {
 		return
 	}
 	if _, err := h.svc.UpdateInfo(c.Request.Context(), viewer(c), userID(c), req.toApp()); err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("用户信息更新成功", c)
@@ -109,7 +109,7 @@ func (h *Handler) AdminUpdate(c *gin.Context) {
 		patch.Status = &status
 	}
 	if err := h.svc.AdminUpdate(c.Request.Context(), viewer(c), req.UserID, patch); err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("用户信息更新成功", c)
@@ -135,7 +135,7 @@ func (h *Handler) AdminUnmute(c *gin.Context) {
 	}
 	u, err := h.svc.Unmute(c.Request.Context(), viewer(c), req.UserID)
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("已解除禁言", c)
@@ -168,7 +168,7 @@ func (h *Handler) AdminList(c *gin.Context) {
 		Size:    req.Limit,
 	})
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	out := make([]AdminUserItemResponse, 0, len(items))
@@ -225,7 +225,7 @@ func (h *Handler) AdminCreate(c *gin.Context) {
 		IP:       c.ClientIP(),
 	})
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(AdminCreateResponse{

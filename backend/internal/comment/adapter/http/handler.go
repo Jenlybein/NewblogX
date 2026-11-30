@@ -95,7 +95,7 @@ func (h *Handler) Create(c *gin.Context) {
 		ReplyID:   req.ReplyID,
 	})
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(result, c)
@@ -116,7 +116,7 @@ func (h *Handler) Digg(c *gin.Context) {
 	}
 	digged, err := h.svc.ToggleDigg(c.Request.Context(), viewer(c), id)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	if digged {
@@ -140,7 +140,7 @@ func (h *Handler) Remove(c *gin.Context) {
 		return
 	}
 	if err := h.svc.Remove(c.Request.Context(), viewer(c), id); err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("删除评论成功", c)
@@ -161,7 +161,7 @@ func (h *Handler) ListRoot(c *gin.Context) {
 	}
 	items, hasMore, err := h.svc.ListRoot(c.Request.Context(), req.ArticleID, pageOf(req.Page, req.Limit, req.Key), viewer(c).ID)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(map[string]any{"list": items, "has_more": hasMore}, c)
@@ -181,7 +181,7 @@ func (h *Handler) ListReplies(c *gin.Context) {
 	}
 	items, replyCount, hasMore, err := h.svc.ListReplies(c.Request.Context(), req.ArticleID, req.RootID, pageOf(req.Page, req.Limit, req.Key), viewer(c).ID)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(ReplyListResponse{

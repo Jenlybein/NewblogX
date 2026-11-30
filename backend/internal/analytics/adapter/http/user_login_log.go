@@ -76,7 +76,7 @@ func (h *Handler) UserLoginLogList(c *gin.Context) {
 		Success:   &success,
 	})
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 

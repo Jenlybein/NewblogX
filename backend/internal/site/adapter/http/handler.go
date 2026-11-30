@@ -7,7 +7,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"myblogx/internal/apperr"
 	"myblogx/internal/kernel/ctype"
 	"myblogx/internal/platform/http/middleware"
 	"myblogx/internal/platform/http/res"
@@ -62,22 +61,6 @@ func NewHandler(svc *app.Service, onPublicSiteView func(ip, userAgent string), o
 		opt(h)
 	}
 	return h
-}
-
-// fail 交给统一响应层：apperr 自带中文文案。
-//
-// 参数类失败（协议类别由 apperr 的登记决定，不在 adapter 里再判一遍）用 1001：
-// 后台看到"服务异常"只会重试，不会去改自己填错的词条。
-func fail(c *gin.Context, err error) {
-	if apperr.IsCode(err, apperr.CodeSiteConfigMissing) {
-		res.FailWithMsg("运行时配置服务未初始化", c)
-		return
-	}
-	if apperr.ProtocolOf(err) == apperr.ProtocolValidation {
-		res.FailWithValidError(err, c)
-		return
-	}
-	res.FailWithError(err, c)
 }
 
 // ── 站点配置（公开读面） ───────────────────────────────────────
@@ -181,7 +164,7 @@ func (h *Handler) BannerList(c *gin.Context) {
 		Show:  cr.Show,
 	})
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	list := make([]BannerItem, 0, len(rows))
@@ -218,7 +201,7 @@ func (h *Handler) BannerCreate(c *gin.Context) {
 		Show:         cr.Show,
 	})
 	if err != nil {
-		res.FailWithMsg(err.Error(), c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(BannerCreateResponse{
@@ -264,13 +247,7 @@ func (h *Handler) BannerUpdate(c *gin.Context) {
 		Show:         cr.Show,
 	})
 	if err != nil {
-		if apperr.IsCode(err, apperr.CodeBannerNotFound) {
-			res.FailWithMsg("轮播图不存在", c)
-			return
-		}
-		// 统一响应壳里 "校验失败"（业务码 1001）就是接口层的 400：
-		// 请求被拒绝、什么都不落库，而不是被悄悄钳制。
-		res.FailWithMsg(err.Error(), c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("更新轮播图成功", c)
@@ -299,7 +276,7 @@ func (h *Handler) BannerRemove(c *gin.Context) {
 	}
 	count, err := h.svc.RemoveBanners(c.Request.Context(), toIDs(cr.IDList))
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	msg := fmt.Sprintf("请求删除轮播图%d个, 成功%d条", len(cr.IDList), count)

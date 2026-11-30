@@ -162,7 +162,7 @@ func failScore(c *gin.Context, err error) {
 	// 「读取文章评分失败」，像是服务出错而不是功能被关掉。
 	case apperr.IsCode(err, apperr.CodeArticleScoreDisabled):
 		// 用 1001（参数 / 请求类）而不是 1002（服务异常）：功能被关掉不是后端坏了。
-		res.FailWithValidError(err, c)
+		res.Fail(err, c)
 	case apperr.IsCode(err, apperr.CodeAuthRequired):
 		res.FailWithMsg("请先登录", c)
 	case apperr.IsCode(err, apperr.CodeAIPermissionDenied):

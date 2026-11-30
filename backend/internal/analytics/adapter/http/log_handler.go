@@ -132,7 +132,7 @@ func (h *Handler) RuntimeLogListView(c *gin.Context) {
 		Module:          cr.Module,
 	})
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithList(list, int(count), c)
@@ -154,7 +154,7 @@ func (h *Handler) RuntimeLogDetailView(c *gin.Context) {
 			res.FailWithMsg("运行日志不存在", c)
 			return
 		}
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(item, c)
@@ -213,7 +213,7 @@ func (h *Handler) LoginLogListView(c *gin.Context) {
 		Module:          cr.Module,
 	})
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithList(list, int(count), c)
@@ -235,7 +235,7 @@ func (h *Handler) LoginLogDetailView(c *gin.Context) {
 			res.FailWithMsg("登录事件不存在", c)
 			return
 		}
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(item, c)
@@ -300,7 +300,7 @@ func (h *Handler) ActionAuditListView(c *gin.Context) {
 		Module:          cr.Module,
 	})
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithList(list, int(count), c)
@@ -322,7 +322,7 @@ func (h *Handler) ActionAuditDetailView(c *gin.Context) {
 			res.FailWithMsg("操作审计日志不存在", c)
 			return
 		}
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(item, c)
@@ -377,7 +377,7 @@ func (h *Handler) AICallListView(c *gin.Context) {
 		ErrorCode: cr.ErrorCode,
 	})
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithList(list, int(count), c)
@@ -399,7 +399,7 @@ func (h *Handler) AICallDetailView(c *gin.Context) {
 			res.FailWithMsg("AI 调用记录不存在", c)
 			return
 		}
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(item, c)

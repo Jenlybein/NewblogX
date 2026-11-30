@@ -108,7 +108,7 @@ func (h *Handler) ArticleSearch(c *gin.Context) {
 
 	result, err := app.Search(req, viewer, likeTagIDs, h.counters, h.es, h.index)
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(result, c)

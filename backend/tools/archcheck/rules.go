@@ -282,19 +282,24 @@ func ruleNoBareGo() Rule {
 	}
 }
 
-// ── R8：禁止 errors.New 中文硬编码 ──────────────────────────────
+// ── R8：错误协议守卫（禁中文 errors.New + HTTP 适配器统一走 res.Fail）──
 //
-// 现状：115 处中文 errors.New，没有统一错误码，
-// 前端无法按 code 分支，只能匹配中文字符串。
+// 1. 禁止 errors.New 使用中文字面量：没有统一错误码，前端无法按 code 分支。
+// 2. 禁止业务模块 HTTP 适配器（internal/*/adapter/http/）直接调用
+//    res.FailWithError / res.FailWithValidError：它们绕过 apperr.ProtocolOf、
+//    丢弃 UserMessage()，还会把未知 err.Error() 原文泄漏给调用方；统一走 res.Fail(err, c)。
 func ruleNoChineseErrorsNew() Rule {
 	return Rule{
 		ID:    "R8",
-		Title: "禁止 errors.New 使用中文字面量（应使用 apperr 错误码）",
+		Title: "禁止中文 errors.New，且 HTTP 适配器必须通过 res.Fail 返回错误",
 		Level: "warn",
 		// 只查生产代码：测试里的中文 errors.New 常是断言用的哨兵错误，
-		// 它不会到达前端，套用错误码只会让测试更难读。
+		// res 包的单测也会直接覆盖旧 helper。
 		ProductionOnly: true,
 		Check: func(fset *token.FileSet, file *ast.File, rel string) []Violation {
+			checkHTTPRes := isBusinessModule(rel) && strings.Contains(rel, "/adapter/http/")
+			resAliases := resImportNames(file)
+
 			var out []Violation
 			ast.Inspect(file, func(n ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
@@ -306,29 +311,52 @@ func ruleNoChineseErrorsNew() Rule {
 					return true
 				}
 				pkg, ok := sel.X.(*ast.Ident)
-				if !ok || pkg.Name != "errors" || sel.Sel.Name != "New" {
+				if !ok {
 					return true
 				}
-				if len(call.Args) != 1 {
-					return true
+
+				// 1) errors.New("中文...")
+				if pkg.Name == "errors" && sel.Sel.Name == "New" && len(call.Args) == 1 {
+					if lit, ok := call.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+						if s, err := strconv.Unquote(lit.Value); err == nil && hasChinese(s) {
+							out = append(out, Violation{
+								Rule: "R8", File: rel, Line: fset.Position(call.Pos()).Line,
+								Msg: "中文错误字符串硬编码（应改为 apperr 错误码）",
+							})
+						}
+					}
 				}
-				lit, ok := call.Args[0].(*ast.BasicLit)
-				if !ok || lit.Kind != token.STRING {
-					return true
+
+				// 2) internal/*/adapter/http/ 中禁止 res.FailWithError / res.FailWithValidError
+				if checkHTTPRes && resAliases[pkg.Name] &&
+					(sel.Sel.Name == "FailWithError" || sel.Sel.Name == "FailWithValidError") {
+					out = append(out, Violation{
+						Rule: "R8", File: rel, Line: fset.Position(call.Pos()).Line,
+						Msg: fmt.Sprintf("HTTP 适配器禁止调用 %s.%s（应统一改为 res.Fail(err, c)）", pkg.Name, sel.Sel.Name),
+					})
 				}
-				s, err := strconv.Unquote(lit.Value)
-				if err != nil || !hasChinese(s) {
-					return true
-				}
-				out = append(out, Violation{
-					Rule: "R8", File: rel, Line: fset.Position(call.Pos()).Line,
-					Msg: "中文错误字符串硬编码（应改为 apperr 错误码）",
-				})
 				return true
 			})
 			return out
 		},
 	}
+}
+
+// resImportNames 收集文件里导入 myblogx/internal/platform/http/res 的本地包名（支持别名）。
+func resImportNames(file *ast.File) map[string]bool {
+	names := map[string]bool{}
+	for _, imp := range file.Imports {
+		p, err := strconv.Unquote(imp.Path.Value)
+		if err != nil || p != "myblogx/internal/platform/http/res" {
+			continue
+		}
+		if imp.Name != nil && imp.Name.Name != "" && imp.Name.Name != "_" && imp.Name.Name != "." {
+			names[imp.Name.Name] = true
+		} else {
+			names["res"] = true
+		}
+	}
+	return names
 }
 
 // ── 辅助判断 ────────────────────────────────────────────────────

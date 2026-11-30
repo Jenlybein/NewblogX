@@ -158,7 +158,7 @@ func (h *Handler) CdcEventListView(c *gin.Context) {
 		Module:          cr.Module,
 	})
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithList(list, int(count), c)
@@ -180,7 +180,7 @@ func (h *Handler) CdcEventDetailView(c *gin.Context) {
 			res.FailWithMsg("CDC 执行日志不存在", c)
 			return
 		}
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(item, c)
@@ -244,7 +244,7 @@ func (h *Handler) ReplayEventListView(c *gin.Context) {
 		Module:          cr.Module,
 	})
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithList(list, int(count), c)
@@ -266,7 +266,7 @@ func (h *Handler) ReplayEventDetailView(c *gin.Context) {
 			res.FailWithMsg("回放日志不存在", c)
 			return
 		}
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(item, c)
@@ -318,7 +318,7 @@ func (h *Handler) ChainQueryView(c *gin.Context) {
 		TraceIDPrefix:   cr.TraceIDPrefix,
 	})
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	loginLogs, _, err := clickhouse.ListLoginEvents(opts, clickhouse.LoginEventQuery{
@@ -330,7 +330,7 @@ func (h *Handler) ChainQueryView(c *gin.Context) {
 		TraceIDPrefix:   cr.TraceIDPrefix,
 	})
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	actionLogs, _, err := clickhouse.ListActionAudits(opts, clickhouse.ActionAuditQuery{
@@ -342,7 +342,7 @@ func (h *Handler) ChainQueryView(c *gin.Context) {
 		TraceIDPrefix:   cr.TraceIDPrefix,
 	})
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 
@@ -358,7 +358,7 @@ func (h *Handler) ChainQueryView(c *gin.Context) {
 		CdcJobIDPrefix:  cr.CdcJobIDPrefix,
 	})
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	replayLogs, _, err := clickhouse.ListReplayEvents(opts, clickhouse.ReplayEventQuery{
@@ -373,7 +373,7 @@ func (h *Handler) ChainQueryView(c *gin.Context) {
 		CdcJobIDPrefix:  cr.CdcJobIDPrefix,
 	})
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 
@@ -416,7 +416,7 @@ func (h *Handler) ChainQueryView(c *gin.Context) {
 		Limit:          limit,
 	})
 	if err != nil {
-		res.FailWithError(err, c)
+		res.Fail(err, c)
 		return
 	}
 	dlq := make([]ChainDeadLetterRecord, 0, len(dlqList))

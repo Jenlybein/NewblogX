@@ -117,7 +117,6 @@ func (h *Handler) cookieTTL() int64 {
 	return h.refreshTTL
 }
 
-func fail(c *gin.Context, err error) { res.FailWithError(err, c) }
 
 // failBind 统一参数错误响应。
 func failBind(c *gin.Context) { res.FailWithMsg("参数错误", c) }
@@ -154,7 +153,7 @@ func (h *Handler) PwdLogin(c *gin.Context) {
 	})
 	if err != nil {
 		h.emit(c, "login_fail", "password", false, req.Username, 0, err.Error())
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	setRefreshCookie(c.Writer, result.Tokens.Refresh, h.cookieDuration(), h.secureCookie)
@@ -174,7 +173,7 @@ func (h *Handler) Refresh(c *gin.Context) {
 	if err != nil {
 		clearRefreshCookie(c.Writer, h.secureCookie)
 		h.emit(c, "token_refresh", "token", false, "", 0, err.Error())
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	setRefreshCookie(c.Writer, result.Tokens.Refresh, h.cookieDuration(), h.secureCookie)
@@ -192,7 +191,7 @@ func (h *Handler) Refresh(c *gin.Context) {
 func (h *Handler) Logout(c *gin.Context) {
 	cl := claims(c)
 	if cl == nil {
-		fail(c, apperr.New(apperr.CodeAuthRequired))
+		res.Fail(apperr.New(apperr.CodeAuthRequired), c)
 		return
 	}
 	principal := &domain.Principal{
@@ -203,7 +202,7 @@ func (h *Handler) Logout(c *gin.Context) {
 	}
 	if err := h.svc.Logout(c.Request.Context(), principal, jwts.GetTokenByGin(c)); err != nil {
 		h.emit(c, "logout", "logout", false, cl.Username, cl.UserID.Uint64(), err.Error())
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	clearRefreshCookie(c.Writer, h.secureCookie)
@@ -221,12 +220,12 @@ func (h *Handler) Logout(c *gin.Context) {
 func (h *Handler) LogoutAll(c *gin.Context) {
 	cl := claims(c)
 	if cl == nil {
-		fail(c, apperr.New(apperr.CodeAuthRequired))
+		res.Fail(apperr.New(apperr.CodeAuthRequired), c)
 		return
 	}
 	if err := h.svc.RevokeAll(c.Request.Context(), cl.UserID); err != nil {
 		h.emit(c, "logout_all", "logout", false, cl.Username, cl.UserID.Uint64(), err.Error())
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	clearRefreshCookie(c.Writer, h.secureCookie)
@@ -244,12 +243,12 @@ func (h *Handler) LogoutAll(c *gin.Context) {
 func (h *Handler) Sessions(c *gin.Context) {
 	cl := claims(c)
 	if cl == nil {
-		fail(c, apperr.New(apperr.CodeAuthRequired))
+		res.Fail(apperr.New(apperr.CodeAuthRequired), c)
 		return
 	}
 	list, err := h.svc.ListSessions(c.Request.Context(), cl.UserID, cl.SessionID)
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	current := cl.SessionID.Uint64()
@@ -291,7 +290,7 @@ func (h *Handler) Sessions(c *gin.Context) {
 func (h *Handler) DeleteSession(c *gin.Context) {
 	cl := claims(c)
 	if cl == nil {
-		fail(c, apperr.New(apperr.CodeAuthRequired))
+		res.Fail(apperr.New(apperr.CodeAuthRequired), c)
 		return
 	}
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
@@ -300,7 +299,7 @@ func (h *Handler) DeleteSession(c *gin.Context) {
 		return
 	}
 	if err := h.svc.RevokeSession(c.Request.Context(), cl.UserID.Uint64(), id); err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	if id == cl.SessionID.Uint64() {
@@ -337,7 +336,7 @@ func (h *Handler) SendEmail(c *gin.Context) {
 	}
 	id, err := h.svc.SendEmailCode(c.Request.Context(), req.Type, req.Email, c.ClientIP())
 	if err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(SendEmailResponse{ID: id}, c)
@@ -389,7 +388,7 @@ func (h *Handler) RegisterEmail(c *gin.Context) {
 	result, err := h.svc.RegisterWithEmail(c.Request.Context(), email, req.Pwd, h.sessionMeta(c))
 	if err != nil {
 		h.emit(c, "register_fail", "email", false, email, 0, err.Error())
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	setRefreshCookie(c.Writer, result.Tokens.Refresh, h.cookieDuration(), h.secureCookie)
@@ -420,7 +419,7 @@ func (h *Handler) QQLogin(c *gin.Context) {
 	result, err := h.svc.LoginWithQQ(c.Request.Context(), req.Code, h.sessionMeta(c))
 	if err != nil {
 		h.emit(c, "login_fail", "qq", false, "", 0, err.Error())
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	setRefreshCookie(c.Writer, result.Tokens.Refresh, h.cookieDuration(), h.secureCookie)
@@ -450,7 +449,7 @@ func (h *Handler) SendSms(c *gin.Context) {
 		return
 	}
 	if err := h.svc.SendSmsCode(c.Request.Context(), req.Type, req.Phone, c.ClientIP()); err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("验证码已发送", c)
@@ -482,18 +481,18 @@ func (h *Handler) PhoneLogin(c *gin.Context) {
 	ok, err := h.svc.CheckSmsCode(c.Request.Context(), req.Phone, req.Code)
 	if err != nil {
 		h.emit(c, "login_fail", "phone", false, "", 0, err.Error())
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	if !ok {
 		h.emit(c, "login_fail", "phone", false, "", 0, "验证码错误")
-		fail(c, apperr.New(apperr.CodeUserCaptchaInvalid))
+		res.Fail(apperr.New(apperr.CodeUserCaptchaInvalid), c)
 		return
 	}
 	result, err := h.svc.LoginWithPhone(c.Request.Context(), req.Phone, h.sessionMeta(c))
 	if err != nil {
 		h.emit(c, "login_fail", "phone", false, "", 0, err.Error())
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	setRefreshCookie(c.Writer, result.Tokens.Refresh, h.cookieDuration(), h.secureCookie)
@@ -513,7 +512,7 @@ func (h *Handler) PhoneLogin(c *gin.Context) {
 func (h *Handler) SetPassword(c *gin.Context) {
 	cl := claims(c)
 	if cl == nil {
-		fail(c, apperr.New(apperr.CodeAuthRequired))
+		res.Fail(apperr.New(apperr.CodeAuthRequired), c)
 		return
 	}
 	var req SetPasswordRequest
@@ -522,7 +521,7 @@ func (h *Handler) SetPassword(c *gin.Context) {
 		return
 	}
 	if err := h.svc.SetPassword(c.Request.Context(), cl.UserID.Uint64(), req.Phone, req.Code, req.NewPassword); err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("密码设置成功", c)
@@ -543,7 +542,7 @@ func (h *Handler) SetPassword(c *gin.Context) {
 func (h *Handler) BindPhone(c *gin.Context) {
 	cl := claims(c)
 	if cl == nil {
-		fail(c, apperr.New(apperr.CodeAuthRequired))
+		res.Fail(apperr.New(apperr.CodeAuthRequired), c)
 		return
 	}
 	var req BindPhoneRequest
@@ -552,7 +551,7 @@ func (h *Handler) BindPhone(c *gin.Context) {
 		return
 	}
 	if err := h.svc.BindPhone(c.Request.Context(), cl.UserID.Uint64(), req.Phone, req.Code); err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("手机号绑定成功", c)
@@ -573,7 +572,7 @@ func (h *Handler) ResetPassword(c *gin.Context) {
 		return
 	}
 	if err := h.svc.ResetPasswordByEmail(c.Request.Context(), c.GetString("email"), req.NewPassword); err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	clearRefreshCookie(c.Writer, h.secureCookie)
@@ -592,7 +591,7 @@ func (h *Handler) ResetPassword(c *gin.Context) {
 func (h *Handler) UpdatePassword(c *gin.Context) {
 	cl := claims(c)
 	if cl == nil {
-		fail(c, apperr.New(apperr.CodeAuthRequired))
+		res.Fail(apperr.New(apperr.CodeAuthRequired), c)
 		return
 	}
 	var req UpdatePasswordRequest
@@ -601,7 +600,7 @@ func (h *Handler) UpdatePassword(c *gin.Context) {
 		return
 	}
 	if err := h.svc.ChangePassword(c.Request.Context(), cl.UserID.Uint64(), req.OldPassword, req.NewPassword); err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	clearRefreshCookie(c.Writer, h.secureCookie)
@@ -618,11 +617,11 @@ func (h *Handler) UpdatePassword(c *gin.Context) {
 func (h *Handler) BindEmail(c *gin.Context) {
 	cl := claims(c)
 	if cl == nil {
-		fail(c, apperr.New(apperr.CodeAuthRequired))
+		res.Fail(apperr.New(apperr.CodeAuthRequired), c)
 		return
 	}
 	if err := h.svc.BindEmail(c.Request.Context(), cl.UserID.Uint64(), c.GetString("email")); err != nil {
-		fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("邮箱绑定成功", c)

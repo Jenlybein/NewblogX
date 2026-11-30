@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"myblogx/conf"
 	"myblogx/internal/apperr"
 	"myblogx/internal/media/domain"
 	"myblogx/internal/platform/imagedisplay"
@@ -60,9 +61,25 @@ func (s *Service) ProbeImageStyles(ctx context.Context, objectKey string) (*Styl
 
 	display := displayConfigOf(cfg)
 	report := &StyleProbeReport{ObjectKey: key}
+	resolveProbeURL := func(purpose imagedisplay.Purpose, style string) string {
+		if s.display != nil {
+			raw := display.PublicURL(key)
+			if raw == "" {
+				return ""
+			}
+			out := imagedisplay.MustResolve(ctx, s.display,
+				imagedisplay.Viewer{IsAdmin: true},
+				[]imagedisplay.Item{{URL: raw, Purpose: purpose}})
+			return out[0]
+		}
+		if style == "" {
+			return display.PublicURL(key)
+		}
+		return display.PublicURL(display.WithStyle(key, style))
+	}
 
 	// 原图先探一次：它是"样式到底有没有生效"的参照系。
-	original := display.PublicURL(key)
+	original := resolveProbeURL("", "")
 	report.Items = append(report.Items, probeOne(ctx, s, "original", "", original))
 
 	tiers := []struct {
@@ -76,7 +93,7 @@ func (s *Service) ProbeImageStyles(ctx context.Context, objectKey string) (*Styl
 	}
 	for _, tier := range tiers {
 		style := display.StyleOf(tier.purpose)
-		url := display.PublicURL(display.WithStyle(key, style))
+		url := resolveProbeURL(tier.purpose, style)
 		report.Items = append(report.Items, probeOne(ctx, s, tier.tier, style, url))
 	}
 	return report, nil
@@ -96,21 +113,18 @@ func probeOne(ctx context.Context, s *Service, tier, style, rawURL string) Style
 	return item
 }
 
-// displayConfigOf 把媒体运行配置翻译成展示派生配置（仅供探活使用）。
-//
-// 正常展示走的是装配层构造的那一个派生器；这里单独构造一份是因为探活需要
-// "不带闸门、不带签名"的裸地址 —— 它要验的是存储侧有没有这个样式，
-// 而不是"这张图能不能给读者看"。
+// displayConfigOf 复用 imagedisplay.ConfigFrom，保证域名归一化与 PrivateRead 口径一致。
 func displayConfigOf(cfg domain.Config) imagedisplay.Config {
-	return imagedisplay.Config{
-		MediaBase: cfg.Uri,
-		Prefix:    cfg.Prefix,
-		Delimiter: cfg.StyleDelimiter,
-		Styles: map[imagedisplay.Purpose]string{
-			imagedisplay.PurposeCover:   cfg.StyleCover,
-			imagedisplay.PurposeAvatar:  cfg.StyleAvatar,
-			imagedisplay.PurposeContent: cfg.StyleContent,
-			imagedisplay.PurposeChat:    cfg.StyleChat,
-		},
-	}
+	return imagedisplay.ConfigFrom(conf.QiNiu{
+		Uri:               cfg.Uri,
+		Prefix:            cfg.Prefix,
+		StyleDelimiter:    cfg.StyleDelimiter,
+		ImageStyleCover:   cfg.StyleCover,
+		ImageStyleAvatar:  cfg.StyleAvatar,
+		ImageStyleContent: cfg.StyleContent,
+		ImageStyleChat:    cfg.StyleChat,
+		PrivateRead:       cfg.PrivateRead,
+		AuditEnabled:      cfg.AuditEnabled,
+		AuditGateEnabled:  cfg.AuditGateEnabled,
+	})
 }

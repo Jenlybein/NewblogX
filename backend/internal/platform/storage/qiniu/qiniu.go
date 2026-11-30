@@ -59,6 +59,15 @@ type Storage struct {
 	// censorEndpoint 留空时用 censorEndpoint 常量；测试里指向本地服务器，
 	// 这样能只验证签名而不碰真七牛。
 	censorEndpoint string
+	// httpClient 留空时使用运行期默认客户端；测试里可注入 httptest.Server 的客户端。
+	httpClient *http.Client
+}
+
+func (s *Storage) client() *http.Client {
+	if s.httpClient != nil {
+		return s.httpClient
+	}
+	return getRuntime(s.cfg).httpClient
 }
 
 // New 构造七牛客户端。

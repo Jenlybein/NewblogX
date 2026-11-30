@@ -88,6 +88,15 @@ func (s Status) Label() string {
 // 不在这里开口子 —— 否则"关闸门"会变成悄悄放宽数据语义。
 func (s Status) Displayable() bool { return s == StatusPass }
 
+// Attachable 判断这张图能否被业务实体引用（设为封面、头像等）。
+//
+// 待审核与疑似放行是有意的：作者刚传完图就要能把它设成封面并提交文章，
+// 否则一次审核延迟会连带把发布流程卡住。图片"能不能对外展示"由 Displayable
+// 与展示派生器判定（ADR-0034），不在这里替读面做决定。
+func (s Status) Attachable() bool {
+	return s == StatusPass || s == StatusReviewing || s == StatusPending
+}
+
 // StatusFromSuggestion 把七牛审核建议映射成内部状态。
 func StatusFromSuggestion(suggestion string) Status {
 	switch strings.ToLower(strings.TrimSpace(suggestion)) {
@@ -171,7 +180,6 @@ type Task struct {
 	ExpiresAt   time.Time
 	ConfirmedAt *time.Time
 	ImageID     *ctype.ID
-	ImageURL    string
 }
 
 // Policy 是一次上传的约束。
@@ -238,6 +246,12 @@ type Config struct {
 
 // MaxSize 返回字节上限。
 func (c Config) MaxSize() int64 { return int64(c.SizeMB) * 1024 * 1024 }
+
+// GateActive 返回审核闸门是否生效（与 imagedisplay.ConfigFrom 同一口径）。
+//
+// 审核总开关关掉时，"过没过审"这件事本身不存在；闸门开关单独关掉则是
+// 审核链路故障时的紧急放行退路。两者同时为真才拦未过审图片。
+func (c Config) GateActive() bool { return c.AuditEnabled && c.AuditGateEnabled }
 
 // Query 是图片列表查询。
 type Query struct {

@@ -876,12 +876,12 @@ _Avoid_: 把它当「拉黑」（拉黑还禁止再次关注、双向隐藏，�
 
 **图片审核状态（image audit status）**：
 一张图能不能给人看的机读状态，七个取值：`unknown`（历史行，没有结论）/ `pass`（通过，可展示）/ `deleted`（已删除）/ `orphaned`（记录在但对象没了）/ `review`（机审疑似，等人工）/ `block`（违规，终局）/ `pending`（还没有任何结论）。**未过审不给地址**：非 `pass` 时对外响应里的 `url` 一律是空串，前端画「审核中」占位。`block` 不可逆，任何通道都不能把它改回 `pass`。
-位置：`backend/internal/media/domain/image.go`（`Status` 与 `String()`）；契约里叫 `audit_status`（与任务状态 `status` 是两件事，见下一词条）；后台队列 `/admin/review/images`。
+位置：`backend/internal/media/domain/{image.go,audit.go}`（`Status`、`Displayable()`、`Attachable()`、`CanTransition()` 严重度格与来源规则）、`backend/internal/media/app/{service.go,audit.go}`（唯一状态迁移出口 `applyTransition`）；契约里叫 `audit_status`（与任务状态 `status` 是两件事，见下一词条）；前端两端同源 `app/utils/imageUploadCore.ts`；后台队列 `/admin/review/images`。
 _Avoid_: 把 `pending` 与 `review` 当成一回事（前者"没结论"、后者"等人工"；超时扫描只盯 `pending`）；把 `audit_status` 和 `status` 互相顶替；说"审核通过"却只看了任务状态 `ready`。
 
 **上传任务状态（upload task status）**：
 文件传完了没有：`pending` / `ready` / `failed`。它和**图片审核状态**是两回事——任务 `ready` 只说明"七牛上有这个对象、库里已经落了行"，不代表这张图能给人看。秒传命中时任务即刻 `ready`，审核状态另给。
-位置：`backend/internal/media/domain/image.go`（`TaskStatus`）；契约字段 `status`（秒传、确认、轮询三个响应都有），审核状态在同响应的 `audit_status` 里。
+位置：`backend/internal/media/domain/image.go`（`TaskStatus`）、`backend/internal/media/app/service.go`（统一对外快照 `UploadSnapshot`）；契约字段 `status`（秒传、确认、轮询三个响应都有），审核状态在同响应的 `audit_status` 里；前端两端同源 `app/utils/imageUploadCore.ts` + 薄适配器 `app/services/image.ts`。
 _Avoid_: 用 `status=ready` 判断"能展示"（要看 `audit_status=pass` 且 `url` 非空）；把两者的取值混写进同一个 switch。
 
 **图片样式派发（image style dispatch）**：
@@ -891,7 +891,7 @@ _Avoid_: 把样式当成"生成新文件"（它只是 URL 后缀）；上传时�
 
 **图片定形（image framing）**：
 上传前在浏览器里把图裁成目标比例并降采样（头像 1:1 → 256×256，封面 16:9），**只上传定形后的新文件**，原图不入库；比例不合规时弹裁剪窗由作者自选露出区域，不存任何取景参数。
-位置：`frontend/app/composables/useImageCropFlow.ts`（以及两端同一份拷贝）；决策见 [ADR-0013](./docs/adr/0013-banner-framing-as-parameters.md)。
+位置：`frontend/app/utils/imageShaping.ts` + `frontend/app/composables/useImageCropUpload.ts`（以及后台逐字节同源副本）；决策见 [ADR-0013](./docs/adr/0013-banner-framing-as-parameters.md)。
 _Avoid_: 说"裁剪参数存库里"（不存；读侧固定居中）；把原图也传上去事后裁。
 
 ---

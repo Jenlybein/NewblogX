@@ -9628,7 +9628,8 @@ export interface components {
         };
         "internal_media_adapter_http.AuditResponse": {
             audit_label?: string;
-            audit_status?: string;
+            /** @enum {string} */
+            audit_status?: "pending" | "pass" | "review" | "block" | "deleted" | "orphaned" | "unknown";
             id?: string;
             url?: string;
         };
@@ -9638,8 +9639,7 @@ export interface components {
         };
         "internal_media_adapter_http.CompleteTaskResponse": {
             /**
-             * @description AuditStatus 是**图片审核**状态（pending / pass / review / block …），
-             *     与 Status 是两件事：任务是"文件传完了没"，审核是"这张图能不能给人看"。
+             * @description AuditStatus 是**图片审核**状态（pending / pass / review / block …）。
              * @enum {string}
              */
             audit_status?: "pending" | "pass" | "review" | "block" | "deleted" | "orphaned" | "unknown";
@@ -9669,10 +9669,6 @@ export interface components {
         "internal_media_adapter_http.CreateTaskResponse": {
             /**
              * @description AuditStatus 是**图片审核**状态（pending / pass / review / block …）。
-             *
-             *     秒传分支必须带上：命中的是"这张图以前传过"，它可能早已被封禁或待审核，
-             *     而那时 URL 是空的。只有任务状态的话，客户端拿不到"为什么没有地址"，
-             *     只能报一句"未返回 URL"（2026-11-27 线上就是这样漏的）。
              * @enum {string}
              */
             audit_status?: "pending" | "pass" | "review" | "block" | "deleted" | "orphaned" | "unknown";
@@ -9717,8 +9713,6 @@ export interface components {
         "internal_media_adapter_http.RemoveRequest": {
             /**
              * @description IDList 用 ctype.ID 而不是 uint64：图片 ID 是雪花 ID（3.8e17 量级），
-             *     超过 JS 的 2^53，前端只能按字符串传；写成 []uint64 会让 JSON 绑定直接失败，
-             *     而这条错误被前端吞成"参数错误"——2026-11-25 的"删除没反应"就是这么来的。
              *     ADR-0007：ID 在协议上一律是字符串。
              */
             id_list: string[];

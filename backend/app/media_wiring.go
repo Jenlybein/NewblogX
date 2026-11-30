@@ -62,8 +62,10 @@ func WireMedia(infra *Infra) *mediahttp.Handler {
 		},
 	)
 	// 挂到 Infra：审核超时扫描（cron）要复用**这一份**用例服务。
+	display := ImageDisplay()
+	svc.SetDisplay(display)
 	infra.MediaService = svc
-	return mediahttp.NewHandler(svc, ImageDisplay())
+	return mediahttp.NewHandler(svc, display)
 }
 
 // mediaIDs 用雪花生成图片与任务 ID。

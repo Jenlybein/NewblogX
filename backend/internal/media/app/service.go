@@ -12,6 +12,7 @@ import (
 
 	"myblogx/internal/apperr"
 	"myblogx/internal/media/domain"
+	"myblogx/internal/platform/imagedisplay"
 )
 
 const (
@@ -23,20 +24,36 @@ const (
 	auditStatusTTL = 24 * time.Hour
 )
 
+// UploadSnapshot 是上传链路（秒传命中 / 手动确认 / 回调确认 / 轮询状态）的统一对外快照。
+//
+// 审核闸门（AuditEnabled && AuditGateEnabled）与私有空间签名（imagedisplay）
+// 只在这里计算一次；HTTP 适配器只做机械字段映射。
+type UploadSnapshot struct {
+	UploadID    ctype.ID
+	ImageID     ctype.ID
+	Status      domain.TaskStatus
+	AuditStatus domain.Status
+	URL         string
+	Hash        string
+	ErrorMsg    string
+}
+
 // CreateResult 是创建上传任务的结果。
 type CreateResult struct {
 	SkipUpload bool
 	Task       *domain.Task
 	Token      *domain.Token
 	Image      *domain.Image
+	Snapshot   *UploadSnapshot
 	Region     string
 	MaxSize    int64
 }
 
 // ConfirmResult 是确认/查询任务的结果。
 type ConfirmResult struct {
-	Task  *domain.Task
-	Image *domain.Image
+	Task     *domain.Task
+	Image    *domain.Image
+	Snapshot UploadSnapshot
 }
 
 type uploadedMeta struct {
@@ -71,6 +88,61 @@ type Service struct {
 	cfg     func() domain.Config
 	// violations 是"判定违规 → 违规计分"的上报口（ADR-0035），可为 nil。
 	violations ViolationRecorder
+	// display 是图片展示派生器（ADR-0034），用于私有读签名与地址归一化；可为 nil。
+	display *imagedisplay.Resolver
+}
+
+// SetDisplay 注入图片展示派生器。
+func (s *Service) SetDisplay(display *imagedisplay.Resolver) {
+	s.display = display
+}
+
+// buildSnapshot 把任务与图片收成统一的对外上传快照。
+func (s *Service) buildSnapshot(ctx context.Context, task *domain.Task, img *domain.Image) UploadSnapshot {
+	snap := UploadSnapshot{}
+	if task != nil {
+		snap.UploadID = task.ID
+		snap.Status = task.Status
+		snap.Hash = task.Hash
+		snap.ErrorMsg = task.ErrorMsg
+	} else if img != nil {
+		// 秒传命中：没有真正建任务，任务等价于 ready。
+		snap.Status = domain.TaskReady
+	}
+	if img != nil {
+		snap.ImageID = img.ID
+		snap.AuditStatus = img.Status
+		snap.URL = s.resolveUploadURL(ctx, img)
+		if snap.Hash == "" {
+			snap.Hash = img.Hash
+		}
+	}
+	return snap
+}
+
+// resolveUploadURL 按审核闸门与展示派生器（含私有读签名）计算上传响应里的可见地址。
+func (s *Service) resolveUploadURL(ctx context.Context, img *domain.Image) string {
+	if img == nil {
+		return ""
+	}
+	raw := strings.TrimSpace(img.URL)
+	if raw == "" {
+		return ""
+	}
+	if s.cfg().GateActive() {
+		if !img.Status.Displayable() {
+			return ""
+		}
+	} else if !img.Status.Attachable() {
+		return ""
+	}
+	if s.display == nil {
+		return raw
+	}
+	out := imagedisplay.MustResolve(ctx, s.display,
+		imagedisplay.Viewer{IsAdmin: true},
+		[]imagedisplay.Item{{URL: raw}})
+	return out[0]
 }
 
 // New 构造媒体服务。
@@ -152,7 +224,8 @@ func (s *Service) CreateTask(ctx context.Context, userID uint64, fileName string
 	if image, ok, err := s.repo.FindByHash(ctx, hash); err != nil {
 		return nil, err
 	} else if ok {
-		return &CreateResult{SkipUpload: true, Image: &image, Region: q.Region, MaxSize: maxSize}, nil
+		snap := s.buildSnapshot(ctx, nil, &image)
+		return &CreateResult{SkipUpload: true, Image: &image, Snapshot: &snap, Region: q.Region, MaxSize: maxSize}, nil
 	}
 
 	now := s.clock.Now()
@@ -227,18 +300,13 @@ func (s *Service) GetStatus(ctx context.Context, taskID, userID uint64) (*Confir
 	}
 	result := &ConfirmResult{Task: task}
 	if task.ImageID != nil {
-		// 必须以图行里的**当前**审核状态为准。任务上的 ImageURL 只是入库那一刻的
-		// 快照，而审核（同步 CensorNow / 七牛回调 / 超时扫描）都在任务落盘之后才
-		// 有结论；照快照拼一个 Image 出来，状态会一直是 0（unknown），于是客户端
-		// 拿 "unknown" 当结论 —— 2026-11-27 上传违规图时弹出「这张图状态异常」。
+		// 必须以图行里的**当前**审核状态为准（ADR-0034 决策 12）。
 		image, err := s.repo.FindByID(ctx, ctype.NewID((*task.ImageID).Uint64()))
 		if err == nil {
 			result.Image = &image
-		} else if task.ImageURL != "" {
-			// 图行已经不在了（运营物理清理等）：只能回快照，状态如实按未知处理。
-			result.Image = &domain.Image{ID: ctype.NewID((*task.ImageID).Uint64()), URL: task.ImageURL}
 		}
 	}
+	result.Snapshot = s.buildSnapshot(ctx, task, result.Image)
 	return result, nil
 }
 
@@ -266,7 +334,7 @@ func (s *Service) confirm(ctx context.Context, taskID uint64, meta *uploadedMeta
 		if err != nil {
 			return nil, err
 		}
-		return &ConfirmResult{Task: task, Image: &image}, nil
+		return &ConfirmResult{Task: task, Image: &image, Snapshot: s.buildSnapshot(ctx, task, &image)}, nil
 	}
 	if task.Status == domain.TaskFailed {
 		return nil, apperr.New(apperr.CodeImageTaskFailed)
@@ -409,6 +477,15 @@ func (s *Service) persist(ctx context.Context, task *domain.Task, verified *veri
 		image = created
 	}
 
+	// 先让暂存回调与同步主动审核落地，再把任务标记为 ready 落进 Redis：
+	// 否则前端在 1–3s 审核窗口内的轮询会拿到 ready + pending + 空 url 而提前停止。
+	s.applyPendingAudit(ctx, &image)
+	if image.Status == domain.StatusPending {
+		if err := s.CensorNow(ctx, &image); err != nil && s.logger != nil {
+			s.logger.Warnf("入库后主动审核未完成（图保持待审核）: image=%d err=%v", image.ID, err)
+		}
+	}
+
 	now := s.clock.Now()
 	task.Status = domain.TaskReady
 	task.VerifiedMime = verified.MimeType
@@ -419,25 +496,12 @@ func (s *Service) persist(ctx context.Context, task *domain.Task, verified *veri
 	task.ConfirmedAt = &now
 	imageID := image.ID
 	task.ImageID = &imageID
-	task.ImageURL = image.URL
 
 	if err := s.tasks.Save(ctx, task, finalizedKeepAlive); err != nil && s.logger != nil {
 		s.logger.Warnf("保存完成的上传任务状态失败: task=%d err=%v", task.ID, err)
 	}
-	s.applyPendingAudit(ctx, &image)
 
-	// 主动审核兜底：回调可能永远不来（域名封禁期回调地址进不来、或控制台漏配），
-	// 所以入库后立刻自己跑一次审核。失败只记日志，图保持待审核转人工队列。
-	//
-	// 同步调用是有意的：私信发图、设置封面这类场景需要"立刻知道能不能用"，
-	// 异步化会把不确定性推给用户。单次调用是秒级，落在一次 HTTP 请求里可接受。
-	if image.Status == domain.StatusPending {
-		if err := s.CensorNow(ctx, &image); err != nil && s.logger != nil {
-			s.logger.Warnf("入库后主动审核未完成（图保持待审核）: image=%d err=%v", image.ID, err)
-		}
-	}
-
-	return &ConfirmResult{Task: task, Image: &image}, nil
+	return &ConfirmResult{Task: task, Image: &image, Snapshot: s.buildSnapshot(ctx, task, &image)}, nil
 }
 
 // applyPendingAudit 消费"审核回调先到"时暂存的结论。
@@ -450,10 +514,7 @@ func (s *Service) applyPendingAudit(ctx context.Context, image *domain.Image) {
 		return
 	}
 	status := domain.StatusFromSuggestion(name)
-	if !canTransition(image.Status, status) {
-		return
-	}
-	if err := s.applyStatus(ctx, image, status, auditSourcePendingCallback); err != nil && s.logger != nil {
+	if _, err := s.applyTransition(ctx, image, status, domain.AuditSourcePendingCallback); err != nil && s.logger != nil {
 		s.logger.Warnf("应用审核结果失败: image=%d err=%v", image.ID, err)
 	}
 }
@@ -479,66 +540,51 @@ func (s *Service) HandleAuditCallback(ctx context.Context, body []byte) error {
 		}
 		return s.audits.Store(ctx, objectKey, status.String(), auditStatusTTL)
 	}
-	if !canTransition(image.Status, status) {
-		return nil
-	}
-	return s.applyStatus(ctx, &image, status, auditSourceCallback)
+	_, err = s.applyTransition(ctx, &image, status, domain.AuditSourceCallback)
+	return err
 }
 
-// 审核结论的来源。写进日志与（后续的）审计列，用来回答"这张图为什么是这个状态"。
-const (
-	auditSourceCallback        = "callback"
-	auditSourcePendingCallback = "callback-pending"
-	auditSourceActive          = "api"
-	auditSourceTimeout         = "timeout"
-	auditSourceManual          = "manual"
-)
-
-// canTransition 判断审核结论能否覆盖当前状态。
+// applyTransition 是审核状态变更与存储副作用的唯一出口。
 //
-// 两条硬规则：
-//  1. **blocked 是终局**。任何来源都不能把它改回 pass —— 否则一次乱序回调
-//     （先 block 后 pass）就把违规图放出去了。违规图的对象在判定时已被删除，
-//     "放行"本来也无从谈起。
-//  2. **同状态不重复写**。回调会重试，重复写只是浪费一次 UPDATE。
-func canTransition(current, next domain.Status) bool {
-	if current == next {
-		return false
+// 所有通道（暂存回调、七牛回调、主动审核、超时扫描、人工放行/驳回）全部走这里：
+//   - 由 domain.Status.CanTransition 按严重度格与来源规则校验合法性；
+//   - 先写库更新状态，再执行对应副作用（失败只记日志，不回滚状态）：
+//     - block：上报违规计分 + 按开关删除对象；
+//     - review：在存储侧禁用对象；
+//     - manual pass：在存储侧解禁对象。
+func (s *Service) applyTransition(ctx context.Context, image *domain.Image, next domain.Status, source domain.AuditSource) (bool, error) {
+	if image == nil || !image.Status.CanTransition(next, source) {
+		return false, nil
 	}
-	if current == domain.StatusBlocked {
-		return false
+	if err := s.repo.UpdateStatus(ctx, image.ID, next); err != nil {
+		return false, err
 	}
-	if next == domain.StatusUnknown {
-		return false
-	}
-	return true
-}
+	image.Status = next
 
-// applyStatus 落一次状态变更，并处理"判定违规即删除对象"这条副作用。
-//
-// 删对象失败**不让状态回滚**：图已经是违规的，必须立刻不可见。
-// 失败只记日志并保持 object_deleted_at 为空，由重试扫描补删（见 T4）。
-func (s *Service) applyStatus(ctx context.Context, image *domain.Image, status domain.Status, source string) error {
-	if err := s.repo.UpdateStatus(ctx, image.ID, status); err != nil {
-		return err
-	}
-	image.Status = status
-
-	// 判定违规先上报计分：删对象可能失败，但"这个人违规了"这件事已经成立。
-	if status == domain.StatusBlocked {
+	switch next {
+	case domain.StatusBlocked:
+		// 判定违规先上报计分：删对象可能失败，但"这个人违规了"这件事已经成立。
 		s.recordViolation(ctx, image)
-	}
-
-	if status != domain.StatusBlocked || !s.cfg().AuditAutoDelete {
-		return nil
-	}
-	if err := s.storage.Delete(image.Bucket, image.ObjectKey); err != nil {
-		if s.logger != nil {
-			s.logger.Warnf("删除违规图对象失败（待重试）: image=%d key=%s source=%s err=%v",
+		if s.cfg().AuditAutoDelete {
+			if err := s.storage.Delete(image.Bucket, image.ObjectKey); err != nil && s.logger != nil {
+				s.logger.Warnf("删除违规图对象失败（待重试）: image=%d key=%s source=%s err=%v",
+					image.ID, image.ObjectKey, source, err)
+			}
+		}
+	case domain.StatusReviewing:
+		if err := s.storage.SetEnabled(ctx, image.Bucket, image.ObjectKey, false); err != nil && s.logger != nil {
+			s.logger.Warnf("疑似图禁用对象失败（图已进人工队列）: image=%d key=%s source=%s err=%v",
 				image.ID, image.ObjectKey, source, err)
 		}
+	case domain.StatusPass:
+		if source == domain.AuditSourceManual {
+			if err := s.storage.SetEnabled(ctx, image.Bucket, image.ObjectKey, true); err != nil && s.logger != nil {
+				s.logger.Warnf("放行时解禁对象失败（图已标为通过）: image=%d key=%s err=%v",
+					image.ID, image.ObjectKey, err)
+			}
+		}
 	}
-	return nil
+	return true, nil
 }
 
 // List 图片列表。

@@ -200,6 +200,13 @@ const hasCards = computed(() => (props.sidebarCards?.length ?? 0) > 0);
 </template>
 
 <style scoped>
+/* 右栏卡片纵向堆叠间距：与侧栏 20px 节奏保持一致，避免多张卡片上下边框紧贴。 */
+.home-sidebar__content {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
 /* 富文本卡正文：只给基础排版一层紧凑样式，颜色/分隔线全部走语义 token。 */
 .sidebar-rich-text {
   margin-top: 0.75rem;

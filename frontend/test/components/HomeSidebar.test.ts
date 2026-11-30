@@ -1,6 +1,11 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { mount } from "@vue/test-utils";
 import { defineComponent, h } from "vue";
 import { describe, expect, it } from "vitest";
+
+import { blockAfter } from "../helpers/designFiles";
 
 import HomeSidebar from "~/components/home/HomeSidebar.vue";
 import type { SiteSidebarCardItem } from "~/types/api";
@@ -395,5 +400,16 @@ describe("HomeSidebar：富文本卡", () => {
 
     expect(wrapper.find("[data-sidebar-card='rich_text']").exists()).toBe(false);
     expect(wrapper.findAll("[data-sidebar-card]")).toHaveLength(1);
+  });
+});
+
+describe("HomeSidebar：右栏卡片垂直间距", () => {
+  it("多张右栏卡片容器带 flex 纵向 gap，避免上下边框紧贴", () => {
+    const source = readFileSync(join(process.cwd(), "app/components/home/HomeSidebar.vue"), "utf8");
+    const contentBlock = blockAfter(source, ".home-sidebar__content {");
+
+    expect(contentBlock).toMatch(/display:\s*flex;/u);
+    expect(contentBlock).toMatch(/flex-direction:\s*column;/u);
+    expect(contentBlock).toMatch(/gap:\s*1\.25rem;/u);
   });
 });

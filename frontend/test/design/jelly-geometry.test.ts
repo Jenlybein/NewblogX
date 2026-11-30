@@ -127,12 +127,13 @@ describe("JellyLauncher：固定右下角与右边缘中部的收起把手", () 
     expect(collapsedRoot).toContain("z-index: 50");
   });
 
-  it("收起态提示也贴在把手左侧（不像旧口径那样挂在右下角）", () => {
+  it("收起态提示留在右下角把手左侧（不再飘到屏幕右侧中部）", () => {
     const collapsedHint = cssBlock(".jelly-launcher--collapsed .jelly-hint");
 
     expect(collapsedHint).toContain("position: fixed");
-    expect(collapsedHint).toContain("top: 45%");
-    expect(collapsedHint).toMatch(/translate:\s*0\s+-50%/u);
+    expect(collapsedHint).toContain("bottom: calc(var(--jelly-margin) + env(safe-area-inset-bottom))");
+    expect(collapsedHint).not.toContain("top: 45%");
+    expect(collapsedHint).not.toMatch(/translate:\s*0\s+-50%/u);
   });
 });
 

@@ -626,3 +626,93 @@ describe("JellyLauncher · 收进窗口右边缘（抽屉核心）", () => {
     wrapper.unmount();
   });
 });
+
+describe("JellyLauncher · 新果冻小人形象与视线追踪", () => {
+  it("本体渲染两只带瞳孔的白眼，不再使用旧的 img 贴图", () => {
+    const { wrapper } = setup();
+
+    expect(wrapper.find("img.jelly-launcher__glyph").exists()).toBe(false);
+    const eyes = wrapper.findAll(".jelly-launcher__eye");
+    expect(eyes).toHaveLength(2);
+    for (const eye of eyes) {
+      expect(eye.attributes("aria-hidden")).toBe("true");
+      expect(eye.find(".jelly-launcher__pupil").exists()).toBe(true);
+    }
+
+    wrapper.unmount();
+  });
+
+  it("指针在视口移动时瞳孔平滑追踪并钳在 ±2.5px 内，卸载时移除监听", async () => {
+    const removeSpy = vi.spyOn(window, "removeEventListener");
+    const { wrapper } = setup({ attachTo: true });
+    const button = launcherButton(wrapper).element as HTMLButtonElement;
+    vi.spyOn(button, "getBoundingClientRect").mockReturnValue({
+      left: 100,
+      top: 100,
+      width: 56,
+      height: 56,
+      right: 156,
+      bottom: 156,
+      x: 100,
+      y: 100,
+      toJSON: () => ({}),
+    });
+
+    // 向右侧远处移动：瞳孔应向右偏移并被钳在 2.50px。
+    window.dispatchEvent(new MouseEvent("pointermove", { clientX: 600, clientY: 128 }));
+    await wrapper.vm.$nextTick();
+
+    const pupils = wrapper.findAll(".jelly-launcher__pupil");
+    expect(pupils).toHaveLength(2);
+    for (const pupil of pupils) {
+      expect(pupil.attributes("style")).toContain("translate(2.50px, 0.00px)");
+    }
+
+    wrapper.unmount();
+    expect(removeSpy).toHaveBeenCalledWith("pointermove", expect.any(Function));
+    removeSpy.mockRestore();
+  });
+
+  it("disabled / collapsed / reduced-motion 下不追踪瞳孔并归零（disabled 态闭眼由 CSS 控制）", async () => {
+    const { api, wrapper } = setup({ attachTo: true });
+    const button = launcherButton(wrapper).element as HTMLButtonElement;
+    vi.spyOn(button, "getBoundingClientRect").mockReturnValue({
+      left: 100,
+      top: 100,
+      width: 56,
+      height: 56,
+      right: 156,
+      bottom: 156,
+      x: 100,
+      y: 100,
+      toJSON: () => ({}),
+    });
+
+    window.dispatchEvent(new MouseEvent("pointermove", { clientX: 600, clientY: 128 }));
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find(".jelly-launcher__pupil").attributes("style")).toContain("translate(");
+
+    // 切到 disabled：瞳孔复位且根节点带 disabled 类（闭眼 + 去色）。
+    api.isAvailable.value = false;
+    api.state.value = "disabled";
+    await wrapper.vm.$nextTick();
+    expect(wrapper.classes()).toContain("jelly-launcher--disabled");
+    expect(wrapper.find(".jelly-launcher__pupil").attributes("style")).toBeUndefined();
+
+    // disabled 时再移动指针仍保持静止。
+    window.dispatchEvent(new MouseEvent("pointermove", { clientX: 20, clientY: 20 }));
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find(".jelly-launcher__pupil").attributes("style")).toBeUndefined();
+
+    // 恢复可用但开启减少动态：同样不追踪。
+    api.isAvailable.value = true;
+    api.state.value = "idle";
+    api.isReducedMotion.value = true;
+    await wrapper.vm.$nextTick();
+    window.dispatchEvent(new MouseEvent("pointermove", { clientX: 600, clientY: 128 }));
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find(".jelly-launcher__pupil").attributes("style")).toBeUndefined();
+
+    wrapper.unmount();
+  });
+});

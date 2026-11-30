@@ -420,10 +420,13 @@ async function submitSearch() {
     0 1px 0 var(--glass-rim);
 }
 
-/* 下滚隐藏 / 上滚出现：只动 transform（不给 sticky 带来任何布局变化）。 */
+/* 下滚隐藏 / 上滚出现：只动 transform（不给 sticky 带来任何布局变化）。
+ * 保留 box-shadow 过渡，避免覆盖 .site-header 的材质过渡列表。 */
 .site-header.is-hidden {
   transform: translateY(-100%);
-  transition: transform var(--motion-base) var(--motion-ease);
+  transition:
+    transform var(--motion-base) var(--motion-ease),
+    box-shadow var(--motion-base) var(--motion-ease);
 }
 
 /* 减少动态：导航的隐藏/出现、手机面板的轨道与内容透明度、材质到场也不做过渡
@@ -534,11 +537,26 @@ async function submitSearch() {
   letter-spacing: 0.04em;
   white-space: nowrap;
   cursor: pointer;
-  transition: color var(--motion-fast) var(--motion-ease);
+  transition:
+    color var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
 }
 
-.site-tab:hover {
-  color: var(--color-ink);
+@media (hover: hover) and (pointer: fine) {
+  .site-tab:hover {
+    color: var(--color-ink);
+  }
+}
+
+.site-tab:active {
+  transform: scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .site-tab:active {
+    transform: none;
+    color: var(--color-ink);
+  }
 }
 
 /* active 用 inset 阴影而不是改边框/下划线高度：不改变盒模型 → 切页不抖布局 */
@@ -583,11 +601,26 @@ async function submitSearch() {
   background: transparent;
   color: var(--color-ink);
   cursor: pointer;
-  transition: color var(--motion-fast) var(--motion-ease);
+  transition:
+    color var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
 }
 
-.site-search__submit:hover {
-  color: var(--color-ink-muted);
+@media (hover: hover) and (pointer: fine) {
+  .site-search__submit:hover {
+    color: var(--color-ink-muted);
+  }
+}
+
+.site-search__submit:active {
+  transform: scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .site-search__submit:active {
+    transform: none;
+    background-color: var(--color-bg-subtle);
+  }
 }
 
 .site-header__actions {
@@ -641,8 +674,10 @@ async function submitSearch() {
   padding: 0 0.5rem;
 }
 
-.site-action:hover {
-  border-color: var(--color-line-strong);
+@media (hover: hover) and (pointer: fine) {
+  .site-action:hover {
+    border-color: var(--color-line-strong);
+  }
 }
 
 .site-action--text {
@@ -759,12 +794,18 @@ async function submitSearch() {
   font-size: 0.8125rem;
 }
 
-.site-messages__item:hover,
 .site-messages__item:focus-visible,
-.site-messages-mobile__item:hover,
 .site-messages-mobile__item:focus-visible {
   background: var(--color-line-faint);
   color: var(--color-ink);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .site-messages__item:hover,
+  .site-messages-mobile__item:hover {
+    background: var(--color-line-faint);
+    color: var(--color-ink);
+  }
 }
 
 .site-messages__count {
@@ -957,7 +998,10 @@ async function submitSearch() {
 
 .site-header__jump {
   display: inline-flex;
-  transition: transform var(--motion-fast) var(--motion-ease);
+  transition:
+    transform var(--motion-fast) var(--motion-ease),
+    border-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease);
 }
 
 .site-header__jump:active {

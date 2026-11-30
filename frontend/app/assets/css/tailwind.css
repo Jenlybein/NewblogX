@@ -137,7 +137,7 @@
    *
    * **只放在 `(hover: hover)` 里**：触屏没有 hover，sticky hover 会让点过的卡片
    * 一直亮着。键盘聚焦仍由上面的 `:focus-within` 描边负责，不需要位移。 */
-  @media (hover: hover) {
+  @media (hover: hover) and (pointer: fine) {
     .feed-entry:hover {
       background-color: var(--color-hover-surface);
       transform: translateY(-1px);
@@ -4339,6 +4339,7 @@ html {
   .chip-select__trigger,
   .chip-select__chip,
   .chip-select__clear,
+  .blueprint-chip--interactive,
   .feed-entry,
   .article-grid-card,
   .studio-folder-card,

@@ -88,7 +88,6 @@ const panelStyle = computed(() => {
       right: "0",
       bottom: "0",
       width: "100%",
-      height: "78vh",
       transformOrigin: "50% 100%",
     };
   }
@@ -113,6 +112,14 @@ const panelStyle = computed(() => {
 
 const panelMotion = computed(() => {
   const duration = motionSeconds(props.assistant.isReducedMotion.value ? 0 : MOTION_DURATIONS_MS.base);
+  if (isMobile.value) {
+    return {
+      initial: { opacity: 0, y: 24 },
+      animate: { opacity: 1, y: 0 },
+      exit: { opacity: 0, y: 16 },
+      transition: { duration, ease: MOTION_EASE },
+    };
+  }
   return {
     initial: { opacity: 0, scale: 0.92, y: 16 },
     animate: { opacity: 1, scale: 1, y: 0 },
@@ -285,6 +292,8 @@ onBeforeUnmount(() => {
 }
 
 .jelly-panel--mobile {
+  height: 78vh;
+  height: 78dvh;
   border-left: 0;
   border-right: 0;
   border-bottom: 0;
@@ -335,12 +344,11 @@ onBeforeUnmount(() => {
   color: var(--color-ink-muted);
   font-size: 12px;
   cursor: pointer;
-  transition: color var(--motion-fast) var(--motion-ease), border-color var(--motion-fast) var(--motion-ease);
-}
-
-.jelly-panel__clear:not(:disabled):hover {
-  border-color: var(--color-line-strong);
-  color: var(--color-ink);
+  transition:
+    transform var(--motion-fast) var(--motion-ease),
+    background-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease),
+    border-color var(--motion-fast) var(--motion-ease);
 }
 
 .jelly-panel__clear:disabled {
@@ -349,22 +357,29 @@ onBeforeUnmount(() => {
 }
 
 .jelly-panel__close {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 32px;
+  height: 32px;
   border: 0;
   border-radius: var(--radius-pill);
   background: transparent;
-  color: var(--color-ink);
+  color: var(--color-ink-muted);
   font-size: 18px;
   line-height: 1;
   cursor: pointer;
+  transition:
+    transform var(--motion-fast) var(--motion-ease),
+    background-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease);
 }
 
-.jelly-panel__close:hover {
-  color: var(--color-ink);
+.jelly-panel__close::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
 }
 
 .jelly-panel__thread {
@@ -463,12 +478,11 @@ onBeforeUnmount(() => {
   font-size: 12px;
   text-align: left;
   cursor: pointer;
-  transition: border-color var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease);
-}
-
-.jelly-panel__chip:hover {
-  border-color: var(--color-line-strong);
-  color: var(--color-ink);
+  transition:
+    transform var(--motion-fast) var(--motion-ease),
+    background-color var(--motion-fast) var(--motion-ease),
+    border-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease);
 }
 
 .jelly-panel__composer {
@@ -513,11 +527,11 @@ onBeforeUnmount(() => {
   color: var(--color-ink-muted);
   font-size: 12px;
   cursor: pointer;
-}
-
-.jelly-panel__stop:hover {
-  border-color: var(--color-line-strong);
-  color: var(--color-ink);
+  transition:
+    transform var(--motion-fast) var(--motion-ease),
+    background-color var(--motion-fast) var(--motion-ease),
+    border-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease);
 }
 
 .jelly-panel__send {
@@ -529,11 +543,49 @@ onBeforeUnmount(() => {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  transition:
+    transform var(--motion-fast) var(--motion-ease),
+    opacity var(--motion-fast) var(--motion-ease);
 }
 
 .jelly-panel__send:disabled {
   cursor: not-allowed;
   opacity: 0.55;
+}
+
+.jelly-panel__clear:not(:disabled):active,
+.jelly-panel__close:active,
+.jelly-panel__chip:active,
+.jelly-panel__stop:active,
+.jelly-panel__send:not(:disabled):active {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .jelly-panel__clear:not(:disabled):hover {
+    border-color: var(--color-line-strong);
+    color: var(--color-ink);
+  }
+
+  .jelly-panel__close:hover {
+    background-color: var(--color-hover-surface);
+    color: var(--color-ink);
+  }
+
+  .jelly-panel__chip:hover {
+    border-color: var(--color-line-strong);
+    background-color: var(--color-hover-surface);
+    color: var(--color-ink);
+  }
+
+  .jelly-panel__stop:hover {
+    border-color: var(--color-line-strong);
+    color: var(--color-ink);
+  }
+
+  .jelly-panel__send:not(:disabled):hover {
+    opacity: 0.9;
+  }
 }
 
 /* 面板里的 Markdown 回答不要自带白底（暗色下会变成白块）。 */
@@ -559,6 +611,14 @@ onBeforeUnmount(() => {
 @media (prefers-reduced-motion: reduce) {
   .jelly-panel__caret {
     animation: none;
+  }
+
+  .jelly-panel__clear:not(:disabled):active,
+  .jelly-panel__close:active,
+  .jelly-panel__chip:active,
+  .jelly-panel__stop:active,
+  .jelly-panel__send:not(:disabled):active {
+    transform: none;
   }
 }
 </style>

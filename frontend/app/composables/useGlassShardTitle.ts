@@ -435,6 +435,7 @@ export function useGlassShardTitle(root: Ref<HTMLElement | null>, options: UseGl
   }
 
   function handlePointerMove(event: PointerEvent) {
+    if (event.pointerType && event.pointerType !== "mouse") return;
     const host = root.value;
     if (!host) return;
     const rect = host.getBoundingClientRect();

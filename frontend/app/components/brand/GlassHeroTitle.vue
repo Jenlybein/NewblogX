@@ -234,8 +234,17 @@ useGlassShardTitle(root, {
   backdrop-filter: blur(16px) brightness(1.15);
 }
 
-.glass-title:hover .glass-title__shard--overlay {
-  background: color-mix(in srgb, var(--color-on-inverse) 5%, transparent);
+@media (hover: hover) and (pointer: fine) {
+  .glass-title:hover .glass-title__shard--overlay {
+    background: color-mix(in srgb, var(--color-on-inverse) 5%, transparent);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .glass-title__shard--overlay {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
 /* 碎片里的字：与底字同一套度量，所以九份拼起来严丝合缝。 */

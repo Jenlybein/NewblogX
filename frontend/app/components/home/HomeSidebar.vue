@@ -317,6 +317,10 @@ const hasCards = computed(() => (props.sidebarCards?.length ?? 0) > 0);
     background-color: var(--color-hover-surface);
   }
 }
+
+.sidebar-card-row:active {
+  background-color: var(--color-bg-subtle);
+}
 </style>
 
 

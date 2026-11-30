@@ -147,7 +147,7 @@ describe("JellyAiPanel · 形态与无障碍", () => {
     wrapper.unmount();
   });
 
-  it("手机宽度下变成底部抽屉：移动端 class + 78vh 高 + 从底边中点生长", async () => {
+  it("手机宽度下变成底部抽屉：移动端 class + 从底边中点生长（高度由 78vh/78dvh 样式类控制）", async () => {
     const originalWidth = window.innerWidth;
     window.innerWidth = 480;
 
@@ -156,7 +156,8 @@ describe("JellyAiPanel · 形态与无障碍", () => {
       const panel = wrapper.find(".jelly-panel");
 
       expect(panel.classes()).toContain("jelly-panel--mobile");
-      expect(panel.attributes("style")).toContain("78vh");
+      // 高度由 .jelly-panel--mobile 提供 78vh → 78dvh 渐进增强，不再被内联 78vh 锁死。
+      expect(panel.attributes("style")).not.toContain("78vh");
       // 底部抽屉从底边中点升起（原点在底边中央），不是从右下角缩出来。
       expect(panel.attributes("style")).toContain("transform-origin: 50% 100%");
       wrapper.unmount();

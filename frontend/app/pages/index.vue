@@ -9,6 +9,7 @@ import HomePixelTrail from "~/components/home/HomePixelTrail.vue";
 import HomePinnedSection from "~/components/home/HomePinnedSection.vue";
 import HomeSidebar from "~/components/home/HomeSidebar.vue";
 import { useHomePageSources } from "~/composables/useHomePageSources";
+import { useMotionPreference } from "~/composables/useMotionPreference";
 import { useParallax } from "~/composables/useParallax";
 import { useSectionReveal } from "~/composables/useSectionReveal";
 import { BRAND, brandDescription, brandFullName } from "~/utils/brand";
@@ -86,13 +87,28 @@ const latestFailed = computed(() => Boolean(latestRequestError.value));
 // 改为「标题下发丝基线」的编辑部网格语言（见 ADR-0011「首页首屏例外」）。
 const { target: coverRevealTarget, revealStyle } = useSectionReveal();
 const { parallaxStyle } = useParallax();
+const { prefersReducedMotion } = useMotionPreference();
+
+function scrollFeedIntoView() {
+  if (typeof document === "undefined") return;
+  const feedSection = document.querySelector<HTMLElement>('[data-home-section="feed"]');
+  if (!feedSection) return;
+  if (feedSection.getBoundingClientRect().top < 0) {
+    feedSection.scrollIntoView({
+      behavior: prefersReducedMotion.value ? "auto" : "smooth",
+      block: "start",
+    });
+  }
+}
 
 async function handlePreviousLatestPage() {
   await latestPager.goToPreviousPage();
+  scrollFeedIntoView();
 }
 
 async function handleNextLatestPage() {
   await latestPager.goToNextPage();
+  scrollFeedIntoView();
 }
 
 async function handleRetryLatest() {
@@ -199,6 +215,9 @@ async function handleRetryLatest() {
               class="mt-6 flex flex-wrap items-center justify-end gap-3 border-t border-line-faint pt-3 text-sm text-ink-muted"
               data-role="feed-pager"
             >
+              <span class="text-xs text-ink-muted tabular-nums" data-role="feed-page-indicator">
+                第 {{ latestPage }} 页
+              </span>
               <div class="flex items-center gap-3 blueprint-actions">
                 <NButton quaternary :disabled="!latestHasPrevious" @click="handlePreviousLatestPage">上一页</NButton>
                 <NButton

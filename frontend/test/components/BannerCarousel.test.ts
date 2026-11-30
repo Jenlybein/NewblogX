@@ -609,3 +609,76 @@ describe("BannerCarousel：预载下一张", () => {
     wrapper.unmount();
   });
 });
+
+describe("BannerCarousel：水平滑动手势", () => {
+  function dispatchSwipe(
+    el: Element,
+    from: { x: number; y: number },
+    to: { x: number; y: number },
+  ) {
+    el.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        pointerId: 1,
+        button: 0,
+        clientX: from.x,
+        clientY: from.y,
+      }),
+    );
+    el.dispatchEvent(
+      new PointerEvent("pointerup", {
+        bubbles: true,
+        pointerId: 1,
+        button: 0,
+        clientX: to.x,
+        clientY: to.y,
+      }),
+    );
+  }
+
+  it("左滑切下一张，右滑切上一张", async () => {
+    const wrapper = mount(BannerCarousel, {
+      props: { banners: banners as never, autoPlayInterval: 0 },
+      global: { stubs: { NuxtLink: NuxtLinkStub } },
+    });
+
+    const photo = wrapper.get(".banner-photo").element;
+    dispatchSwipe(photo, { x: 200, y: 100 }, { x: 130, y: 105 });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get(".banner-stage img").attributes("src")).toContain("b2.png");
+
+    dispatchSwipe(photo, { x: 130, y: 100 }, { x: 210, y: 102 });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get(".banner-stage img").attributes("src")).toContain("b1.png");
+
+    wrapper.unmount();
+  });
+
+  it("以纵向滚动为主的手势不切图", async () => {
+    const wrapper = mount(BannerCarousel, {
+      props: { banners: banners as never, autoPlayInterval: 0 },
+      global: { stubs: { NuxtLink: NuxtLinkStub } },
+    });
+
+    const photo = wrapper.get(".banner-photo").element;
+    dispatchSwipe(photo, { x: 200, y: 100 }, { x: 170, y: 190 });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get(".banner-stage img").attributes("src")).toContain("b1.png");
+
+    wrapper.unmount();
+  });
+
+  it("单张轮播忽略水平滑动", async () => {
+    const wrapper = mount(BannerCarousel, {
+      props: { banners: banners.slice(0, 1) as never, autoPlayInterval: 0 },
+      global: { stubs: { NuxtLink: NuxtLinkStub } },
+    });
+
+    const photo = wrapper.get(".banner-photo").element;
+    dispatchSwipe(photo, { x: 200, y: 100 }, { x: 120, y: 100 });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get(".banner-stage img").attributes("src")).toContain("b1.png");
+
+    wrapper.unmount();
+  });
+});

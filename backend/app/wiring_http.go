@@ -55,31 +55,33 @@ func WireHTTP(infra *Infra, lc *Lifecycle) error {
 		Verifier: authVerifier{},
 	}
 
+	handlers := router.Handlers{}
+
 	// captcha 链路：图片验证码改由 internal/platform/captcha 提供。
-	WireCaptcha(infra, captchaStore)
+	handlers.Captcha = WireCaptcha(infra, captchaStore)
 
 	// media 链路：图片能力改由 internal/media + platform/storage 提供。
-	WireMedia(infra)
+	handlers.Image = WireMedia(infra)
 
 	// 图片展示派生（ADR-0034）：必须在各业务模块装配**之前** ——
 	// 文章 / 站点 / 用户 / 私信 / 媒体的处理器都要在构造时拿到它。
 	WireImageDisplay(infra)
 
 	// site 链路：站点配置与轮播图改由 internal/site 提供。
-	WireSite(infra)
+	handlers.Site = WireSite(infra)
 
 	// 内容过滤链路（票 396）：引擎已在 InitRuntimeServices 里按词表构建，
 	// 这里只把「关键词风险」读面的处理器注入路由树。
-	WireFilter(infra)
+	handlers.Filter = WireFilter(infra)
 
 	// article 链路：启动时注入处理器。旧实现已删除，这是唯一路径。
-	WireArticle(infra)
+	handlers.Article = WireArticle(infra)
 
 	// user + auth 链路：认证路由改由 internal/auth 提供。
-	WireUser(infra)
+	handlers.Auth, handlers.User = WireUser(infra)
 
 	// comment 链路：路由改由 internal/comment 提供。
-	WireComment(infra)
+	handlers.Comment = WireComment(infra)
 
 	// 关键词风险的处置写端口（票 398）：必须在文章 / 评论 / 用户三个模块装配
 	// **之后** —— 处置要复用它们各自那一份用例服务，不能另建一份。
@@ -87,22 +89,21 @@ func WireHTTP(infra *Infra, lc *Lifecycle) error {
 
 	// notification 链路：站内信与全局公告改由 internal/notification 提供。
 	// 必须早于 outbox：中继的订阅者要靠它发通知。
-	WireNotification(infra)
+	handlers.Notification = WireNotification(infra)
 
 	// 违规计分（ADR-0035）：必须在 media / filter / user / notification 都就绪之后 ——
 	// 它要把三个模块的窄接口接成"记分 → 处罚 → 通知"这条链。
-	WireModeration(infra)
+	_, handlers.Moderation = WireModeration(infra)
 
 	// search 链路：路由改由 internal/search 提供。
-	WireSearch(infra)
+	handlers.Search = WireSearch(infra)
 
 	// social 链路：关注关系改由 internal/social 提供。
-	WireSocial(infra)
+	handlers.Follow = WireSocial(infra)
 
 	// chat 链路：私信改由 internal/chat 提供。
-	// 处理器由模块装配后显式交给路由树（#280）：路由包不再持有私信包级变量。
+	// 所有处理器由模块装配后经 router.Handlers 显式交给路由树（ADR-0002 约束 6）。
 	chatModule := WireChat(infra)
-	handlers := router.Handlers{}
 	if chatModule != nil {
 		handlers.Chat = chatModule.Handler
 	}
@@ -113,11 +114,11 @@ func WireHTTP(infra *Infra, lc *Lifecycle) error {
 	WirePublishGate(infra, chatModule)
 
 	// ai 链路：AI 能力改由 internal/ai 提供。
-	WireAI(infra)
+	handlers.AI = WireAI(infra)
 
 	// analytics 链路：站点统计与日志查询改由 internal/analytics 提供。
 	// 必须在 WireUser 之后：用户列表的"最后登录"依赖同一份日志查询配置。
-	WireAnalytics(infra)
+	handlers.Analytics = WireAnalytics(infra)
 
 	srv, err := router.Run(opts, infra.Health, handlers)
 	if err != nil {

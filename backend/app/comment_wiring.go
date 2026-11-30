@@ -19,7 +19,6 @@ import (
 	filterdomain "myblogx/internal/filter/domain"
 	"myblogx/internal/kernel/ctype"
 	notificationapp "myblogx/internal/notification/app"
-	"myblogx/internal/platform/http/router"
 	"myblogx/internal/platform/idgen"
 	"myblogx/internal/platform/readmodel"
 	redis_service "myblogx/internal/platform/redis"
@@ -30,10 +29,10 @@ import (
 	userdomain "myblogx/internal/user/domain"
 )
 
-// WireComment 装配评论模块并注入路由处理器。
-func WireComment(infra *Infra) {
+// WireComment 装配评论模块并返回路由处理器。
+func WireComment(infra *Infra) *commenthttp.Handler {
 	if infra == nil {
-		return
+		return nil
 	}
 	repo := commentmysql.New(infra.DB)
 	redisOptions := redis_service.NewOptions(infra.Redis, infra.Logger)
@@ -56,7 +55,7 @@ func WireComment(infra *Infra) {
 		WithAccountDisposer(commentAccountDisposerBridge{users: infra.UserService})
 	// 挂到 Infra：关键词风险页的处置动作要复用**这一份**装配（票 398）。
 	infra.CommentService = svc
-	router.SetCommentHandler(commenthttp.NewHandler(svc))
+	return commenthttp.NewHandler(svc)
 }
 
 // RetireCommentExamining 把存量「审核中」评论一次性转成已删除（票 400）。

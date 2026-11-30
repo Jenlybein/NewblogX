@@ -4,24 +4,50 @@ package router
 
 import (
 	"errors"
+	"myblogx/internal/platform/captcha"
 	"myblogx/internal/platform/health"
 	"myblogx/internal/platform/safego"
 	"net"
 	"net/http"
 
+	aihttp "myblogx/internal/ai/adapter/http"
+	analyticshttp "myblogx/internal/analytics/adapter/http"
+	articlehttp "myblogx/internal/article/adapter/http"
+	authhttp "myblogx/internal/auth/adapter/http"
 	chathttp "myblogx/internal/chat/adapter/http"
+	commenthttp "myblogx/internal/comment/adapter/http"
+	filterhttp "myblogx/internal/filter/adapter/http"
+	mediahttp "myblogx/internal/media/adapter/http"
+	moderationhttp "myblogx/internal/moderation/adapter/http"
+	notificationhttp "myblogx/internal/notification/adapter/http"
 	"myblogx/internal/platform/http/middleware"
+	searchhttp "myblogx/internal/search/adapter/http"
+	sitehttp "myblogx/internal/site/adapter/http"
+	socialhttp "myblogx/internal/social/adapter/http"
+	userhttp "myblogx/internal/user/adapter/http"
 
 	"github.com/gin-gonic/gin"
 )
 
-// Handlers 是合成根显式交给路由树的模块处理器。
+// Handlers 是合成根显式交给路由树的全部模块处理器（ADR-0002 约束 6）。
 //
-// 目前只有私信模块走显式注入（#280）：私信处理器由 internal/chat.New 装配，
-// 合成根经这里传进来，路由包不再持有它的包级变量。
-// 其它模块仍是 xxxHandler + SetXxxHandler 的存量形态，本次不清（只清这一处）。
+// 所有模块处理器均由装配层构造后经这里显式传入，路由包不持有任何包级可变状态。
 type Handlers struct {
-	Chat *chathttp.Handler
+	Site         *sitehttp.Handler
+	Analytics    *analyticshttp.Handler
+	Image        *mediahttp.Handler
+	Captcha      *captcha.Handler
+	Filter       *filterhttp.Handler
+	Moderation   *moderationhttp.Handler
+	Auth         *authhttp.Handler
+	User         *userhttp.Handler
+	Article      *articlehttp.Handler
+	Comment      *commenthttp.Handler
+	Chat         *chathttp.Handler
+	Notification *notificationhttp.Handler
+	Follow       *socialhttp.Handler
+	Search       *searchhttp.Handler
+	AI           *aihttp.Handler
 }
 
 // NewEngine 组装完整路由树，但不监听端口。
@@ -48,29 +74,29 @@ func NewEngine(opts middleware.RuntimeOptions, registry *health.Registry, handle
 	nr := r.Group("/api")
 	nr.Use(mwRuntime.LogMiddleware)
 
-	SiteRouter(nr, mwRuntime)
-	LogRouter(nr, mwRuntime)
-	ImageRouter(nr, mwRuntime)
-	BannerRouter(nr, mwRuntime)
-	CaptchaRouter(nr)
+	SiteRouter(nr, mwRuntime, handlers.Site)
+	LogRouter(nr, mwRuntime, handlers.Analytics)
+	ImageRouter(nr, mwRuntime, handlers.Image)
+	BannerRouter(nr, mwRuntime, handlers.Site)
+	CaptchaRouter(nr, handlers.Captcha)
 
 	// 内容过滤（ADR-0032 / 票 396）：整段管理员专属，这一票只有只读列表。
-	ContentFilterRouter(nr, mwRuntime)
-	ModerationRouter(nr, mwRuntime)
+	ContentFilterRouter(nr, mwRuntime, handlers.Filter)
+	ModerationRouter(nr, mwRuntime, handlers.Moderation)
 
 	// 初始化路由紧邻那几个"还没有账号"的公开接口，
 	// 便于一眼看到"哪些接口是不需要登录的"。
-	SetupRouter(nr, mwRuntime)
-	UserRouter(nr, mwRuntime)
-	ArticleRouter(nr, mwRuntime)
-	CommentRouter(nr, mwRuntime)
+	SetupRouter(nr, mwRuntime, handlers.User)
+	UserRouter(nr, mwRuntime, handlers.Auth, handlers.User, handlers.Analytics)
+	ArticleRouter(nr, mwRuntime, handlers.Article)
+	CommentRouter(nr, mwRuntime, handlers.Comment)
 	ChatRouter(nr, mwRuntime, handlers.Chat)
-	SitemsgRouter(nr, mwRuntime)
-	GlobalNotifRouter(nr, mwRuntime)
-	FollowRouter(nr, mwRuntime)
-	SearchRouter(nr, mwRuntime)
-	AIRouter(nr, mwRuntime)
-	DataRouter(nr, mwRuntime)
+	SitemsgRouter(nr, mwRuntime, handlers.Notification)
+	GlobalNotifRouter(nr, mwRuntime, handlers.Notification)
+	FollowRouter(nr, mwRuntime, handlers.Follow)
+	SearchRouter(nr, mwRuntime, handlers.Search)
+	AIRouter(nr, mwRuntime, handlers.AI)
+	DataRouter(nr, mwRuntime, handlers.Analytics)
 
 	return r
 }

@@ -12,8 +12,6 @@ package router_test
 import (
 	"testing"
 
-	"github.com/gin-gonic/gin"
-
 	mw "myblogx/internal/platform/http/middleware"
 	"myblogx/internal/platform/http/router"
 )
@@ -36,10 +34,9 @@ var keptNamedOutlineOps = []string{
 }
 
 func TestRetiredSharedOutlineOpsAreGone(t *testing.T) {
-	gin.SetMode(gin.TestMode)
+	t.Parallel()
 
-	injectZeroHandlers()
-	engine := router.NewEngine(mw.RuntimeOptions{}, nil, injectZeroHandlers())
+	engine := router.NewEngine(mw.RuntimeOptions{}, nil, zeroHandlers())
 
 	registered := make(map[string]bool)
 	for _, rt := range engine.Routes() {

@@ -3,20 +3,17 @@ package router_test
 // 关键词风险端点的鉴权（ADR-0032 决策 7 / 票 396）。
 //
 // 这里只证明一件事：**匿名**请求到不了响应体。普通用户被 AdminMiddleware 挡住那条
-// 由 admin_gate_test.go 的注册级全量扫描覆盖（本端点已登记在 adminOnly 与
-// adminRouteTemplates 里），两处分工不同：
+// 由 admin_gate_test.go 的全量行为探针覆盖（本端点已登记在 adminRouteTemplates 里），
+// 两处分工不同：
 //   - 这里：未登录 → 鉴权失败（专属码 1003），不是 404、也不是"返回空列表"；
 //   - 那边：登录了但不是管理员 → 权限错误。
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/gin-gonic/gin"
 
 	mw "myblogx/internal/platform/http/middleware"
 	"myblogx/internal/platform/http/res"
@@ -25,10 +22,9 @@ import (
 
 // TestContentFilterHitsRejectsAnonymous 匿名读命中记录必须被鉴权层挡下。
 func TestContentFilterHitsRejectsAnonymous(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	gin.DefaultErrorWriter = io.Discard
+	t.Parallel()
 
-	engine := router.NewEngine(mw.RuntimeOptions{Verifier: userTokenVerifier{}}, nil, injectZeroHandlers())
+	engine := router.NewEngine(mw.RuntimeOptions{Verifier: userTokenVerifier{}}, nil, zeroHandlers())
 
 	// 刻意不带 Authorization：模拟未登录的浏览器直接打这个 URL。
 	req := httptest.NewRequest("GET", "/api/content-filter/hits", nil)

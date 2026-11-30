@@ -11,8 +11,6 @@ import (
 	"myblogx/internal/platform/http/middleware"
 	"myblogx/internal/platform/http/router"
 
-	chathttp "myblogx/internal/chat/adapter/http"
-
 	"github.com/gin-gonic/gin"
 )
 
@@ -38,9 +36,9 @@ func fetchReady(t *testing.T, engine *gin.Engine) (int, readyPayload) {
 // /health/ready 是这次事故的产物：river 死了但进程还活着的时候，
 // 必须有一处能返回 503，否则"发布成功但文章永远搜不到"只能靠人肉翻日志发现。
 func TestHealthReadyTurns503WhenComponentFails(t *testing.T) {
-	gin.SetMode(gin.TestMode)
+	t.Parallel()
 	registry := health.New()
-	engine := router.NewEngine(middleware.RuntimeOptions{}, registry, router.Handlers{Chat: &chathttp.Handler{}})
+	engine := router.NewEngine(middleware.RuntimeOptions{}, registry, zeroHandlers())
 
 	// 组件都在正常/未启用状态：就绪。
 	registry.Set("cdc_river", health.StateRunning, nil)
@@ -87,8 +85,8 @@ func TestHealthReadyTurns503WhenComponentFails(t *testing.T) {
 // 此时就绪检查必须仍然可用，且 components 是空数组而不是 null ——
 // 探针按数组解析，null 会让它的类型判断炸掉。
 func TestHealthReadyWithoutRegistry(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	engine := router.NewEngine(middleware.RuntimeOptions{}, nil, router.Handlers{Chat: &chathttp.Handler{}})
+	t.Parallel()
+	engine := router.NewEngine(middleware.RuntimeOptions{}, nil, zeroHandlers())
 
 	code, payload := fetchReady(t, engine)
 	if code != http.StatusOK {

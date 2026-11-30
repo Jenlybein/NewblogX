@@ -14,7 +14,6 @@ import (
 	"myblogx/internal/platform/cdc/imageref"
 	"myblogx/internal/platform/cdc/outboxrelay"
 	"myblogx/internal/platform/cdc/river"
-	"myblogx/internal/platform/http/router"
 	"myblogx/internal/platform/log/writer"
 	redis_service "myblogx/internal/platform/redis"
 	"myblogx/internal/platform/redis/redis_site"
@@ -35,20 +34,19 @@ func analyticsLogOptions(infra *Infra) clickhouse.Options {
 	}
 }
 
-// WireAnalytics 装配统计与日志查询模块，并注入路由处理器。
-func WireAnalytics(infra *Infra) {
+// WireAnalytics 装配统计与日志查询模块并返回路由处理器。
+func WireAnalytics(infra *Infra) *analyticshttp.Handler {
 	if infra == nil {
-		return
+		return nil
 	}
 	redisOptions := redis_service.NewOptions(infra.Redis, infra.Logger)
-	h := analyticshttp.NewHandler(
+	return analyticshttp.NewHandler(
 		analyticsLogOptions(infra),
 		analyticsmysql.NewStats(infra.DB),
 		&analyticsFlow{deps: redisOptions},
 		&analyticsDeadLetters{db: infra.DB},
 		&analyticsReplayer{svc: newDeadLetterReplayer(infra)},
 	)
-	router.SetAnalyticsHandler(h)
 }
 
 // newDeadLetterReplayer 组装"死信重投"的编排服务。

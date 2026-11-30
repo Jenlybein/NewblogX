@@ -12,7 +12,6 @@ import (
 	moderationapp "myblogx/internal/moderation/app"
 	moderationdomain "myblogx/internal/moderation/domain"
 	notificationapp "myblogx/internal/notification/app"
-	"myblogx/internal/platform/http/router"
 	userapp "myblogx/internal/user/app"
 )
 
@@ -31,9 +30,9 @@ var moderationService *moderationapp.Service
 //
 // 必须在 WireMedia / WireFilter / WireUser / WireNotification 之后调用：
 // 那些模块的服务要先存在。
-func WireModeration(infra *Infra) *moderationapp.Service {
+func WireModeration(infra *Infra) (*moderationapp.Service, *moderationhttp.Handler) {
 	if infra == nil || infra.UserService == nil {
-		return nil
+		return nil, nil
 	}
 
 	repo := moderationmysql.New(infra.DB, moderationIDs{})
@@ -46,7 +45,7 @@ func WireModeration(infra *Infra) *moderationapp.Service {
 	)
 
 	// 处理器：登录用户看自己的记录并申诉，管理员处置。
-	router.SetModerationHandler(moderationhttp.NewHandler(moderationService))
+	h := moderationhttp.NewHandler(moderationService)
 
 	// 申诉仓储（ADR-0035）：用户提交、管理员处置。
 	moderationService.SetAppeals(moderationmysql.NewAppealRepo(infra.DB, moderationIDs{}))
@@ -58,7 +57,7 @@ func WireModeration(infra *Infra) *moderationapp.Service {
 	if infra.Filter != nil {
 		infra.Filter.SetViolationRecorder(keywordViolationRecorder{moderation: moderationService})
 	}
-	return moderationService
+	return moderationService, h
 }
 
 // Moderation 返回装配好的计分服务（可能是 nil）。

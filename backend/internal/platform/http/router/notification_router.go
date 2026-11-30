@@ -7,25 +7,11 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// notificationHandler 由 app.WireNotification 在启动时注入。
-//
-// 站内信与全局公告共用一个处理器，所以变量放在这里而不是各自的文件里。
-var notificationHandler *notificationhttp.Handler
-
-// SetNotificationHandler 注入通知处理器。
-func SetNotificationHandler(h *notificationhttp.Handler) { notificationHandler = h }
-
-// mustNotificationHandler 取处理器，未注入直接 panic（与 article 一致）。
-func mustNotificationHandler() *notificationhttp.Handler {
-	if notificationHandler == nil {
-		panic("router: 通知处理器未注入（应在 app.WireNotification 中调用 SetNotificationHandler）")
-	}
-	return notificationHandler
-}
-
 // GlobalNotifRouter 注册全局公告路由。
-func GlobalNotifRouter(r *gin.RouterGroup, runtimeMw mw.Runtime) {
-	app := mustNotificationHandler()
+func GlobalNotifRouter(r *gin.RouterGroup, runtimeMw mw.Runtime, app *notificationhttp.Handler) {
+	if app == nil {
+		panic("router: 通知处理器未注入（应经 router.Handlers.Notification 显式传入）")
+	}
 
 	group := r.Group("global_notif")
 	authGroup := group.Group("", runtimeMw.AuthMiddleware)
@@ -40,8 +26,10 @@ func GlobalNotifRouter(r *gin.RouterGroup, runtimeMw mw.Runtime) {
 }
 
 // SitemsgRouter 注册站内信路由。
-func SitemsgRouter(r *gin.RouterGroup, runtimeMw mw.Runtime) {
-	app := mustNotificationHandler()
+func SitemsgRouter(r *gin.RouterGroup, runtimeMw mw.Runtime, app *notificationhttp.Handler) {
+	if app == nil {
+		panic("router: 通知处理器未注入（应经 router.Handlers.Notification 显式传入）")
+	}
 
 	group := r.Group("sitemsg")
 	authGroup := group.Group("", runtimeMw.AuthMiddleware)

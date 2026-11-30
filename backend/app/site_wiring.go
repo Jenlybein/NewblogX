@@ -12,7 +12,6 @@ import (
 	"myblogx/internal/kernel/ctype"
 	mediamysql "myblogx/internal/media/adapter/mysql"
 	sitecfg "myblogx/internal/platform/config"
-	"myblogx/internal/platform/http/router"
 	sitehttp "myblogx/internal/site/adapter/http"
 	sitemysql "myblogx/internal/site/adapter/mysql"
 	siteapp "myblogx/internal/site/app"
@@ -21,10 +20,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// WireSite 装配站点模块，并注入路由处理器。
-func WireSite(infra *Infra) {
+// WireSite 装配站点模块并返回路由处理器。
+func WireSite(infra *Infra) *sitehttp.Handler {
 	if infra == nil {
-		return
+		return nil
 	}
 	svc := siteapp.New(
 		sitemysql.NewBanner(infra.DB),
@@ -57,9 +56,9 @@ func WireSite(infra *Infra) {
 	svc.SetContentFilterChangedHook(func(contentFilter conf.ContentFilter) {
 		rebuildContentFilter(infra, contentFilter)
 	})
-	router.SetSiteHandler(sitehttp.NewHandler(svc, func(ip, userAgent string) {
+	return sitehttp.NewHandler(svc, func(ip, userAgent string) {
 		redis_site.SetFlow(redisOpts, ip, userAgent)
-	}, sitehttp.WithSidebar(sidebar), sitehttp.WithDisplay(ImageDisplay())))
+	}, sitehttp.WithSidebar(sidebar), sitehttp.WithDisplay(ImageDisplay()))
 }
 
 // siteImageResolver 把 media 模块的图片查询适配成站点模块的端口。

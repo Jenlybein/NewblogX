@@ -91,8 +91,7 @@ func newSitemsgRouterEngine() *gin.Engine {
 		nil,
 		testutil.Logger(),
 	)
-	router.SetNotificationHandler(notificationhttp.NewHandler(notificationSvc))
-	router.SitemsgRouter(apiGroup, runtimeMw)
+	router.SitemsgRouter(apiGroup, runtimeMw, notificationhttp.NewHandler(notificationSvc))
 	return r
 }
 
@@ -142,8 +141,7 @@ func TestSitemsgRouterPutConfBindsJSON(t *testing.T) {
 		nil,
 		testutil.Logger(),
 	)
-	router.SetNotificationHandler(notificationhttp.NewHandler(notificationSvc))
-	router.SitemsgRouter(apiGroup, runtimeMw)
+	router.SitemsgRouter(apiGroup, runtimeMw, notificationhttp.NewHandler(notificationSvc))
 
 	req := testutil.NewJSONRequest(http.MethodPut, "/api/sitemsg/conf", `{
 		"digg_notice_enabled": false,

@@ -9,25 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	aihttp "myblogx/internal/ai/adapter/http"
-	analyticshttp "myblogx/internal/analytics/adapter/http"
-	articlehttp "myblogx/internal/article/adapter/http"
-	authhttp "myblogx/internal/auth/adapter/http"
-	chathttp "myblogx/internal/chat/adapter/http"
-	commenthttp "myblogx/internal/comment/adapter/http"
-	filterhttp "myblogx/internal/filter/adapter/http"
-	mediahttp "myblogx/internal/media/adapter/http"
-	moderationhttp "myblogx/internal/moderation/adapter/http"
-	notificationhttp "myblogx/internal/notification/adapter/http"
-	"myblogx/internal/platform/captcha"
 	mw "myblogx/internal/platform/http/middleware"
 	"myblogx/internal/platform/http/router"
-	searchhttp "myblogx/internal/search/adapter/http"
-	sitehttp "myblogx/internal/site/adapter/http"
-	socialhttp "myblogx/internal/social/adapter/http"
-	userhttp "myblogx/internal/user/adapter/http"
-
-	"github.com/gin-gonic/gin"
 )
 
 // 本文件把"契约"和"真实路由表"钉在一起。
@@ -61,29 +44,10 @@ var allowNotInContract = map[string]string{
 
 // TestContractMatchesRoutes 校验 docs/swagger.json 与真实路由表一致。
 func TestContractMatchesRoutes(t *testing.T) {
-	gin.SetMode(gin.TestMode)
+	t.Parallel()
 
-	// 注入零值处理器：本测试只关心路由**注册**，任何 handler 方法都不会被调用。
-	// 不用 NewHandler 是因为它们会校验依赖非空（那属于 handler 自己的测试），
-	// 而这里正需要"没有依赖的处理器"。
-	router.SetSiteHandler(&sitehttp.Handler{})
-	router.SetAnalyticsHandler(&analyticshttp.Handler{})
-	router.SetImageHandler(&mediahttp.Handler{})
-	router.SetCaptchaHandler(&captcha.Handler{})
-	router.SetAuthHandler(&authhttp.Handler{})
-	router.SetUserHandler(&userhttp.Handler{})
-	router.SetArticleHandler(&articlehttp.Handler{})
-	router.SetCommentHandler(&commenthttp.Handler{})
-	router.SetNotificationHandler(&notificationhttp.Handler{})
-	router.SetFollowHandler(&socialhttp.Handler{})
-	router.SetSearchHandler(&searchhttp.Handler{})
-	router.SetAIHandler(&aihttp.Handler{})
-	router.SetFilterHandler(&filterhttp.Handler{})
-	// 违规计分与申诉（ADR-0035）：零值处理器，只参与路由注册校验。
-	router.SetModerationHandler(&moderationhttp.Handler{})
-
-	// 私信走显式注入（#280）：路由包不再持有它的包级变量。
-	engine := router.NewEngine(mw.RuntimeOptions{}, nil, router.Handlers{Chat: &chathttp.Handler{}})
+	// 传入全量零值处理器：本测试只关心路由**注册**，任何 handler 方法都不会被调用。
+	engine := router.NewEngine(mw.RuntimeOptions{}, nil, zeroHandlers())
 	routes := engine.Routes()
 	if len(routes) == 0 {
 		t.Fatal("路由表为空：装配路径没有注册任何路由")

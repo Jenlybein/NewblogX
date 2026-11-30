@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 
-	"myblogx/internal/platform/http/router"
 	"myblogx/internal/platform/readmodel"
 	socialhttp "myblogx/internal/social/adapter/http"
 	socialmysql "myblogx/internal/social/adapter/mysql"
@@ -18,10 +17,10 @@ import (
 // socialService 供 user/comment 模块读取关注关系。
 var socialService *socialapp.Service
 
-// WireSocial 装配社交模块并注入路由处理器。
-func WireSocial(infra *Infra) {
+// WireSocial 装配社交模块并返回路由处理器。
+func WireSocial(infra *Infra) *socialhttp.Handler {
 	if infra == nil {
-		return
+		return nil
 	}
 	svc := socialapp.New(
 		socialmysql.New(infra.DB),
@@ -31,7 +30,7 @@ func WireSocial(infra *Infra) {
 		infra.Logger,
 	)
 	socialService = svc
-	router.SetFollowHandler(socialhttp.NewHandler(svc))
+	return socialhttp.NewHandler(svc)
 }
 
 // followStatsBridge 更新 user_stat 的关注数/粉丝数。

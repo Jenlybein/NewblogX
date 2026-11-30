@@ -21,7 +21,6 @@ import (
 	filtermysql "myblogx/internal/filter/adapter/mysql"
 	filterapp "myblogx/internal/filter/app"
 	"myblogx/internal/platform/contentfilter"
-	"myblogx/internal/platform/http/router"
 
 	"fmt"
 )
@@ -82,12 +81,12 @@ func warnMissingCategories(infra *Infra, words []contentfilter.Word) {
 	infra.Logger.Warnf("%s", contentfilter.CategoryCoverageHint(missing))
 }
 
-// WireFilter 把关键词风险处理器注入路由树。
-func WireFilter(infra *Infra) {
+// WireFilter 构造关键词风险处理器供路由树显式注入。
+func WireFilter(infra *Infra) *filterhttp.Handler {
 	if infra == nil || infra.Filter == nil {
-		return
+		return nil
 	}
-	router.SetFilterHandler(filterhttp.NewHandler(infra.Filter))
+	return filterhttp.NewHandler(infra.Filter)
 }
 
 // WireFilterDisposer 把处置写端口接到内容过滤服务（票 398）。

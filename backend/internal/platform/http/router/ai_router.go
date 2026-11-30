@@ -7,18 +7,11 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// aiHandler 由 app.WireAI 在启动时注入。
-var aiHandler *aihttp.Handler
-
-// SetAIHandler 注入 AI 处理器。
-func SetAIHandler(h *aihttp.Handler) { aiHandler = h }
-
 // AIRouter 注册 AI 路由。
-func AIRouter(r *gin.RouterGroup, runtimeMw mw.Runtime) {
-	if aiHandler == nil {
-		panic("router: AI 处理器未注入（应在 app.WireAI 中调用 SetAIHandler）")
+func AIRouter(r *gin.RouterGroup, runtimeMw mw.Runtime, app *aihttp.Handler) {
+	if app == nil {
+		panic("router: AI 处理器未注入（应经 router.Handlers.AI 显式传入）")
 	}
-	app := aiHandler
 
 	group := r.Group("ai")
 	authGroup := group.Group("", runtimeMw.AuthMiddleware)

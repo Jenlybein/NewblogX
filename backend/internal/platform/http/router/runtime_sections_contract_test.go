@@ -26,6 +26,7 @@ var runtimeSectionNames = []string{
 }
 
 func TestRuntimeSectionsHaveNamedContract(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "docs", "swagger.json"))
 	if err != nil {
 		t.Fatalf("读取契约失败: %v", err)

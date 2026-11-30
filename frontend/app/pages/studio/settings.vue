@@ -7,12 +7,10 @@ import SettingsPrivacySection from "~/components/studio/SettingsPrivacySection.v
 import SettingsProfileSection from "~/components/studio/SettingsProfileSection.vue";
 import SettingsSecuritySection from "~/components/studio/SettingsSecuritySection.vue";
 import SettingsVisibilitySection from "~/components/studio/SettingsVisibilitySection.vue";
-import {
-  useAccountSettingsSession,
-  type SettingsActionResult,
-} from "~/composables/useAccountSettingsSession";
+import { useAccountSettingsSession } from "~/composables/useAccountSettingsSession";
 import {
   SETTINGS_SECTION_TABS,
+  notifySettingsResult,
   resolveSettingsSection,
 } from "~/utils/studioSettings";
 
@@ -31,30 +29,20 @@ const activeSection = computed(() => resolveSettingsSection(route.query.section)
 /** 并行拉取资料 / 消息偏好 / 标签选项（ADR-0016 约束 22：不串行阻塞）。 */
 await useAsyncData("studio-settings-initial", () => session.loadInitial());
 
-function notifyResult(result: SettingsActionResult) {
-  if (result.ok) {
-    message.success(result.message);
-  } else if (result.level === "warning") {
-    message.warning(result.message);
-  } else {
-    message.error(result.message);
-  }
-}
-
 async function handleSaveProfile() {
-  notifyResult(await session.saveProfile());
+  notifySettingsResult(message, await session.saveProfile());
 }
 
 async function handleSavePreference() {
-  notifyResult(await session.savePreference());
+  notifySettingsResult(message, await session.savePreference());
 }
 
 async function handleSaveVisibility() {
-  notifyResult(await session.saveVisibility());
+  notifySettingsResult(message, await session.saveVisibility());
 }
 
 async function handleSavePrivacy() {
-  notifyResult(await session.savePrivacy());
+  notifySettingsResult(message, await session.savePrivacy());
 }
 
 useSeoMeta({

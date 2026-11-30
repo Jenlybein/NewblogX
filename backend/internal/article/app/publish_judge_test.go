@@ -711,3 +711,170 @@ func TestSweepDeferredCompliance_EscalatesOnlyStaleWithoutPendingTask(t *testing
 		t.Fatalf("staleNoTask 应建 quota_deferred 任务，实际 %d 条", len(tasks))
 	}
 }
+
+// ── 8. 延迟重审回归：额度用尽 / AIFailureHold 次日重投必须真的重判 ──
+
+func TestPublishJudge_DeferredComplianceRejudgesOnRescheduledDelivery(t *testing.T) {
+	t.Parallel()
+
+	aiDown := errors.New("upstream 503")
+	deferModes := []struct {
+		name      string
+		action    string
+		firstErrs []error
+	}{
+		{
+			name:      "额度用尽延迟重审",
+			action:    siteconf.AIFailureManual,
+			firstErrs: []error{apperr.New(apperr.CodeAIDailyLimitExceeded)},
+		},
+		{
+			name:      "AIFailureHold延迟重审",
+			action:    siteconf.AIFailureHold,
+			firstErrs: []error{aiDown, aiDown},
+		},
+	}
+
+	nextDayVerdicts := []struct {
+		name           string
+		result         app.ComplianceResult
+		wantStatus     domain.Status
+		wantVis        domain.Visibility
+		wantTaskSource review.Source
+		wantRejectEvt  bool
+	}{
+		{
+			name:       "次日 clean → 放开为 Published + visible",
+			result:     app.ComplianceResult{Verdict: string(risk.VerdictClean), RiskLevel: 0},
+			wantStatus: domain.StatusPublished,
+			wantVis:    domain.VisibilityVisible,
+		},
+		{
+			name:           "次日 suspect → 保持审核中并建 model_suspect 人工任务",
+			result:         app.ComplianceResult{Verdict: string(risk.VerdictSuspect), RiskLevel: 1},
+			wantStatus:     domain.StatusExamining,
+			wantVis:        domain.VisibilityVisible,
+			wantTaskSource: review.Source(article_review_enum.SourceModelSuspect),
+		},
+		{
+			name:           "次日高置信 violation → 自动拒 + compliance 任务 + rejected 事件",
+			result:         app.ComplianceResult{Verdict: string(risk.VerdictViolation), RiskLevel: 2},
+			wantStatus:     domain.StatusRejected,
+			wantVis:        domain.VisibilityVisible,
+			wantTaskSource: review.Source(article_review_enum.SourceCompliance),
+			wantRejectEvt:  true,
+		},
+	}
+
+	for _, mode := range deferModes {
+		for _, tc := range nextDayVerdicts {
+			t.Run(mode.name+"/"+tc.name, func(t *testing.T) {
+				env := newJudgeEnv(t, app.PublishPolicy{
+					WritePolicy:         domain.OpenWritePolicy(),
+					ScoreEnabled:        false,
+					AIComplianceEnabled: true,
+					AIFailureAction:     mode.action,
+				})
+				env.compliance.errs = mode.firstErrs
+
+				// 第 1 次投递：进入延迟重审（StatusExamining + 无人工任务 + 返回次日重调度时间）。
+				deferred, outcome, err := env.submitAndDeliver(t)
+				if err != nil {
+					t.Fatalf("首次投递失败: %v", err)
+				}
+				if deferred.Status() != domain.StatusExamining {
+					t.Fatalf("延迟后状态应为 examining，实际 %s", deferred.Status())
+				}
+				if outcome.RescheduleAt == nil {
+					t.Fatal("延迟后必须返回 RescheduleAt")
+				}
+				tasks, _ := env.repos.FakeReviews().ListPendingByArticle(context.Background(), deferred.ID())
+				if len(tasks) != 0 {
+					t.Fatalf("延迟态不应有待处理人工任务，实际 %d 条", len(tasks))
+				}
+
+				// 模拟次日重投：重置合规替身返回新结论，再次调 JudgePendingPublish。
+				env.clock.Advance(24 * time.Hour)
+				env.compliance.calls = 0
+				env.compliance.errs = nil
+				env.compliance.results = []app.ComplianceResult{tc.result}
+
+				secondOutcome, err := env.svc.JudgePendingPublish(context.Background(), deferred.ID())
+				if err != nil {
+					t.Fatalf("次日重判失败: %v", err)
+				}
+				if secondOutcome.RescheduleAt != nil {
+					t.Fatalf("次日拿到结论后不应再重调度: %+v", secondOutcome)
+				}
+				if env.compliance.calls != 1 {
+					t.Fatalf("次日重判必须真正调用合规判定 1 次，实际 %d 次", env.compliance.calls)
+				}
+
+				stored, _ := env.repos.FakeArticles().Find(context.Background(), deferred.ID())
+				if stored.Status() != tc.wantStatus || stored.Visibility() != tc.wantVis {
+					t.Fatalf("次日落点期望 %s/%s，实际 %s/%s", tc.wantStatus, tc.wantVis, stored.Status(), stored.Visibility())
+				}
+				tasks, _ = env.repos.FakeReviews().ListPendingByArticle(context.Background(), deferred.ID())
+				if tc.wantTaskSource != "" {
+					if len(tasks) != 1 || tasks[0].Source() != tc.wantTaskSource {
+						t.Fatalf("期望 1 条 %s 任务，实际 %d 条", tc.wantTaskSource, len(tasks))
+					}
+				} else if len(tasks) != 0 {
+					t.Fatalf("clean 不应建人工任务，实际 %d 条", len(tasks))
+				}
+				if tc.wantRejectEvt {
+					names := env.repos.FakeOutbox().Names()
+					if len(names) == 0 || names[len(names)-1] != app.EventArticleRejected {
+						t.Fatalf("自动拒应发 article.rejected，实际 %v", names)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestPublishJudge_SkipsExaminingArticleWithPendingReviewTask(t *testing.T) {
+	t.Parallel()
+
+	env := newJudgeEnv(t, app.PublishPolicy{
+		WritePolicy:         domain.OpenWritePolicy(),
+		ScoreEnabled:        false,
+		AIComplianceEnabled: true,
+	})
+	now := env.clock.Now()
+	humanArticle := domain.Restore(domain.RestoreParams{
+		ID:         ctype.NewID(777),
+		AuthorID:   author,
+		Title:      "人工审核中的文章",
+		Content:    "正文",
+		Status:     domain.StatusExamining,
+		Visibility: domain.VisibilityVisible,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	})
+	env.repos.FakeArticles().Seed(humanArticle)
+	_ = env.repos.FakeReviews().Save(context.Background(), review.NewTask(review.NewTaskParams{
+		ID:            ctype.NewID(888),
+		ArticleID:     humanArticle.ID(),
+		AuthorID:      author,
+		ArticleTitle:  "人工审核中的文章",
+		PublishStatus: domain.StatusExamining,
+		Source:        review.Source(article_review_enum.SourceModelSuspect),
+		Now:           now,
+	}))
+
+	outcome, err := env.svc.JudgePendingPublish(context.Background(), humanArticle.ID())
+	if err != nil {
+		t.Fatalf("人工审核中的文章应安静跳过，实际报错: %v", err)
+	}
+	if outcome.RescheduleAt != nil {
+		t.Fatalf("不应重调度: %+v", outcome)
+	}
+	if env.compliance.calls != 0 {
+		t.Fatalf("已有待处理人工任务时绝不能重跑合规判定，实际调用 %d 次", env.compliance.calls)
+	}
+	stored, _ := env.repos.FakeArticles().Find(context.Background(), humanArticle.ID())
+	if stored.Status() != domain.StatusExamining {
+		t.Fatalf("状态不应改变，实际 %s", stored.Status())
+	}
+}

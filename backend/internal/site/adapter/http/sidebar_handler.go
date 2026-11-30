@@ -89,7 +89,7 @@ func (h *Handler) UpdateSidebarCards(c *gin.Context) {
 		})
 	}
 	if err := h.sidebar.ReplaceCards(c.Request.Context(), inputs); err != nil {
-		res.FailWithMsg(err.Error(), c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("右栏卡片已保存", c)

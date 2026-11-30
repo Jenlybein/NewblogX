@@ -79,7 +79,7 @@ func newArticleService(infra *Infra) *articleapp.Service {
 		qualityGatePort{},
 	).
 		WithPublishPolicy(effectivePublishPolicyReader{effective: infra.Effective}).
-		WithScoreEnsurer(aiScoreEnsurer{}).
+		WithScoreEnsurer(aiScoreEnsurer{ai: aiService}).
 		WithQualityFailureCounter(redisQualityFailureCounter{redis: infra.Redis}).
 		WithPublishNotifier(dedupPublishNotifier{infra: infra}).
 		WithJudgeLogger(judgeLoggerAdapter{logger: infra.Logger}).
@@ -92,7 +92,7 @@ func newArticleService(infra *Infra) *articleapp.Service {
 		svc.WithActivity(&articleActivity{opts: analyticsLogOptions(infra)})
 	}
 	if aiService != nil {
-		svc.WithComplianceChecker(aiComplianceChecker{infra: infra})
+		svc.WithComplianceChecker(aiComplianceChecker{infra: infra, ai: aiService})
 	}
 	return svc
 }

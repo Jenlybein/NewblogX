@@ -30,7 +30,7 @@ func (s *Service) recordViolation(ctx context.Context, image *domain.Image) {
 	}
 	if err := s.violations.RecordImageViolation(ctx, image.UserID, image.ID, image.ObjectKey); err != nil {
 		if s.logger != nil {
-			s.logger.Warnf("上报图片违规计分失败: image=%d user=%d err=%v", image.ID, image.UserID, err)
+			s.logger.Warnf("上报图片违规计分失败: image=%s user=%s err=%v", image.ID, image.UserID, err)
 		}
 	}
 }

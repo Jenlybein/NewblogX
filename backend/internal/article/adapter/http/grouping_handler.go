@@ -71,7 +71,7 @@ func (h *Handler) GroupTreeView(c *gin.Context) {
 	}
 	tree, err := h.svc.LoadGroupTree(c.Request.Context(), h.viewerOf(c), kind)
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(toGroupTreeResponse(tree), c)
@@ -104,7 +104,7 @@ func (h *Handler) GroupSaveView(c *gin.Context) {
 		Title:     cr.Title,
 	})
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(GroupNodeResponse{ID: ctype.ID(saved.ID()), Title: saved.Title(), Items: []GroupItemResponse{}}, c)
@@ -133,7 +133,7 @@ func (h *Handler) GroupDeleteView(c *gin.Context) {
 		OwnerKind: kind,
 		ID:        grouping.ID(cr.ID),
 	}); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("删除成功", c)
@@ -169,7 +169,7 @@ func (h *Handler) GroupOrderView(c *gin.Context) {
 		OwnerKind: kind,
 		Tree:      tree,
 	}); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("保存成功", c)
@@ -198,7 +198,7 @@ func (h *Handler) CollectionComposeView(c *gin.Context) {
 		Nodes:       toNamedOutlineInputs(body.Nodes),
 	})
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	var out CollectionOutlineTreeResponse
@@ -229,7 +229,7 @@ func (h *Handler) ProjectComposeView(c *gin.Context) {
 		Nodes:       toNamedOutlineInputs(body.Nodes),
 	})
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	var out ProjectOutlineTreeResponse
@@ -255,7 +255,7 @@ func (h *Handler) PublicGroupTreeView(c *gin.Context) {
 	}
 	tree, err := h.svc.PublicGroupTree(c.Request.Context(), kind)
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(toGroupTreeResponse(tree), c)

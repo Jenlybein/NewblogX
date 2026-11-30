@@ -37,7 +37,7 @@ func (h *Handler) CollectionOutlineTree(c *gin.Context) {
 	view, err := h.svc.NamedOutlineTree(c.Request.Context(), outline.OwnerCollection,
 		outline.ID(uri.ID), q.From, ctype.ID(q.ArticleID), h.onlyAdminAuthors(), h.viewerOf(c))
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	var out CollectionOutlineTreeResponse
@@ -66,7 +66,7 @@ func (h *Handler) SaveCollectionOutlineTree(c *gin.Context) {
 		Nodes:     toNamedOutlineInputs(cr.Nodes),
 	})
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	emitOutlineAudit(c, outline.OwnerCollection, outline.ID(uri.ID))
@@ -91,7 +91,7 @@ func (h *Handler) ProjectOutlineTree(c *gin.Context) {
 	view, err := h.svc.NamedOutlineTree(c.Request.Context(), outline.OwnerProject,
 		outline.ID(uri.ID), q.From, ctype.ID(q.ArticleID), h.onlyAdminAuthors(), h.viewerOf(c))
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	var out ProjectOutlineTreeResponse
@@ -120,7 +120,7 @@ func (h *Handler) SaveProjectOutlineTree(c *gin.Context) {
 		Nodes:     toNamedOutlineInputs(cr.Nodes),
 	})
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	emitOutlineAudit(c, outline.OwnerProject, outline.ID(uri.ID))

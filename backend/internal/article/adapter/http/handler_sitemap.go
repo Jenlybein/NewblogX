@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"myblogx/internal/article/app"
+	"myblogx/internal/platform/http/res"
 )
 
 // Sitemap 输出站点地图（sitemap.xml，#314 交付 1）。
@@ -34,7 +35,7 @@ import (
 func (h *Handler) Sitemap(c *gin.Context) {
 	entries, err := h.svc.Sitemap(c.Request.Context(), h.onlyAdminAuthors())
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 

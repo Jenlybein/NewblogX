@@ -123,7 +123,7 @@ func init() {
 		{CodeCategoryNotFound, ProtocolService, "分类不存在"},
 		{CodeTagNotFound, ProtocolService, "标签不存在"},
 		{CodeTagDisabled, ProtocolService, "标签不存在或已停用"},
-		{CodeTagInUse, ProtocolService, "该标签已有文章在用，请改用停用"},
+		{CodeTagInUse, ProtocolValidation, "该标签已有文章在用，请改用停用"},
 		{CodeTagOrderMismatch, ProtocolService, "排序列表与当前标签不一致，请刷新后重试"},
 
 		// 收藏

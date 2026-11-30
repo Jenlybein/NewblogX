@@ -197,6 +197,7 @@ export async function useStudioArticle(deps: StudioArticleDeps) {
       message.success("封面上传成功");
     },
     onPendingAudit: (outcome) => {
+      clearLocalCoverPreview();
       coverError.value = "";
       message.info(outcome.message);
     },

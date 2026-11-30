@@ -109,6 +109,15 @@ func (s *Service) demotePendingForQuality(
 		if err != nil {
 			return err
 		}
+		if a.Status() == domain.StatusExamining {
+			hasPending, err := hasPendingReviewTask(ctx, r, articleID)
+			if err != nil {
+				return err
+			}
+			if hasPending {
+				return nil
+			}
+		}
 		now := s.clock.Now()
 		if err := a.DemoteForQuality(now); err != nil {
 			if errors.Is(err, domain.ErrInvalidTransition) {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   buildPrivacyUpdatePayload,
@@ -6,6 +6,7 @@ import {
   buildVisibilityUpdatePayload,
   maskEmail,
   maskPhone,
+  notifySettingsResult,
   resolveSettingsSection,
   type ProfileFormForUpdate,
 } from "~/utils/studioSettings";
@@ -132,5 +133,24 @@ describe("账号设置辅助函数：脱敏与分栏解析", () => {
     expect(resolveSettingsSection("moderation")).toBe("moderation");
     expect(resolveSettingsSection("unknown")).toBe("profile");
     expect(resolveSettingsSection(undefined)).toBe("profile");
+  });
+
+  it("notifySettingsResult 按成功 / 警告 / 错误分别分发到对应消息方法", () => {
+    const notifier = {
+      success: vi.fn(),
+      warning: vi.fn(),
+      error: vi.fn(),
+    };
+
+    notifySettingsResult(notifier, { ok: true, message: "保存成功" });
+    notifySettingsResult(notifier, { ok: false, level: "warning", message: "请先补全字段" });
+    notifySettingsResult(notifier, { ok: false, level: "error", message: "网络异常" });
+
+    expect(notifier.success).toHaveBeenCalledTimes(1);
+    expect(notifier.success).toHaveBeenCalledWith("保存成功");
+    expect(notifier.warning).toHaveBeenCalledTimes(1);
+    expect(notifier.warning).toHaveBeenCalledWith("请先补全字段");
+    expect(notifier.error).toHaveBeenCalledTimes(1);
+    expect(notifier.error).toHaveBeenCalledWith("网络异常");
   });
 });

@@ -33,7 +33,7 @@ import (
 func (h *Handler) HotTops(c *gin.Context) {
 	cards, err := h.svc.ListHotTopCards(c.Request.Context(), h.onlyAdminAuthors())
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	out := make([]ArticleHotTopCardResponse, 0, len(cards))
@@ -65,7 +65,7 @@ func (h *Handler) HotTops(c *gin.Context) {
 func (h *Handler) AdminHotTops(c *gin.Context) {
 	items, err := h.svc.ListHotTopItems(c.Request.Context(), h.viewerOf(c))
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	out := make([]ArticleHotTopAdminItem, 0, len(items))
@@ -122,7 +122,7 @@ func (h *Handler) toggleHotTop(c *gin.Context, id ctype.ID, remove bool) {
 		ArticleID: articleID,
 		Remove:    remove,
 	}); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 
@@ -156,7 +156,7 @@ func (h *Handler) ReplaceHotTopOrder(c *gin.Context) {
 		ids = append(ids, domain.ArticleID(id))
 	}
 	if err := h.svc.ReplaceHotTopOrder(c.Request.Context(), h.viewerOf(c), ids); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	h.audit(c, "article_hot_top_order", "", true, "热门置顶排序")

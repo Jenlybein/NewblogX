@@ -35,7 +35,7 @@ func (h *Handler) Collections(c *gin.Context) {
 	cards, total, err := h.svc.ListCollectionCards(c.Request.Context(),
 		h.onlyAdminAuthors(), domain.Page{Offset: pageOffset(cr.Page, cr.Limit), Limit: cr.Limit})
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 
@@ -70,7 +70,7 @@ func (h *Handler) CollectionDetail(c *gin.Context) {
 	detail, err := h.svc.CollectionDetail(c.Request.Context(), collection.ID(cr.ID),
 		h.viewerOf(c), h.onlyAdminAuthors())
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 
@@ -104,7 +104,7 @@ func (h *Handler) CollectionDetail(c *gin.Context) {
 func (h *Handler) AdminCollections(c *gin.Context) {
 	cards, err := h.svc.ListAdminCollectionCards(c.Request.Context(), h.viewerOf(c))
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 
@@ -145,7 +145,7 @@ func (h *Handler) CreateCollection(c *gin.Context) {
 		Displayed:   cr.Displayed,
 	})
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	h.audit(c, "collection_create", ctype.ID(id), true, "新建合集")
@@ -176,7 +176,7 @@ func (h *Handler) UpdateCollection(c *gin.Context) {
 		Description:  cr.Description,
 		Cover:        cr.Cover,
 	}); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	h.audit(c, "collection_update", uri.ID, true, "改合集")
@@ -201,7 +201,7 @@ func (h *Handler) DeleteCollection(c *gin.Context) {
 		Actor:        h.viewerOf(c),
 		CollectionID: collection.ID(uri.ID),
 	}); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	h.audit(c, "collection_delete", uri.ID, true, "删合集")
@@ -228,7 +228,7 @@ func (h *Handler) SetCollectionDisplay(c *gin.Context) {
 		CollectionID: collection.ID(uri.ID),
 		Displayed:    cr.Displayed,
 	}); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	h.audit(c, "collection_display", uri.ID, true, "切换合集展示")

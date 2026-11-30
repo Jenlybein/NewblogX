@@ -46,7 +46,7 @@ func (h *Handler) SaveCategory(c *gin.Context) {
 	cr := middleware.GetBindJson[CategoryRequest](c)
 
 	if _, err := h.svc.SaveCategory(c.Request.Context(), h.viewerOf(c), domain.CategoryID(cr.ID), cr.Title); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	h.audit(c, "category_save", "", true, "保存分类")
@@ -71,7 +71,7 @@ func (h *Handler) DeleteCategories(c *gin.Context) {
 		ids = append(ids, id)
 	}
 	if _, err := h.svc.DeleteCategories(c.Request.Context(), h.viewerOf(c), ids); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	h.audit(c, "category_delete", "", true, "删除分类")
@@ -97,7 +97,7 @@ func (h *Handler) CategoryOptions(c *gin.Context) {
 func (h *Handler) listCategories(c *gin.Context, userID ctype.ID) {
 	list, err := h.svc.ListCategories(c.Request.Context(), h.viewerOf(c), domain.UserID(userID))
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	items := make([]CategoryListItem, 0, len(list))
@@ -146,7 +146,7 @@ func (h *Handler) TagOptions(c *gin.Context) {
 func (h *Handler) listTags(c *gin.Context, includeDisabled bool) {
 	list, err := h.svc.ListTags(c.Request.Context(), h.viewerOf(c), includeDisabled)
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	items := make([]TagListItem, 0, len(list))
@@ -186,7 +186,7 @@ func (h *Handler) SaveTag(c *gin.Context) {
 		Description: cr.Description,
 		Enabled:     cr.IsEnabled,
 	}); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	h.audit(c, "tag_save", "", true, "保存标签")
@@ -211,7 +211,7 @@ func (h *Handler) DeleteTags(c *gin.Context) {
 		ids = append(ids, id)
 	}
 	if _, err := h.svc.DeleteTags(c.Request.Context(), h.viewerOf(c), ids); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	h.audit(c, "tag_delete", "", true, "删除标签")
@@ -240,7 +240,7 @@ func (h *Handler) ReplaceTagSortOrder(c *gin.Context) {
 		ids = append(ids, domain.TagID(id))
 	}
 	if err := h.svc.ReplaceTagSortOrder(c.Request.Context(), h.viewerOf(c), ids); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	// 批量换序没有单一目标：目标 ID 留空，不能把资源名 "tags" 当 ID 写进审计。
@@ -275,7 +275,7 @@ func (h *Handler) Folders(c *gin.Context) {
 	}
 	list, err := h.svc.ListFolders(c.Request.Context(), viewer, target, articleID)
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	items := make([]FavoriteListItem, 0, len(list))
@@ -317,7 +317,7 @@ func (h *Handler) SaveFolder(c *gin.Context) {
 		Cover:    cr.Cover,
 		Abstract: cr.Abstract,
 	}); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	h.audit(c, "favorite_folder_save", "", true, "保存收藏夹")
@@ -342,7 +342,7 @@ func (h *Handler) DeleteFolders(c *gin.Context) {
 		ids = append(ids, id)
 	}
 	if _, err := h.svc.DeleteFolders(c.Request.Context(), h.viewerOf(c), ids); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	h.audit(c, "favorite_folder_delete", "", true, "删除收藏夹")
@@ -366,7 +366,7 @@ func (h *Handler) FavoriteItems(c *gin.Context) {
 	items, total, err := h.svc.ListFavoriteItems(c.Request.Context(), h.viewerOf(c),
 		favorite.ID(cr.FavorID), domain.Page{Offset: offset, Limit: cr.Limit}, h.onlyAdminAuthors())
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	list := make([]FavoriteArticleListItem, 0, len(items))
@@ -409,7 +409,7 @@ func (h *Handler) SaveFavorite(c *gin.Context) {
 		FolderID:  favorite.ID(cr.FavorID),
 	})
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	h.audit(c, "article_favorite", domain.ArticleID(cr.ArticleID), true, "收藏文章")
@@ -501,7 +501,7 @@ func (h *Handler) Tops(c *gin.Context) {
 	}
 	cards, err := h.svc.ListTopCards(c.Request.Context(), target)
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	out := make([]ArticleTopCardResponse, 0, len(cards))
@@ -603,7 +603,7 @@ func (h *Handler) History(c *gin.Context) {
 		Limit:   cr.Limit,
 	}, h.onlyAdminAuthors())
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	list := make([]ArticleViewHistoryItem, 0, len(page.Records))
@@ -661,7 +661,7 @@ func parseViewHistoryCursor(rawTime, rawID string) (*viewhistory.Cursor, error) 
 // @Router /articles/history/all [delete]
 func (h *Handler) ClearHistory(c *gin.Context) {
 	if err := h.svc.ClearViewHistory(c.Request.Context(), h.viewerOf(c)); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	h.audit(c, "view_history_clear", "", true, "清空浏览历史")
@@ -686,7 +686,7 @@ func (h *Handler) RemoveHistory(c *gin.Context) {
 		ids = append(ids, id)
 	}
 	if err := h.svc.RemoveViewHistory(c.Request.Context(), h.viewerOf(c), ids); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	h.audit(c, "view_history_delete", "", true, "删除浏览历史")
@@ -726,7 +726,7 @@ func (h *Handler) ReviewTasks(c *gin.Context) {
 	tasks, total, err := h.svc.ListReviewTasks(c.Request.Context(), h.viewerOf(c), status, sortBy,
 		h.svc.QualityGatePolicy(), domain.Page{Offset: pageOffset(cr.Page, cr.Limit), Limit: cr.Limit})
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 
@@ -752,7 +752,7 @@ func (h *Handler) ReviewTaskContent(c *gin.Context) {
 	uri := middleware.GetBindUri[kernel.IDRequest](c)
 	content, err := h.svc.ReviewTaskContent(c.Request.Context(), h.viewerOf(c), ctype.NewID(uri.ID.Uint64()))
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(ArticleReviewTaskContentResponse{Content: content}, c)
@@ -778,7 +778,7 @@ func (h *Handler) HandleReviewTask(c *gin.Context) {
 	// 只会让"哪些值算合法"多一处手抄的清单。用例层在开事务之前就返回错误码，
 	// 所以空原因同样进不了事务。
 	if _, err := h.svc.HandleReviewTask(c.Request.Context(), h.viewerOf(c), uri.ID, approve, cr.ReasonCode, cr.Reason, h.svc.QualityGatePolicy()); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	h.audit(c, "article_review_handle", "", true, "处理审核任务")
@@ -803,7 +803,7 @@ func (h *Handler) BatchHandleReviewTasks(c *gin.Context) {
 	result, err := h.svc.BatchHandleReviewTasks(
 		c.Request.Context(), h.viewerOf(c), cr.IDs, approve, cr.ReasonCode, cr.Reason, h.svc.QualityGatePolicy())
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 
@@ -839,7 +839,7 @@ func (h *Handler) AuthorInfo(c *gin.Context) {
 	// 不暴露邮箱等敏感信息（旧实现同样只返回这些）。
 	profile, err := h.svc.AuthorProfile(c.Request.Context(), domain.UserID(cr.AuthorID))
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	if profile.ID.IsZero() {

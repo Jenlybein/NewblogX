@@ -189,13 +189,13 @@ func (i *Images) IDsByURLs(_ context.Context, urls []string) (map[string]uint64,
 	return out, nil
 }
 
-// Runtime 是运行时配置的内存实现（仅 2 个方法，与 domain.RuntimeConfig 对齐）。
+// Runtime 是运行时配置的内存实现（仅 2 个方法，与 app.RuntimeConfig 对齐）。
 type Runtime struct {
 	mu  sync.Mutex
 	cfg config.RuntimeConfig
 }
 
-var _ domain.RuntimeConfig = (*Runtime)(nil)
+var _ app.RuntimeConfig = (*Runtime)(nil)
 
 // NewRuntime 构造初始配置。
 //

@@ -79,28 +79,6 @@ func (h *Handler) onlyAdminAuthors() bool {
 	return h.effective.OnlyAdminAuthors()
 }
 
-// fail 统一错误出口：把领域错误码翻成 HTTP 响应。
-//
-// 不区分"不存在"与"无权"：两者在 domain 里本来就合并成 ErrArticleNotFound，
-// 防止用响应差异探测他人草稿。
-//
-// 「质量不达标」是唯一的例外：它是一次**带数据的业务拒绝**——错误码仍由
-// apperr 一处映射（前端按码分支），而分数 / 差额 / 问题列表是动态数据，
-// 塞进错误码文案表是不可能的，只能走 data（票 306 / ADR-0023）。
-func (h *Handler) fail(c *gin.Context, err error) {
-	switch {
-	case err == nil:
-		res.FailWithMsg("操作失败", c)
-	default:
-		var details *app.QualityRejectionDetails
-		if errors.As(err, &details) {
-			res.FailWithData(details, apperr.Message(apperr.CodeArticleQualityRejected), c)
-			return
-		}
-		res.FailWithMsg(err.Error(), c)
-	}
-}
-
 // ── 详情 ──
 
 // Detail 查询文章详情。
@@ -116,7 +94,7 @@ func (h *Handler) Detail(c *gin.Context) {
 
 	view, err := h.svc.Detail(c.Request.Context(), cr.ID, h.viewerOf(c), h.onlyAdminAuthors())
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(h.toDetailResponse(c.Request.Context(), h.viewer(c), view), c)
@@ -146,7 +124,7 @@ func (h *Handler) Create(c *gin.Context) {
 
 	coverURL, coverImageID, err := h.resolveCover(c.Request.Context(), cr.CoverImageID)
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 
@@ -163,7 +141,12 @@ func (h *Handler) Create(c *gin.Context) {
 		Visibility:     domain.Visibility(cr.VisibilityStatus),
 	})
 	if err != nil {
-		h.fail(c, err)
+		var details *app.QualityRejectionDetails
+		if errors.As(err, &details) {
+			res.FailWithData(details, apperr.Message(apperr.CodeArticleQualityRejected), c)
+			return
+		}
+		res.Fail(err, c)
 		return
 	}
 
@@ -211,7 +194,7 @@ func (h *Handler) Update(c *gin.Context) {
 	if cr.CoverImageID != nil && h.images != nil {
 		url, err := h.images.ResolveImageURLByID(c.Request.Context(), *cr.CoverImageID)
 		if err != nil {
-			h.fail(c, err)
+			res.Fail(err, c)
 			return
 		}
 		cover = &url
@@ -250,7 +233,12 @@ func (h *Handler) Update(c *gin.Context) {
 		TargetStatus:   target,
 	})
 	if err != nil {
-		h.fail(c, err)
+		var details *app.QualityRejectionDetails
+		if errors.As(err, &details) {
+			res.FailWithData(details, apperr.Message(apperr.CodeArticleQualityRejected), c)
+			return
+		}
+		res.Fail(err, c)
 		return
 	}
 
@@ -286,7 +274,7 @@ func (h *Handler) Remove(c *gin.Context) {
 		Actor:     h.viewerOf(c),
 		ArticleID: uri.ID,
 	}); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	h.audit(c, "article_delete", uri.ID, true, "删除文章")
@@ -341,7 +329,7 @@ func (h *Handler) AdminVisibility(c *gin.Context) {
 		next = domain.VisibilityVisible
 	}
 	if _, err := h.svc.SetVisibility(c.Request.Context(), h.viewerOf(c), domain.ArticleID(uri.ID), next); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	h.audit(c, "article_admin_visibility", domain.ArticleID(uri.ID), true, "设置文章可见性")
@@ -372,7 +360,7 @@ func (h *Handler) ForceDemote(c *gin.Context) {
 
 	viewer := h.viewerOf(c)
 	if err := h.svc.ForceDemote(c.Request.Context(), domain.ArticleID(uri.ID), viewer.UserID, cr.Reason); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	h.audit(c, "article_force_demote", domain.ArticleID(uri.ID), true, "强制退回草稿")
@@ -397,7 +385,7 @@ func (h *Handler) Visit(c *gin.Context) {
 	cr := middleware.GetBindJson[ArticleViewCountRequest](c)
 
 	if err := h.svc.RecordView(c.Request.Context(), domain.ArticleID(cr.ArticleID), h.viewerOf(c)); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithMsg("记录成功", c)
@@ -428,7 +416,7 @@ func (h *Handler) Digg(c *gin.Context) {
 		Liked:     cr.Liked != nil && *cr.Liked,
 	})
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(ArticleDiggResponse{IsDigg: result.IsDigg, DiggCount: result.DiggCount}, c)

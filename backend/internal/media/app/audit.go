@@ -22,7 +22,7 @@ func (s *Service) CensorNow(ctx context.Context, image *domain.Image) error {
 	suggestion, err := s.storage.Censor(ctx, image.Bucket, image.ObjectKey)
 	if err != nil {
 		if s.logger != nil {
-			s.logger.Warnf("主动审核失败（图保持待审核）: image=%d key=%s err=%v",
+			s.logger.Warnf("主动审核失败（图保持待审核）: image=%s key=%s err=%v",
 				image.ID, image.ObjectKey, err)
 		}
 		return err
@@ -97,7 +97,7 @@ func (s *Service) SweepAuditTimeout(ctx context.Context, beforeUnix int64) (int,
 		changed, err := s.applyTransition(ctx, &image, domain.StatusReviewing, domain.AuditSourceTimeout)
 		if err != nil {
 			if s.logger != nil {
-				s.logger.Warnf("超时转人工失败: image=%d err=%v", image.ID, err)
+				s.logger.Warnf("超时转人工失败: image=%s err=%v", image.ID, err)
 			}
 			continue
 		}

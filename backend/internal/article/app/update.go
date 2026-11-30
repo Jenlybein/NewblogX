@@ -10,10 +10,11 @@ import (
 //
 // 规范顺序（统一走 submitPipeline）：
 //  1. 只读校验归属与站点写作开关（在内容过滤之前：非作者不触发过滤与违规记录，同时防探测）；
-//  2. 过滤本次实际修改的文本字段；
-//  3. 基于过滤后文本在内存计算更新意图（与写事务共用 resolveUpdateIntent）；
-//  4. 事务外完成账号闸门、配额预占、同步风险扫描与同步质量闸门；
-//  5. 写事务重读文章，走统一纯落点表 resolveSubmitLanding 落库与发事件。
+//  2. 提交类更新先过账号闸门 EnsureCanPublish（在内容过滤之前：禁言 / 封禁作者不触发过滤与违规计分）；
+//  3. 过滤本次实际修改的文本字段；
+//  4. 基于过滤后文本在内存计算更新意图（与写事务共用 resolveUpdateIntent）；
+//  5. 事务外完成配额预占、同步风险扫描与同步质量闸门；
+//  6. 写事务重读文章，走统一纯落点表 resolveSubmitLanding 落库与发事件。
 func (s *Service) Update(ctx context.Context, cmd UpdateArticleCmd) (*UpdateResult, error) {
 	policy := s.publishPolicyForUpdate(cmd)
 
@@ -37,7 +38,21 @@ func (s *Service) Update(ctx context.Context, cmd UpdateArticleCmd) (*UpdateResu
 		return nil, err
 	}
 
-	// 2. 内容过滤：只过滤本次实际要改的非 nil 字段。
+	// 2. 提交类更新在过滤之前先过账号闸门：禁言 / 封禁作者提交自己的文章不得触发
+	//    content_filter_hit 落库或违规计分（在归属校验之后，保留防探测顺序）。
+	preFilterArticle := *baseArticle
+	preFlags, err := preFilterArticle.ApplyEdit(editPatchFromCmd(cmd), s.clock.Now())
+	if err != nil {
+		return nil, err
+	}
+	preIntent := resolveUpdateIntent(&preFilterArticle, preFlags, cmd.TargetStatus, policy.SkipExamining)
+	if preIntent.IsSubmit && s.publishGate != nil {
+		if err := s.publishGate.EnsureCanPublish(ctx, cmd.Actor.UserID); err != nil {
+			return nil, err
+		}
+	}
+
+	// 3. 内容过滤：只过滤本次实际要改的非 nil 字段。
 	filteredCount := 0
 	hits := hitFacts{}
 	if cmd.Title != nil {
@@ -53,19 +68,25 @@ func (s *Service) Update(ctx context.Context, cmd UpdateArticleCmd) (*UpdateResu
 		cmd.Content, filteredCount, hits.Block, hits.Watch = &masked, filteredCount+count, hits.Block || hit.Block, hits.Watch || hit.Watch
 	}
 
-	// 3. 在内存副本上用过滤后的文本解析提交意图（与写事务共用 resolveUpdateIntent）。
+	// 4. 在内存副本上用过滤后的文本解析提交意图（与写事务共用 resolveUpdateIntent）。
 	previewFlags, err := baseArticle.ApplyEdit(editPatchFromCmd(cmd), s.clock.Now())
 	if err != nil {
 		return nil, err
 	}
 	previewIntent := resolveUpdateIntent(baseArticle, previewFlags, cmd.TargetStatus, policy.SkipExamining)
 
-	// 4. 事务外同步检查：账号闸门、配额预占、同步风险扫描、同步质量闸门。
-	check, err := s.pipeline().prepareSubmit(
-		ctx, cmd.Actor, cmd.ArticleID, cmd.ArticleID,
-		baseArticle.Title(), baseArticle.Content(), policy, hits,
-		previewIntent.IsSubmit, true, nil,
-	)
+	// 5. 事务外同步检查：账号闸门（若过滤前未判提交但过滤后触发提交的兜底）、配额预占、同步风险扫描、同步质量闸门。
+	check, err := s.pipeline().prepareSubmit(ctx, prepareSubmitInput{
+		Actor:             cmd.Actor,
+		ArticleID:         cmd.ArticleID,
+		ExistingArticleID: cmd.ArticleID,
+		Title:             baseArticle.Title(),
+		Content:           baseArticle.Content(),
+		Policy:            policy,
+		Hits:              hits,
+		IsSubmit:          previewIntent.IsSubmit,
+		CheckPublishGate:  !preIntent.IsSubmit,
+	})
 	if err != nil {
 		return nil, err
 	}

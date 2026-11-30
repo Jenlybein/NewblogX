@@ -438,12 +438,16 @@ func (a *Article) Approve(reviewer UserID, now time.Time) error {
 	return nil
 }
 
-// PublishForCompliance 模型判 clean（或无需 AI 合规判定）后把"已发布待可见"的文章真正放开。
+// PublishForCompliance 模型判 clean（或无需 AI 合规判定）后把待判定文章真正放开。
 //
-// 它是异步发布判定的唯一公开出口（ADR-0025 / ADR-0030）：提交时同步扫描没命中
-// medium 及以上风险，文章已以 Published + pending_review 落库，作者立刻拿到
-// "已发布"回执；只有拿到合法的 QualityClearance（质量闸门已通过，或显式未启用）
-// 才对匿名访客可见。零值凭据会被拒绝并返回 ErrQualityNotApproved。
+// 它是异步发布判定的唯一公开出口（ADR-0025 / ADR-0030）：
+//   - 常规路径：Published + pending_review → Published + visible；
+//   - 延迟重审路径（ADR-0028）：额度耗尽或 AIFailureHold 曾把文章改回 StatusExamining
+//     且不建人工任务，次日重审通过后从 StatusExamining → Published + visible
+//     （调用方负责确认无人工待处理任务，避免越过人工审核）。
+//
+// 只有拿到合法的 QualityClearance（质量闸门已通过，或显式未启用）才对匿名访客可见；
+// 零值凭据会被拒绝并返回 ErrQualityNotApproved。
 //
 // 幂等：已经是 visible 时直接返回 nil，outbox 重复投递不会产生额外写入。
 func (a *Article) PublishForCompliance(now time.Time, clearance QualityClearance) error {
@@ -453,10 +457,15 @@ func (a *Article) PublishForCompliance(now time.Time, clearance QualityClearance
 	if !clearance.Valid() {
 		return ErrQualityNotApproved
 	}
-	if a.status != StatusPublished || a.visibility != VisibilityPendingReview {
+	switch {
+	case a.status == StatusPublished && a.visibility == VisibilityPendingReview:
+		a.visibility = VisibilityVisible
+	case a.status == StatusExamining:
+		a.status = StatusPublished
+		a.visibility = VisibilityVisible
+	default:
 		return nil
 	}
-	a.visibility = VisibilityVisible
 	a.updatedAt = now
 	return nil
 }
@@ -554,7 +563,8 @@ func (a *Article) DemoteForQuality(now time.Time) error {
 	if a.deleted {
 		return ErrArticleNotFound
 	}
-	if a.status != StatusPublished || a.visibility != VisibilityPendingReview {
+	isPendingPublish := a.status == StatusPublished && a.visibility == VisibilityPendingReview
+	if !isPendingPublish && a.status != StatusExamining {
 		return ErrInvalidTransition
 	}
 	a.status = StatusDraft

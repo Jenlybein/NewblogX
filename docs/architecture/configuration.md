@@ -167,7 +167,7 @@ type Service struct{ cfg func() conf.Mail }
 `math` 算术型 / `digit` 纯数字）、图片宽高、字符数、字符集、噪点、三种干扰线（三个布尔，不暴露库的 `2` / `4` / `8` 位掩码）、
 背景色、有效期 `expire_seconds`（60–3600，同时是存储 TTL）与失败文案 `fail_message`（≤80 字符，空串用默认「图形验证码错误」），
 纯数字型另有 `max_skew` / `dot_count`。
-保存期的口径是**越界即拒绝**（`site.captcha_invalid`，文案点名哪个字段越什么界，经 `apperr.NewWithMessage` + `res.FailWithValidError`
+保存期的口径是**越界即拒绝**（`site.captcha_invalid`，文案点名哪个字段越什么界，经 `apperr.NewWithMessage` + `res.Fail`
 显示给后台）；**`0` 与空串的语义分两类**：只有 `width` / `height` / `expire_seconds` / `length` 的 `0` 是「没填」、回落默认值；
 `noise_count` / `max_skew` / `dot_count` 的 `0` 是合法值（不放噪点 / 不倾斜 / 不放点）。**不适用字段按驱动清零**，范围是
 `length`（算术型，题目固定两位数）、`source` / `bg_color` / `noise_count` 与三个干扰线开关；`max_skew` / `dot_count` **保留原值**

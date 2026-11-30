@@ -39,13 +39,23 @@ func (j publishJudge) run(ctx context.Context, articleID domain.ArticleID) (Publ
 		return PublishJudgeOutcome{}, nil
 	}
 
-	var article *domain.Article
+	var (
+		article          *domain.Article
+		hasPendingReview bool
+	)
 	err := j.svc.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
 		a, err := r.Articles().Find(ctx, articleID)
 		if err != nil {
 			return err
 		}
 		article = a
+		if a.Status() == domain.StatusExamining {
+			hasPending, err := hasPendingReviewTask(ctx, r, articleID)
+			if err != nil {
+				return err
+			}
+			hasPendingReview = hasPending
+		}
 		return nil
 	})
 	if errors.Is(err, domain.ErrArticleNotFound) {
@@ -56,8 +66,13 @@ func (j publishJudge) run(ctx context.Context, articleID domain.ArticleID) (Publ
 		return PublishJudgeOutcome{}, err
 	}
 
-	// 只判「已发布待可见」：草稿、已拒、已公开或审核中的文章不归本链路管。
-	if article.Status() != domain.StatusPublished || article.Visibility() != domain.VisibilityPendingReview {
+	// 只判两类待定文章：
+	//  1. 已发布待可见（Published + pending_review）：首次异步发布判定；
+	//  2. 延迟重审（StatusExamining 且无待处理人工任务）：次日额度恢复或 AIFailureHold 重试（ADR-0028）。
+	// 已有待处理人工任务的审核中文章归人工审核队列管，此处绝不插手。
+	isPendingPublish := article.Status() == domain.StatusPublished && article.Visibility() == domain.VisibilityPendingReview
+	isDeferredCompliance := article.Status() == domain.StatusExamining && !hasPendingReview
+	if !isPendingPublish && !isDeferredCompliance {
 		return PublishJudgeOutcome{}, nil
 	}
 

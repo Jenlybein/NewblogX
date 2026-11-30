@@ -9,6 +9,8 @@ import (
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -131,5 +133,76 @@ func TestImageInfoRequiresDomain(t *testing.T) {
 	storage.cfg.Uri = ""
 	if _, err := storage.ImageInfo("images/a.png"); !apperr.IsCode(err, apperr.CodeStorageDomainMissing) {
 		t.Fatalf("没配域名时必须报 storage.domain_missing，实际: %v", err)
+	}
+}
+
+// TestImageInfo_QueryFirstSignedFop 钉住 ?imageInfo 必须在 query 首位且带签名（ADR-0034 决策 8）。
+func TestImageInfo_QueryFirstSignedFop(t *testing.T) {
+	t.Parallel()
+
+	var gotRawQuery string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRawQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"format":"png","width":1600,"height":900,"size":12345}`))
+	}))
+	defer srv.Close()
+
+	storage := New(conf.QiNiu{
+		Enable:    true,
+		Bucket:    "demo",
+		Uri:       srv.URL,
+		AccessKey: "ak-for-test",
+		SecretKey: "sk-for-test",
+	})
+	storage.httpClient = srv.Client()
+
+	info, err := storage.ImageInfo("myblogx/images/20261130/abc")
+	if err != nil {
+		t.Fatalf("ImageInfo 失败: %v", err)
+	}
+	if !strings.HasPrefix(gotRawQuery, "imageInfo&") || !strings.Contains(gotRawQuery, "token=") {
+		t.Fatalf("imageInfo 必须是首个 query 参数且带签名，实际 RawQuery=%q", gotRawQuery)
+	}
+	if info.Format != "png" || info.Width != 1600 || info.Height != 900 {
+		t.Fatalf("解析结果不对: %+v", info)
+	}
+}
+
+// TestImageInfo_PNGResponseFallsBackToHeaderSniff 钉住七牛忽略 fop 返回原图 PNG 时走文件头兜底。
+func TestImageInfo_PNGResponseFallsBackToHeaderSniff(t *testing.T) {
+	t.Parallel()
+
+	pngBytes := encodePNG(t, 320, 180)
+	var requests []string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.URL.RawQuery)
+		// 模拟七牛不认 imageInfo fop，直接把原图 PNG 字节以 200 返回。
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(pngBytes)
+	}))
+	defer srv.Close()
+
+	storage := New(conf.QiNiu{
+		Enable:    true,
+		Bucket:    "demo",
+		Uri:       srv.URL,
+		AccessKey: "ak-for-test",
+		SecretKey: "sk-for-test",
+	})
+	storage.httpClient = srv.Client()
+
+	info, err := storage.ImageInfo("myblogx/images/20261130/abc")
+	if err != nil {
+		t.Fatalf("兜底按文件头识别应成功，实际错误: %v", err)
+	}
+	if len(requests) != 2 {
+		t.Fatalf("应先走 fop 再走字节兜底（共 2 次请求），实际 %d 次: %v", len(requests), requests)
+	}
+	if !strings.HasPrefix(requests[0], "imageInfo&") || strings.Contains(requests[1], "imageInfo") {
+		t.Fatalf("请求顺序不对: %v", requests)
+	}
+	if info.Format != "png" || info.Width != 320 || info.Height != 180 {
+		t.Fatalf("兜底识别结果不对: %+v", info)
 	}
 }

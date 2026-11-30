@@ -83,10 +83,21 @@ func (r *Repo) UpdateStatus(_ context.Context, id domain.ImageID, status domain.
 	return nil
 }
 
-// List 实现 domain.Repository。
-func (r *Repo) List(_ context.Context, _ domain.Query) ([]domain.Image, int64, error) {
+// List 实现 domain.Repository（按状态筛选，贴近真实 MySQL 行为）。
+func (r *Repo) List(_ context.Context, q domain.Query) ([]domain.Image, int64, error) {
+	allowed := map[domain.Status]bool{}
+	if len(q.Statuses) > 0 {
+		for _, s := range q.Statuses {
+			allowed[s] = true
+		}
+	} else if q.Status != nil {
+		allowed[*q.Status] = true
+	}
 	out := make([]domain.Image, 0, len(r.byID))
 	for _, img := range r.byID {
+		if len(allowed) > 0 && !allowed[img.Status] {
+			continue
+		}
 		out = append(out, img)
 	}
 	return out, int64(len(out)), nil

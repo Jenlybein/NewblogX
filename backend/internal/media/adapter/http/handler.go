@@ -35,16 +35,37 @@ func NewHandler(svc *app.Service, display *imagedisplay.Resolver) *Handler {
 	return &Handler{svc: svc, display: display}
 }
 
-// uploadVisibleURL 上传链路返回地址前过闸门。
-//
-// 口径与全站一致：只有「审核通过」才给地址。上传者本人也不给 —— 规格里明确
-// 未过审的图对作者同样不可见（作者看到的是「审核中」占位），这样"作者能用"
-// 与"读者能看到"永远不是两套规则。
-func uploadVisibleURL(status domain.Status, raw string) string {
-	if !status.Displayable() {
+// snapshotAuditStatus 仅当快照已关联图片时返回审核状态短名；任务尚未落图时为空串。
+func snapshotAuditStatus(snap app.UploadSnapshot) string {
+	if snap.ImageID.IsZero() {
 		return ""
 	}
-	return raw
+	return snap.AuditStatus.String()
+}
+
+// toCompleteTaskResponse 把统一的上传快照映射为确认响应。
+func toCompleteTaskResponse(snap app.UploadSnapshot) CompleteTaskResponse {
+	return CompleteTaskResponse{
+		UploadID:    snap.UploadID,
+		ImageID:     snap.ImageID,
+		Status:      string(snap.Status),
+		URL:         snap.URL,
+		AuditStatus: snapshotAuditStatus(snap),
+		ErrorMsg:    snap.ErrorMsg,
+	}
+}
+
+// toTaskStatusResponse 把统一的上传快照映射为轮询状态响应。
+func toTaskStatusResponse(snap app.UploadSnapshot) TaskStatusResponse {
+	return TaskStatusResponse{
+		UploadID:    snap.UploadID,
+		ImageID:     snap.ImageID,
+		Status:      string(snap.Status),
+		URL:         snap.URL,
+		AuditStatus: snapshotAuditStatus(snap),
+		ErrorMsg:    snap.ErrorMsg,
+		Hash:        snap.Hash,
+	}
 }
 
 // displayURL 派生单条图片地址（后台图片列表用）。
@@ -59,165 +80,6 @@ func (h *Handler) displayURL(c *gin.Context, purpose imagedisplay.Purpose, raw s
 		imagedisplay.Viewer{IsAdmin: true},
 		[]imagedisplay.Item{{URL: raw, Purpose: purpose}})
 	return out[0]
-}
-
-// CreateTaskRequest 创建上传任务。
-type CreateTaskRequest struct {
-	FileName string `json:"file_name" binding:"required,max=255"`
-	Size     int64  `json:"size" binding:"required"`
-	MimeType string `json:"mime_type" binding:"required,max=128"`
-	Hash     string `json:"hash" binding:"required,max=64"`
-	// Purpose 声明用途：cover（16:9）/ avatar（1:1）。nil 表示请求体不带
-	// 该字段（例如私信发图），确认时不校验比例；一旦出现（含空串）必须合法，
-	// 非法值由用例层按明确错误码拒绝，不静默当作 cover。
-	// 刻意不用 binding:"oneof"：那样非法值会被 gin 挡在适配器里，只回一句
-	// 通用「参数错误」，调用方拿不到可判分支的错误码。
-	Purpose *string `json:"purpose,omitempty" enums:"cover,avatar"`
-}
-
-// CreateTaskResponse 上传任务信息。
-type CreateTaskResponse struct {
-	SkipUpload  bool     `json:"skip_upload"`
-	UploadID    ctype.ID `json:"upload_id"`
-	Provider    string   `json:"provider"`
-	Bucket      string   `json:"bucket"`
-	ObjectKey   string   `json:"object_key"`
-	UploadToken string   `json:"upload_token"`
-	Region      string   `json:"region"`
-	ExpireAt    string   `json:"expire_at"`
-	MaxSize     int64    `json:"max_size"`
-	ImageID     ctype.ID `json:"image_id"`
-	// Status 是**任务**状态（pending / ready / failed）；秒传命中时任务即刻 ready。
-	Status string `json:"status"`
-	URL    string `json:"url"`
-	Hash   string `json:"hash"`
-	// AuditStatus 是**图片审核**状态（pending / pass / review / block …）。
-	//
-	// 秒传分支必须带上：命中的是"这张图以前传过"，它可能早已被封禁或待审核，
-	// 而那时 URL 是空的。只有任务状态的话，客户端拿不到"为什么没有地址"，
-	// 只能报一句"未返回 URL"（2026-11-27 线上就是这样漏的）。
-	AuditStatus string `json:"audit_status" enums:"pending,pass,review,block,deleted,orphaned,unknown"`
-}
-
-// CompleteTaskRequest 手动完成上传。
-type CompleteTaskRequest struct {
-	UploadID  ctype.ID `json:"upload_id" binding:"required"`
-	ObjectKey string   `json:"object_key" binding:"required"`
-}
-
-// CompleteTaskResponse 完成结果。
-type CompleteTaskResponse struct {
-	UploadID ctype.ID `json:"upload_id"`
-	ImageID  ctype.ID `json:"image_id"`
-	// Status 是**任务**状态（pending / ready / failed）。
-	Status string `json:"status"`
-	// URL 是可用展示地址：只有审核通过时才有值，否则为空（前端画「审核中」占位）。
-	URL string `json:"url"`
-	// AuditStatus 是**图片审核**状态（pending / pass / review / block …），
-	// 与 Status 是两件事：任务是"文件传完了没"，审核是"这张图能不能给人看"。
-	AuditStatus string `json:"audit_status" enums:"pending,pass,review,block,deleted,orphaned,unknown"`
-	ErrorMsg    string `json:"error_msg,omitempty"`
-}
-
-// TaskStatusResponse 任务状态。
-type TaskStatusResponse struct {
-	UploadID ctype.ID `json:"upload_id"`
-	ImageID  ctype.ID `json:"image_id"`
-	Status   string   `json:"status"`
-	// URL 同 CompleteTaskResponse：只有审核通过才有值。
-	URL string `json:"url"`
-	// AuditStatus 是图片审核状态，前端据此显示「审核中 / 已通过 / 已屏蔽」。
-	AuditStatus string `json:"audit_status" enums:"pending,pass,review,block,deleted,orphaned,unknown"`
-	ErrorMsg    string `json:"error_msg,omitempty"`
-	Hash        string `json:"hash"`
-}
-
-// callbackRequest 七牛上传回调。
-type callbackRequest struct {
-	Key    string `json:"key"`
-	Hash   string `json:"hash"`
-	Bucket string `json:"bucket"`
-	Fsize  int64  `json:"fsize"`
-}
-
-// ImageItem 图片列表项（字段名与旧契约一致）。
-type ImageItem struct {
-	ID        ctype.ID  `json:"id"`
-	CreatedAt time.Time `json:"created_at"`
-	UserID    ctype.ID  `json:"user_id"`
-	Provider  string    `json:"provider"`
-	Bucket    string    `json:"bucket"`
-	ObjectKey string    `json:"object_key"`
-	FileName  string    `json:"file_name"`
-	URL       string    `json:"url"`
-	MimeType  string    `json:"mime_type"`
-	Size      int64     `json:"size"`
-	Width     int       `json:"width"`
-	Height    int       `json:"height"`
-	Hash      string    `json:"hash"`
-	Status    uint      `json:"status"`
-	// AuditStatus 是机读短名（pending / pass / review / block …），前端据此分支。
-	AuditStatus string `json:"audit_status" enums:"pending,pass,review,block,deleted,orphaned,unknown"`
-	// AuditLabel 是给人看的中文短名（待审核 / 已通过 / 违规 …），后台表格直接显示。
-	AuditLabel string `json:"audit_label"`
-}
-
-// ListRequest 图片列表查询。
-type ListRequest struct {
-	Page  int    `form:"page"`
-	Limit int    `form:"limit"`
-	Key   string `form:"key"`
-	// Status 按审核状态筛选：pending / review / pass / block / deleted / orphaned。
-	// 空串表示不筛；**支持逗号分隔多值**（待审队列要一次拿 pending,review）。
-	Status string `form:"status"`
-	// StartAt / EndAt 是创建时间范围（RFC3339 或 YYYY-MM-DD；EndAt 按"当天结束"算）。
-	StartAt string `form:"start_at"`
-	EndAt   string `form:"end_at"`
-}
-
-// StyleProbeRequest 样式探活请求。
-type StyleProbeRequest struct {
-	// ObjectKey 留空时用图库里最新一张图，省得运营去翻 object key。
-	ObjectKey string `json:"object_key,omitempty"`
-}
-
-// StyleProbeItem 一条探活结果。
-type StyleProbeItem struct {
-	Tier      string `json:"tier" enums:"original,cover,avatar,content,chat"`
-	StyleName string `json:"style_name"`
-	URL       string `json:"url"`
-	Status    int    `json:"status"`
-	Size      int64  `json:"size"`
-	Error     string `json:"error"`
-}
-
-// StyleProbeResponse 样式探活结果。
-type StyleProbeResponse struct {
-	ObjectKey string           `json:"object_key"`
-	Items     []StyleProbeItem `json:"items"`
-}
-
-// AuditRequest 人工审核一张图。
-type AuditRequest struct {
-	// Action 是处置动作：approve（放行）/ reject（驳回并删对象）。
-	Action string `json:"action" binding:"required" enums:"approve,reject"`
-}
-
-// AuditResponse 人工审核结果。
-type AuditResponse struct {
-	ID          ctype.ID `json:"id"`
-	AuditStatus string   `json:"audit_status"`
-	AuditLabel  string   `json:"audit_label"`
-	URL         string   `json:"url"`
-}
-
-// RemoveRequest 批量删除。
-type RemoveRequest struct {
-	// IDList 用 ctype.ID 而不是 uint64：图片 ID 是雪花 ID（3.8e17 量级），
-	// 超过 JS 的 2^53，前端只能按字符串传；写成 []uint64 会让 JSON 绑定直接失败，
-	// 而这条错误被前端吞成"参数错误"——2026-11-25 的"删除没反应"就是这么来的。
-	// ADR-0007：ID 在协议上一律是字符串。
-	IDList []ctype.ID `json:"id_list" binding:"required"`
 }
 
 // CreateUploadTask 创建图片直传任务。
@@ -245,17 +107,15 @@ func (h *Handler) CreateUploadTask(c *gin.Context) {
 		res.FailWithError(err, c)
 		return
 	}
-	if result.SkipUpload && result.Image != nil {
-		// 秒传命中也要过闸门：库里那张图可能是待审核甚至已封禁的。
+	if result.SkipUpload && result.Snapshot != nil {
+		snap := *result.Snapshot
 		res.OkWithData(CreateTaskResponse{
-			SkipUpload: true,
-			ImageID:    result.Image.ID,
-			// 秒传没有真正建任务：库里那张图已经是终态，任务等价于 ready。
-			// Status 固定是任务状态，审核状态走 AuditStatus —— 两者不可互相顶替。
-			Status:      string(domain.TaskReady),
-			AuditStatus: result.Image.Status.String(),
-			URL:         uploadVisibleURL(result.Image.Status, result.Image.URL),
-			Hash:        result.Image.Hash,
+			SkipUpload:  true,
+			ImageID:     snap.ImageID,
+			Status:      string(snap.Status),
+			AuditStatus: snapshotAuditStatus(snap),
+			URL:         snap.URL,
+			Hash:        snap.Hash,
 		}, c)
 		return
 	}
@@ -301,13 +161,7 @@ func (h *Handler) CompleteUploadTask(c *gin.Context) {
 		res.FailWithError(err, c)
 		return
 	}
-	res.OkWithData(CompleteTaskResponse{
-		UploadID:    result.Task.ID,
-		ImageID:     result.Image.ID,
-		Status:      string(result.Task.Status),
-		URL:         uploadVisibleURL(result.Image.Status, result.Image.URL),
-		AuditStatus: result.Image.Status.String(),
-	}, c)
+	res.OkWithData(toCompleteTaskResponse(result.Snapshot), c)
 }
 
 // UploadTaskStatus 查询任务状态。
@@ -332,18 +186,7 @@ func (h *Handler) UploadTaskStatus(c *gin.Context) {
 		res.FailWithError(err, c)
 		return
 	}
-	resp := TaskStatusResponse{
-		UploadID: result.Task.ID,
-		Status:   string(result.Task.Status),
-		ErrorMsg: result.Task.ErrorMsg,
-		Hash:     result.Task.Hash,
-	}
-	if result.Image != nil {
-		resp.ImageID = result.Image.ID
-		resp.URL = uploadVisibleURL(result.Image.Status, result.Image.URL)
-		resp.AuditStatus = result.Image.Status.String()
-	}
-	res.OkWithData(resp, c)
+	res.OkWithData(toTaskStatusResponse(result.Snapshot), c)
 }
 
 // QiniuCallback 七牛上传回调。
@@ -382,14 +225,7 @@ func (h *Handler) QiniuCallback(c *gin.Context) {
 		res.FailWithError(err, c)
 		return
 	}
-	res.OkWithData(CompleteTaskResponse{
-		UploadID:    result.Task.ID,
-		ImageID:     result.Image.ID,
-		Status:      string(result.Task.Status),
-		URL:         uploadVisibleURL(result.Image.Status, result.Image.URL),
-		AuditStatus: result.Image.Status.String(),
-		ErrorMsg:    result.Task.ErrorMsg,
-	}, c)
+	res.OkWithData(toCompleteTaskResponse(result.Snapshot), c)
 }
 
 // QiniuAuditCallback 七牛内容审核回调。
@@ -420,10 +256,6 @@ func (h *Handler) QiniuAuditCallback(c *gin.Context) {
 }
 
 // Audit 人工审核一张图（管理员）。
-//
-// 只对"待审核 / 疑似"有意义：放行会把状态推到通过并在存储侧解禁，
-// 驳回会把状态推到违规（终局）并按开关删除对象。违规图不允许放行 ——
-// 对象已经删了，"看起来放行了但打不开"比直接拒绝更糟。
 // @Summary 图片人工审核
 // @Tags image
 // @Accept json
@@ -470,11 +302,6 @@ func (h *Handler) Audit(c *gin.Context) {
 }
 
 // ProbeStyles 图片样式探活（管理员）。
-//
-// 为什么需要这个端点：七牛对"样式名不存在"的响应是 404，**不会回退原图**。
-// 后台把样式名填错一个字，站内那一档的图片会全部裂掉，而七牛不会报任何错。
-// 这个接口对同一张图分别请求原图与四档样式，把状态码与字节数并排返回，
-// 保存后点一下就能看出配置对不对。
 // @Summary 图片样式探活
 // @Tags image
 // @Accept json
@@ -597,10 +424,6 @@ func (h *Handler) Remove(c *gin.Context) {
 }
 
 // parseDayBoundary 把后台传的日期解析成时间边界。
-//
-// 接受两种写法：`YYYY-MM-DD`（按天）与 RFC3339（按时刻）。`end=true` 表示这是
-// 右边界，按**次日零点**算 —— 否则选"11-25"会漏掉 11-25 当天的图，运营会以为
-// 那天的图丢了。解析失败返回 false（当作没传，不报错：日期是可选筛选项）。
 func parseDayBoundary(raw string, end bool) (time.Time, bool) {
 	text := strings.TrimSpace(raw)
 	if text == "" {

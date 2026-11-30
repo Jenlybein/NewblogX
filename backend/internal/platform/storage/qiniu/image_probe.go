@@ -75,7 +75,7 @@ func (s *Storage) ImageInfo(key string) (ImageInfo, error) {
 // 旧写法"先签 `?e=` 再追加 `&imageInfo`"在七牛侧不会被当成 fop 解析。
 func (s *Storage) imageInfoByFop(domain, key string) (ImageInfo, error) {
 	url := s.signedProbeURL(domain, key, "imageInfo")
-	resp, err := getRuntime(s.cfg).httpClient.Get(url)
+	resp, err := s.client().Get(url)
 	if err != nil {
 		return ImageInfo{}, err
 	}
@@ -100,7 +100,7 @@ func (s *Storage) imageInfoByFop(domain, key string) (ImageInfo, error) {
 // 白名单与比例校验照旧在真实字节上做。
 func (s *Storage) sniffImageInfo(domain, key string) (ImageInfo, error) {
 	url := s.signedProbeURL(domain, key, "")
-	resp, err := getRuntime(s.cfg).httpClient.Get(url)
+	resp, err := s.client().Get(url)
 	if err != nil {
 		return ImageInfo{}, err
 	}

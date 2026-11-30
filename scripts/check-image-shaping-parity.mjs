@@ -63,6 +63,12 @@ export const IMAGE_CROP_FILES = {
     reader: "frontend/app/utils/motion.ts",
     admin: "frontend_admin/app/utils/motion.ts",
   },
+  // 图片上传核心（P4）：QETag、七牛直传、状态轮询与七态审核结果分发在两端逐字节同源，
+  // 仅各端 services/image.ts 注入各自的传输路径。
+  imageUploadCore: {
+    reader: "frontend/app/utils/imageUploadCore.ts",
+    admin: "frontend_admin/app/utils/imageUploadCore.ts",
+  },
 };
 
 /** 从工作目录向上找到仓库根（含 scripts/ 与两端 imageShaping 的目录）。 */
@@ -226,6 +232,7 @@ const IMAGE_CROP_LABELS = {
   dialog: "ImageCropDialog 裁剪窗弹层",
   metricCard: "MetricCard 指标卡",
   motion: "motion 动效预算",
+  imageUploadCore: "imageUploadCore 图片上传核心",
 };
 
 /**
@@ -325,7 +332,8 @@ function runCli(argv) {
       `✓ 两端同源副本门禁通过（ImageCropView ${crop.files.view.reader} 字节 × 2 份、` +
         `ImageCropDialog ${crop.files.dialog.reader} 字节 × 2 份、` +
         `MetricCard ${crop.files.metricCard.reader} 字节 × 2 份、` +
-        `motion ${crop.files.motion.reader} 字节 × 2 份，逐字节一致）`,
+        `motion ${crop.files.motion.reader} 字节 × 2 份、` +
+        `imageUploadCore ${crop.files.imageUploadCore.reader} 字节 × 2 份，逐字节一致）`,
     );
   } else {
     ok = false;

@@ -63,7 +63,13 @@ func TestAuditStatusEnumAnnotationIsOnTheWire(t *testing.T) {
 	t.Parallel()
 
 	want := strings.Join(auditStatusEnum(), ",")
-	for _, target := range []any{CreateTaskResponse{}, CompleteTaskResponse{}, TaskStatusResponse{}} {
+	for _, target := range []any{
+		CreateTaskResponse{},
+		CompleteTaskResponse{},
+		TaskStatusResponse{},
+		ImageItem{},
+		AuditResponse{},
+	} {
 		field, ok := reflect.TypeOf(target).FieldByName("AuditStatus")
 		if !ok {
 			t.Fatalf("%T 没有 AuditStatus 字段", target)

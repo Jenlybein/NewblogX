@@ -63,7 +63,7 @@ func (s *VisibilityStore) VisibilityByURL(ctx context.Context, urls []string) (m
 	}
 
 	for _, row := range rows {
-		out[strings.TrimSpace(row.URL)] = domain.Status(row.Status) == domain.StatusPass
+		out[strings.TrimSpace(row.URL)] = domain.Status(row.Status).Displayable()
 	}
 	return out, nil
 }

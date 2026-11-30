@@ -21,31 +21,6 @@ export interface ImageSize {
   height: number
 }
 
-/** 上传器的最小契约：页面把它接到 `uploadImageByTask` 上，测试里换成假实现。 */
-export type BannerCoverUploader = (file: File) => Promise<{ image_id?: string; url: string }>
-
-export interface UploadedBannerCover {
-  imageId: string
-  url: string
-}
-
-/**
- * 上传封面，并把可能缺字段的结果收成确定的两个值。
- *
- * 缺少 `image_id` 时直接失败而不是"先创建再说"——否则会留下一条永远没有封面的
- * 轮播，而界面上看起来是成功的。
- */
-export async function uploadBannerCover(
-  file: File,
-  uploader: BannerCoverUploader,
-): Promise<UploadedBannerCover> {
-  const result = await uploader(file)
-  if (!result.image_id || !result.url) {
-    throw new Error('上传成功但缺少图片标识')
-  }
-  return { imageId: result.image_id, url: result.url }
-}
-
 /** 创建轮播的入参：标题总是显式带上（标题可空，封面已在客户端定形成 16:9）。 */
 export function buildBannerCreatePayload(input: {
   coverImageId: string

@@ -27,8 +27,8 @@
 4. **审核结论有三条通道，取最严**：
    - ① 入库后**同步**调七牛机审（`CensorNow`，`POST ai.qiniuapi.com/v3/image/censor`）。同步是有意的：私信发图、设置封面需要"立刻知道能不能用"。
    - ② 七牛回调 `POST /api/images/qiniu/audit/callback`（异步，结论可能与 ① 不同）。
-   - ③ 超时扫描：每 1 分钟扫 `pending` / `review` 且超过 `audit_timeout_seconds` 的图，转人工队列。
-   三条通道的结论按 `block > review > pending > pass` 取最严，谁都不能把 `block` 翻回 `pass`。
+   - ③ 超时扫描：每 1 分钟**只扫 `pending`** 且超过 `audit_timeout_seconds` 的图，转入 `review` 人工队列并禁用存储对象（幂等，不重复扫已在 `review` 的图）。
+   三条通道与人工审核统一经 `media/domain.Status.CanTransition` + `media/app.applyTransition` 执行：自动通道按严重度格 `block > review > pass` 单调升级（`pending` 接受任意结论；迟到的自动 `pass` 不得覆盖 `review`，不得把 `pass` 降回 `pending`），谁都不能把 `block` 翻回 `pass`。
 
 5. **判定违规即删对象、并记违规**。`audit_auto_delete_block=true` 时删除七牛对象（删除是幂等的：对象已不存在按成功处理，七牛 612/631 与"no such file"文案都识别），同时经 `moderation` 端口写一条违规事件（图片 +20）。**管理员账号豁免**：`moderation.Service.Record` 对管理员返回 `Skipped: "管理员账号不记分"` —— 审核照审、图照删，但不给站长自己扣分（否则后台会把自己禁掉）。
 
@@ -59,9 +59,9 @@
 
 - **上传入口**：读者站头像（`/studio/settings`）、文章封面与正文插图（`/studio/write`）、私信图（`/messages/chat`）；后台轮播封面（`/admin/media/banners`）、合集封面（`/admin/collections` 编辑浮层）。新增入口**必须**走 `POST /api/images/upload-tasks`。
 - **配置**（`runtime_config.storage`）：`audit_enabled`、`audit_gate_enabled`、`audit_timeout_seconds`（默认 60）、`audit_auto_delete_block`、`whitelist`（默认 `bmp/jpg/jpeg/png`）、四档样式名与私有读、下载有效期。
-- **状态短名是契约枚举**，与 `domain.Status` 同源；新增状态必须同时改 `domain`、swagger 注解与两端重新生成。
-- **`block` 不可逆**：任何通道都不能把 `block` 改回 `pass`；要恢复只能重新上传（秒传会命中同一条已封禁记录，所以文案只说"换一张"）。
-- **未过审的图不得出现在任何对外响应里**：`uploadVisibleURL` 是唯一出口，禁止绕过它直接拼 CDN 地址。
+- **状态短名是契约枚举**，与 `domain.Status` 同源；五份含 `audit_status` 的 DTO（`CreateTaskResponse` / `CompleteTaskResponse` / `TaskStatusResponse` / `ImageItem` / `AuditResponse`）均带一致的 `enums` 注解，新增状态必须同时改 `domain`、swagger 注解与两端重新生成。
+- **`block` 不可逆，自动通道单调升级**：任何通道都不能把 `block` 改回 `pass`；自动通道（回调 / 暂存回调 / 主动审核）按 `block > review > pass` 单调升级，迟到的自动 `pass` 不得覆盖 `review`；超时扫描只扫 `pending`（幂等）；所有状态变更与存储副作用统一走 `applyTransition`（`block` 记违规+删对象、`review` 禁对象、人工 `pass` 解禁）。
+- **未过审的图不得出现在任何对外响应里**：上传响应统一由 `media/app` 产出 `UploadSnapshot` 并经 `imagedisplay.Resolver` 派生（遵循 `AuditEnabled && AuditGateEnabled` 与 `PrivateRead` 签名），禁止在 HTTP 适配器各处手写地址过滤。`persist()` 先完成同步审核再将任务标为 `ready` 落盘，消除轮询竞态。
 - **`?imageInfo` 必须首位且进签名**；`ImageInfo` 必须有字节兜底，且兜底结果同样过白名单与比例校验。
 - **图片 GC 是账本口径，不扫桶**：它清的是"库里有行、但没有真实引用"的对象（`-image_gc` 清单 + `image_gc.enabled` 开关）。**桶里存在、库里没有任何行的对象不在它的覆盖范围**（要清只能去七牛控制台，或另做"桶 → 库"对账），这条缺口记在 [`docs/TODO.md`](../TODO.md) 里，不要在排查"图怎么还在"时把 GC 当成万能解。
 

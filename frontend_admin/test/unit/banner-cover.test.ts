@@ -1,10 +1,9 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import {
   buildBannerCreatePayload,
   describeBannerCoverSize,
   readImageSize,
-  uploadBannerCover,
 } from '~/utils/bannerCover'
 import type { ImageSizeProbe } from '~/utils/bannerCover'
 
@@ -67,36 +66,6 @@ describe('buildBannerCreatePayload', () => {
     expect(payload.title).toBe('标题')
     expect(payload.href).toBe('https://example.com/a')
     expect(payload.show).toBe(false)
-  })
-})
-
-describe('uploadBannerCover', () => {
-  const file = { name: 'cover.png', type: 'image/png' } as File
-
-  it('上传成功后把图片 ID 与地址收成确定的两个字段', async () => {
-    const uploader = vi.fn(async () => ({ image_id: '7', url: 'https://cdn.example.com/cover.png' }))
-
-    const uploaded = await uploadBannerCover(file, uploader)
-
-    expect(uploaded).toEqual({ imageId: '7', url: 'https://cdn.example.com/cover.png' })
-    expect(uploader).toHaveBeenCalledWith(file)
-  })
-
-  it('缺少图片 ID 或地址就失败——绝不创建一条没有封面的轮播', async () => {
-    await expect(uploadBannerCover(file, async () => ({ url: 'https://cdn.example.com/cover.png' }))).rejects.toThrow(
-      '上传成功但缺少图片标识',
-    )
-    await expect(uploadBannerCover(file, async () => ({ image_id: '7', url: '' }))).rejects.toThrow(
-      '上传成功但缺少图片标识',
-    )
-  })
-
-  it('上传失败原样上抛（页面据此提示并保持未创建状态）', async () => {
-    const uploader = vi.fn(async () => {
-      throw new Error('网络中断')
-    })
-
-    await expect(uploadBannerCover(file, uploader)).rejects.toThrow('网络中断')
   })
 })
 

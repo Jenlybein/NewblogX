@@ -246,6 +246,14 @@
    * 取值，只动明度不动色相 —— 「色板给形态、AA 给下限」，可读性优先。 */
   --md-code-comment: #726d63; /* 代码 注释：暖灰（加深一档达 AA） */
   --md-code-variable: #2a2724; /* 代码 变量：深暖灰 */
+
+  /* ---- 8. 品牌角色「捏捏」专属资产色（ADR-0011 约束 12：品牌资产例外，明暗两态统一） ---- */
+  --mascot-fill: linear-gradient(145deg, #2997ff, #0066cc);
+  --mascot-shadow:
+    0 14px 28px -10px rgb(0 102 204 / 0.52),
+    inset 0 2px 5px rgb(255 255 255 / 0.48);
+  --mascot-eye: #ffffff;
+  --mascot-pupil: #1c1b19;
 }
 
 /* ---- 暗色映射：同一组语义 token 的第二份取值（中性石墨阶，不取暖黑） ----

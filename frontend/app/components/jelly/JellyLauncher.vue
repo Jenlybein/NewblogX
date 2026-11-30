@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { IconChevronLeft, IconX } from "@tabler/icons-vue";
 
 import {
@@ -12,7 +12,6 @@ import {
 } from "~/composables/useJellyAssistant";
 import type { JellyAssistantApi } from "~/composables/useJellyAssistant";
 import { usePointerSpecular } from "~/composables/usePointerSpecular";
-import { brandAssetUrl } from "~/utils/brand";
 
 // 「捏捏」的外观组件。
 //
@@ -28,8 +27,8 @@ import { brandAssetUrl } from "~/utils/brand";
 // 收起态不画角色本体，改画贴右边缘的把手（44×56 命中区里的 16×56 薄玻璃胶囊）。
 // 收起 / 展开只有 transform 与 opacity 的过渡：角色向右滑出并淡出，把手从右边缘进。
 //
-// 形状来源是扁平矢量果冻方块（`brand/jelly-flat.svg`），颜色全部来自语义 token
-// （--color-*），本文件不出现任何裸色值（由漂移门禁卡住）。
+// 角色本体为电光蓝圆角果冻方块 + 双白眼（带视线追踪瞳孔），颜色全部来自 tokens.css
+// 的 `--mascot-*` / `--color-*` 变量，本文件不出现任何裸色值（由漂移门禁卡住）。
 
 // 状态实例：布局会传入页面级共享实例（AI 面板消费同一份）；
 // 不传时退回自己创建一份，让组件在独立使用/单测里也能跑。
@@ -69,8 +68,9 @@ const ariaLabel = computed(() =>
   isAvailable.value ? "AI 助手：打开对话" : "AI 助手：打开对话（当前已关闭）",
 );
 
-/** 扁平矢量果冻（读者站 baseURL 为根；后台不带捏捏，因此这里不需要 baseURL 拼接）。 */
-const glyphUrl = brandAssetUrl("/", "flat");
+/** 瞳孔视线追踪的最大位移（px）。 */
+const PUPIL_MAX_OFFSET_PX = 2.5;
+const PUPIL_DISTANCE_DIVISOR = 80;
 
 /** 气泡上的指针镜面高光（移动端 / 减少动态时 composable 内部关闭）。 */
 const { handlePointerMove } = usePointerSpecular();
@@ -92,6 +92,20 @@ const rootStyle = {
 const bodyStyle = computed(() => ({
   animationDuration: `${breathDurationMs.value}ms`,
 }));
+
+/** 视线追踪瞳孔偏移（仅细指针、非收起/非禁用/非减少动态时更新）。 */
+const pupilOffset = ref({ x: 0, y: 0 });
+const pupilStyle = computed(() => {
+  const { x, y } = pupilOffset.value;
+  if (x === 0 && y === 0) return undefined;
+  return { transform: `translate(${x.toFixed(2)}px, ${y.toFixed(2)}px)` };
+});
+
+function resetPupils() {
+  if (pupilOffset.value.x !== 0 || pupilOffset.value.y !== 0) {
+    pupilOffset.value = { x: 0, y: 0 };
+  }
+}
 
 /** 捏捏与收起按钮共享的外层 cluster 是否持有焦点（键盘用户不需要 hover 也能收起）。 */
 const clusterFocused = ref(false);
@@ -242,12 +256,50 @@ function handleEnter() {
   pointerLeave();
 }
 
+/** 指针追踪瞳孔：只读视口坐标并钳在 ±2.5px 内，不产生任何位置语义。 */
+function handleWindowPointerMove(event: PointerEvent) {
+  if (
+    isReducedMotion.value ||
+    isCollapsed.value ||
+    !isAvailable.value ||
+    state.value === "disabled" ||
+    isCoarsePointer()
+  ) {
+    resetPupils();
+    return;
+  }
+
+  const button = launcherButtonRef.value;
+  if (!button) return;
+  const rect = button.getBoundingClientRect();
+  const dx = event.clientX - (rect.left + rect.width / 2);
+  const dy = event.clientY - (rect.top + rect.height / 2);
+  const angle = Math.atan2(dy, dx);
+  const dist = Math.min(PUPIL_MAX_OFFSET_PX, Math.hypot(dx, dy) / PUPIL_DISTANCE_DIVISOR);
+  pupilOffset.value = {
+    x: Math.cos(angle) * dist,
+    y: Math.sin(angle) * dist,
+  };
+}
+
+watch([isReducedMotion, isCollapsed, isAvailable, state], () => {
+  if (isReducedMotion.value || isCollapsed.value || !isAvailable.value || state.value === "disabled") {
+    resetPupils();
+  }
+});
+
 onMounted(() => {
   startSession();
+  if (typeof window !== "undefined") {
+    window.addEventListener("pointermove", handleWindowPointerMove, { passive: true });
+  }
 });
 
 onBeforeUnmount(() => {
   clearLongPress();
+  if (typeof window !== "undefined") {
+    window.removeEventListener("pointermove", handleWindowPointerMove);
+  }
   stopSession();
 });
 </script>
@@ -288,15 +340,12 @@ onBeforeUnmount(() => {
           @keyup.space.prevent="pointerUp"
         >
           <span class="jelly-launcher__body" :style="bodyStyle">
-            <img
-              class="jelly-launcher__glyph"
-              :src="glyphUrl"
-              alt=""
-              aria-hidden="true"
-              draggable="false"
-              :width="JELLY_LAUNCHER_SIZE"
-              :height="JELLY_LAUNCHER_SIZE"
-            >
+            <span class="jelly-launcher__eye" aria-hidden="true">
+              <span class="jelly-launcher__pupil" :style="pupilStyle" />
+            </span>
+            <span class="jelly-launcher__eye" aria-hidden="true">
+              <span class="jelly-launcher__pupil" :style="pupilStyle" />
+            </span>
           </span>
         </button>
       </Transition>
@@ -425,20 +474,44 @@ onBeforeUnmount(() => {
 }
 
 .jelly-launcher__body {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
   width: 100%;
   height: 100%;
+  border-radius: var(--radius-lg);
+  background: var(--mascot-fill);
+  box-shadow: var(--mascot-shadow);
   transform-origin: 50% 100%;
   animation-name: jelly-breathe;
   animation-timing-function: var(--motion-ease);
   animation-iteration-count: infinite;
+  transition:
+    border-radius var(--motion-fast) var(--motion-ease),
+    filter var(--motion-base) var(--motion-ease),
+    opacity var(--motion-base) var(--motion-ease);
 }
 
-.jelly-launcher__glyph {
-  display: block;
-  width: 100%;
-  height: 100%;
+.jelly-launcher__eye {
+  display: grid;
+  place-items: center;
+  width: 9px;
+  height: 11px;
+  border-radius: var(--radius-pill);
+  background: var(--mascot-eye);
   user-select: none;
+  transition: height var(--motion-fast) var(--motion-ease);
+}
+
+.jelly-launcher__pupil {
+  width: 4.5px;
+  height: 5.5px;
+  border-radius: var(--radius-pill);
+  background: var(--mascot-pupil);
+  transition:
+    transform var(--motion-fast) var(--motion-ease),
+    opacity var(--motion-fast) var(--motion-ease);
 }
 
 /* 收起态把手：命中区 44×56（透明），可见胶囊 16×56 右对齐贴边、左侧圆角。
@@ -585,12 +658,12 @@ onBeforeUnmount(() => {
  * 全局 token 已把时长归零，形变若留着就变成一次瞬时形状跳变（比不做还差）。 */
 @media (hover: hover) and (pointer: fine) {
   .jelly-launcher--hover .jelly-launcher__button {
-    transform: scale(1.08, 0.94);
+    transform: scale(1.08) rotate(-3deg);
   }
 }
 
 .jelly-launcher--press .jelly-launcher__button {
-  transform: scale(0.92, 1.08);
+  transform: scale(1.22, 0.78);
 }
 
 /* reduce 覆盖必须排在六态之后（同特异性靠后者生效）。 */
@@ -601,24 +674,38 @@ onBeforeUnmount(() => {
   }
 
   /* reduce 下的按下反馈改走透明度（不是"什么都不发生"）。 */
-  .jelly-launcher--press .jelly-launcher__glyph {
+  .jelly-launcher--press .jelly-launcher__body {
     opacity: 0.72;
+  }
+
+  .jelly-launcher__body {
+    animation: none;
   }
 }
 
 .jelly-launcher--open .jelly-launcher__button {
-  /* 预留 AI 面板的把手态：压扁成面板右下角一角，面板就是从这里长出来的。 */
-  transform: scale(0.86, 0.72);
+  /* 预留 AI 面板的把手态：轻微压扁成面板右下角一角，面板就是从这里长出来的。 */
+  transform: scale(1.06, 0.88);
   transform-origin: 100% 100%;
 }
 
 .jelly-launcher--open .jelly-launcher__body {
   animation: none;
+  border-radius: var(--radius-md);
 }
 
-.jelly-launcher--disabled .jelly-launcher__glyph {
-  filter: saturate(0.32);
-  opacity: 0.68;
+.jelly-launcher--disabled .jelly-launcher__body {
+  animation: none;
+  filter: grayscale(0.75);
+  opacity: 0.6;
+}
+
+.jelly-launcher--disabled .jelly-launcher__eye {
+  height: 3px;
+}
+
+.jelly-launcher--disabled .jelly-launcher__pupil {
+  opacity: 0;
 }
 
 .jelly-launcher--disabled .jelly-launcher__button {
@@ -649,11 +736,11 @@ onBeforeUnmount(() => {
 @keyframes jelly-breathe {
   0%,
   100% {
-    transform: scale(1);
+    transform: translateY(0) scale(1, 1);
   }
 
   50% {
-    transform: scale(1.03);
+    transform: translateY(-3px) scale(1.03, 0.98);
   }
 }
 
@@ -679,14 +766,13 @@ onBeforeUnmount(() => {
   transform-origin: 100% 100%;
 }
 
-/* 收起态的状态提示挂在把手左侧：跟把手同样固定在右边缘垂直中部，
- * 这样「我先躲起来」不会落在底部进度条 / 页脚附近。 */
+/* 收起态的状态提示留在右下角（贴在把手左侧，与果冻小人原本位置对应），
+ * 不再飘到屏幕右侧中部。 */
 .jelly-launcher--collapsed .jelly-hint {
   position: fixed;
-  top: 45%;
+  top: auto;
   right: calc(max(var(--jelly-margin), env(safe-area-inset-right)) + var(--jelly-handle-hit) + 8px);
-  bottom: auto;
-  translate: 0 -50%;
+  bottom: calc(var(--jelly-margin) + env(safe-area-inset-bottom));
 }
 
 /* 不可用提示：展开态挂在角色上方，读屏可读（role=status）。 */

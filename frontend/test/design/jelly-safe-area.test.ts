@@ -66,13 +66,14 @@ describe("捏捏安全区 · 固定定位与 JS 坐标语义的边界", () => {
     expect(launcherCode).not.toContain("100dvh");
   });
 
-  it("收起提示跟着把手：固定在垂直中部左侧，而不是右下角", () => {
+  it("收起提示跟着右下角把手：贴在把手左侧并吃底部安全区，不再飘到屏幕中部", () => {
     const block = blockAfter(launcherSource, ".jelly-launcher--collapsed .jelly-hint {");
 
     expect(block).toContain("position: fixed");
-    expect(block).toContain("top: 45%");
+    expect(block).toContain("bottom: calc(var(--jelly-margin) + env(safe-area-inset-bottom))");
     expect(block).toContain("calc(max(var(--jelly-margin), env(safe-area-inset-right))");
-    expect(block).toMatch(/translate:\s*0\s+-50%/u);
+    expect(block).not.toContain("top: 45%");
+    expect(block).not.toMatch(/translate:\s*0\s+-50%/u);
   });
 });
 

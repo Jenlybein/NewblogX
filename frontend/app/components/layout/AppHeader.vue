@@ -143,7 +143,7 @@ async function submitSearch() {
         <NuxtLink to="/" class="site-brand" :aria-label="`${BRAND.name.en}（${BRAND.name.zh}）首页`">
           <!-- 品牌资产不随主题切换：亮暗两态共用同一张透底 PNG（ADR-0011 约束 12） -->
           <BrandLogo :size="40" decorative />
-          <BrandWordmark size="md" />
+          <BrandWordmark size="md" interactive />
         </NuxtLink>
       </div>
 

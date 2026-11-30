@@ -24,25 +24,17 @@
  */
 import { NButton, NInput, NInputNumber, NModal, NSelect, useMessage } from "naive-ui";
 import ContentFilterTabs from "~/components/settings/ContentFilterTabs.vue";
-import {
-  getContentFilterRuntimeConfig,
-  getContentFilterWordStats,
-  updateContentFilterRuntimeConfig,
-} from "~/services/admin";
-import { isApiBusinessError } from "~/services/http/errors";
+import { useRuntimeSectionEditor } from "~/composables/useRuntimeSectionEditor";
+import { getContentFilterWordStats } from "~/services/admin";
 import type {
   ContentFilterRuntimeConfig,
   ContentFilterWord,
 } from "~/types/api";
+import { countWordTableChanges } from "~/utils/contentFilterDiff";
 import {
   maskContentFilterText,
   type ContentFilterPreviewResult,
 } from "~/utils/contentFilterPreview";
-import {
-  CONTENT_FILTER_WORD_FIELDS,
-  countWordTableChanges,
-  mergeContentFilterPayload,
-} from "~/utils/contentFilterSave";
 
 type Tier = ContentFilterWord["tier"];
 type Category = ContentFilterWord["category"];
@@ -50,11 +42,6 @@ type ActiveTab = "words" | "retention";
 
 const route = useRoute();
 const message = useMessage();
-const loading = ref(false);
-const saving = ref(false);
-const loaded = ref(false);
-// 初值只是占位：表单在 loaded 之前不渲染。
-const config = ref({} as ContentFilterRuntimeConfig);
 
 // 保留期在词表页是本地 tab；白名单页跳回本页时用 `?tab=retention` 打开它。
 const activeTab = ref<ActiveTab>(route.query.tab === "retention" ? "retention" : "words");
@@ -71,6 +58,32 @@ const sampleText = ref("有需要的私我，代开发票，加微信，量大�
 /** 保存前的快照：脏标记按"相对上一次落库的状态"数，而不是"有没有点过按钮"。 */
 const baselineWords = ref<ContentFilterWord[]>([]);
 const baselineRetainDays = ref(90);
+
+function hydrateConfig(current: ContentFilterRuntimeConfig): ContentFilterRuntimeConfig {
+  return {
+    ...current,
+    words: current.words ?? [],
+    whitelist: current.whitelist ?? [],
+    whitelist_phrases: current.whitelist_phrases ?? [],
+    retain_days: current.retain_days ?? 90,
+  };
+}
+
+const { data: config, loading, saving, loaded, load: loadSection, save } =
+  useRuntimeSectionEditor("content_filter.words", {
+    autoLoad: false,
+    hydrate: hydrateConfig,
+    onLoad: (current) => {
+      baselineWords.value = (current.words ?? []).map((entry) => ({ ...entry }));
+      baselineRetainDays.value = current.retain_days ?? 90;
+    },
+    loadErrorMessage: "内容过滤配置加载失败",
+    saveSuccessMessage: () =>
+      activeTab.value === "retention"
+        ? "保留期已保存；清理任务每天读一次现值，立即生效"
+        : "词表已保存；过滤器按新词表重建，立即生效",
+    saveErrorFallback: "保存失败：词表未能写入，请刷新页面后重试",
+  });
 
 const TIER_OPTIONS: { label: string; value: Tier }[] = [
   { label: "拦截词（明确违法/高危）", value: "block" },
@@ -238,34 +251,8 @@ const dirtyCount = computed(() => {
   );
 });
 
-/**
- * 把后端返回的段落到表单上。
- *
- * 后端把 nil 切片序列化成 null（老库的段可能字段不全）：在入口处补成空数组，
- * 模板里就不必到处判空。required/missing 原样保留 —— 红条只认后端给的结论。
- */
-function applyConfig(current: ContentFilterRuntimeConfig) {
-  config.value = {
-    ...current,
-    words: current.words ?? [],
-    whitelist: current.whitelist ?? [],
-    whitelist_phrases: current.whitelist_phrases ?? [],
-    retain_days: current.retain_days ?? 90,
-  };
-  baselineWords.value = words.value.map((entry) => ({ ...entry }));
-  baselineRetainDays.value = config.value.retain_days;
-}
-
 async function load() {
-  loading.value = true;
-  try {
-    applyConfig(await getContentFilterRuntimeConfig());
-    loaded.value = true;
-  } catch {
-    message.error("内容过滤配置加载失败");
-  } finally {
-    loading.value = false;
-  }
+  await loadSection();
   // 词云统计单独拉：它失败不该让整页打不开（词表编辑才是本页的主功能）。
   await loadWordStats();
 }
@@ -285,48 +272,6 @@ async function loadWordStats() {
 
 function selectTab(tab: ActiveTab) {
   activeTab.value = tab;
-}
-
-/**
- * 保存本页拥有的字段（词表 + 保留期）。
- *
- * 关键在"取最新整段再只覆盖本页字段"：白名单已拆到独立页，两页共写
- * `content_filter` 段，后端对 PUT 是整段覆盖（缺字段 = 零值），直接把
- * 本页的旧快照写回去会把兄弟页刚存的白名单清空。
- */
-async function save() {
-  saving.value = true;
-  try {
-    const latest = await getContentFilterRuntimeConfig();
-    const payload = mergeContentFilterPayload(
-      latest,
-      {
-        words: words.value,
-        retain_days: config.value.retain_days,
-      },
-      CONTENT_FILTER_WORD_FIELDS,
-    );
-    await updateContentFilterRuntimeConfig(payload);
-    // 保存后重新拉一次：缺口清单是后端算的，改完词表要按新词表重新判，
-    // 否则刚删空某一类的红条要等下次进页面才出现。
-    applyConfig(await getContentFilterRuntimeConfig());
-    message.success(
-      activeTab.value === "retention"
-        ? "保留期已保存；清理任务每天读一次现值，立即生效"
-        : "词表已保存；过滤器按新词表重建，立即生效",
-    );
-  } catch (error) {
-    // 必须原样显示后端文案：词表保存失败的原因几乎总是"某个词条不合法"
-    // （档位/类目不认识、单字词），只说一句"保存失败"会让运营在 6 万条词表里
-    // 反复试同一份数据 —— 2026-11-27 就发生过一次，定位只能靠翻日志。
-    message.error(
-      isApiBusinessError(error)
-        ? error.message
-        : "保存失败：词表未能写入，请刷新页面后重试",
-    );
-  } finally {
-    saving.value = false;
-  }
 }
 
 // ── 点词编辑 ────────────────────────────────────────────────

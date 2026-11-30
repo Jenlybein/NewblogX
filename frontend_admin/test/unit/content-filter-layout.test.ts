@@ -4,17 +4,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { maskContentFilterText } from "~/utils/contentFilterPreview";
-import {
-  CONTENT_FILTER_WHITELIST_FIELDS,
-  CONTENT_FILTER_WORD_FIELDS,
-  countTagChanges,
-  countWordTableChanges,
-  mergeContentFilterPayload,
-} from "~/utils/contentFilterSave";
-import type {
-  ContentFilterRuntimeConfig,
-  ContentFilterWord,
-} from "~/types/api";
+import { countTagChanges, countWordTableChanges } from "~/utils/contentFilterDiff";
+import type { ContentFilterWord } from "~/types/api";
 
 /**
  * 关键词过滤重排（2026-11-27）里两块会算错的纯逻辑：
@@ -34,21 +25,6 @@ const projectDir = process.cwd();
 
 function word(word: string): ContentFilterWord {
   return { word, tier: "block", category: "fraud" };
-}
-
-function latestConfig(
-  overrides: Partial<ContentFilterRuntimeConfig> = {},
-): ContentFilterRuntimeConfig {
-  return {
-    words: [word("代开发票"), word("办假证"), word("加微信")],
-    retain_days: 90,
-    whitelist: ["证书", "验证码"],
-    whitelist_phrases: ["安全套接层"],
-    required_categories: ["politics", "violence"],
-    missing_required_categories: [],
-    whitelist_stats: { total: 3, words: 2, phrases: 1, duplicates: 0 },
-    ...overrides,
-  } as ContentFilterRuntimeConfig;
 }
 
 describe("过滤示例：按当前词表打星（纯前端演示）", () => {
@@ -119,89 +95,6 @@ describe("过滤示例：按当前词表打星（纯前端演示）", () => {
       hits: 0,
       segments: [],
     });
-  });
-});
-
-describe("两页共写 content_filter 段的字段归属", () => {
-  it("词表页保存：只覆盖 words + retain_days，白名单原样带回", () => {
-    const latest = latestConfig({
-      whitelist: ["证书"],
-      whitelist_phrases: ["安全套接层"],
-    });
-    const payload = mergeContentFilterPayload(
-      latest,
-      { words: [word("办假证")], retain_days: 180 },
-      CONTENT_FILTER_WORD_FIELDS,
-    );
-
-    expect(payload.words).toEqual([word("办假证")]);
-    expect(payload.retain_days).toBe(180);
-    expect(payload.whitelist).toEqual(["证书"]);
-    expect(payload.whitelist_phrases).toEqual(["安全套接层"]);
-  });
-
-  it("白名单页保存：只覆盖两份白名单，词表与保留期原样带回", () => {
-    const latest = latestConfig({ words: [word("加微信")], retain_days: 30 });
-    const payload = mergeContentFilterPayload(
-      latest,
-      { whitelist: ["证书", "验证码"], whitelist_phrases: ["fork 炸弹"] },
-      CONTENT_FILTER_WHITELIST_FIELDS,
-    );
-
-    expect(payload.whitelist).toEqual(["证书", "验证码"]);
-    expect(payload.whitelist_phrases).toEqual(["fork 炸弹"]);
-    expect(payload.words).toEqual([word("加微信")]);
-    expect(payload.retain_days).toBe(30);
-  });
-
-  it("兄弟页刚存的字段不会被本页旧快照覆盖（读-改-写语义）", () => {
-    const fresh = latestConfig({ whitelist: ["新加的词"] });
-    // 本页加载时的旧快照：白名单还是旧值。白名单页保存不该把 fresh 的白名单写回旧值。
-    const payload = mergeContentFilterPayload(
-      fresh,
-      { whitelist: ["旧快照里的词"], whitelist_phrases: [] },
-      CONTENT_FILTER_WHITELIST_FIELDS,
-    );
-
-    // 本页拥有的 whitelist 用本页提交值（它本来就该覆盖）；兄弟页没有的字段不会被碰。
-    expect(payload.whitelist).toEqual(["旧快照里的词"]);
-    expect(payload.words).toBe(fresh.words);
-    expect(payload.retain_days).toBe(90);
-    expect(fresh.whitelist).toEqual(["新加的词"]);
-  });
-
-  it("请求体四个字段永远齐全（后端对 PUT 是整段覆盖）", () => {
-    const payload = mergeContentFilterPayload(latestConfig(), {}, CONTENT_FILTER_WORD_FIELDS);
-
-    expect(Object.keys(payload).sort()).toEqual([
-      "auto_dispose",
-      "retain_days",
-      "whitelist",
-      "whitelist_phrases",
-      "words",
-    ]);
-  });
-
-  it("本页某字段为 undefined 时退回最新值；不原地修改入参", () => {
-    const latest = latestConfig();
-    const payload = mergeContentFilterPayload(latest, { words: undefined }, CONTENT_FILTER_WORD_FIELDS);
-
-    expect(payload.words).toEqual(latest.words);
-    expect(latest.words).toEqual([word("代开发票"), word("办假证"), word("加微信")]);
-  });
-
-  it("后端 nil 切片 / 缺字段按空数组与默认保留期兜底", () => {
-    const latest = {
-      ...latestConfig(),
-      whitelist: null as unknown as string[],
-      whitelist_phrases: null as unknown as string[],
-      retain_days: undefined as unknown as number,
-    };
-    const payload = mergeContentFilterPayload(latest, {}, CONTENT_FILTER_WORD_FIELDS);
-
-    expect(payload.whitelist).toEqual([]);
-    expect(payload.whitelist_phrases).toEqual([]);
-    expect(payload.retain_days).toBe(90);
   });
 });
 

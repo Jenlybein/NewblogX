@@ -9,7 +9,7 @@
  * 同级的 `/review/images` 与 `/review/content-filter` 仍是真实页面，不受影响。
  */
 onMounted(() => {
-  void navigateTo('/content/review', { replace: true })
+  void navigateTo('/review/article', { replace: true })
 })
 </script>
 

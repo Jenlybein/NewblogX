@@ -1,18 +1,26 @@
 import { describe, expectTypeOf, it } from "vitest";
 
 import type {
+  AIProviderItem,
+  AIProviderPayload,
   AIRuntimeConfig,
+  CaptchaRuntimeConfig,
+  ContentFilterRuntimeConfig,
   DecoRuntimeConfig,
   ImageGCRuntimeConfig,
   LogRuntimeConfig,
   MailRuntimeConfig,
   OAuthRuntimeConfig,
+  SMSRuntimeConfig,
+  SetupAdminPayload,
+  SetupStatusData,
   SiteLoginRuntimeConfig,
   SiteRuntimeConfig,
   StorageRuntimeConfig,
-  UploadRuntimeConfig,
+  VendorFieldItem,
+  VendorItem,
 } from "~/types/api";
-import type { RequiredSchema } from "~/types/contract";
+import type { RequiredSchema, Schema } from "~/types/contract";
 
 /**
  * 后台「站点」配置的编译期契约对账（#60 / #192 / #202 / ADR-0015 / ADR-0018；#283 改写）。
@@ -64,7 +72,7 @@ describe("旧右栏配置已从后台视图模型下线", () => {
     expectTypeOf<"recommended_authors" extends keyof SiteSectionResponse ? true : false>().toEqualTypeOf<false>();
   });
 
-  it("九段各有具名响应形状，后台类型一一派生自它们", () => {
+  it("十一段现役配置各有具名响应形状，后台类型一一派生自它们（upload 已退役）", () => {
     expectTypeOf<AIRuntimeConfig>().toEqualTypeOf<
       RequiredSchema<"internal_site_adapter_http.SiteSectionAiResponse">
     >();
@@ -77,17 +85,44 @@ describe("旧右栏配置已从后台视图模型下线", () => {
     expectTypeOf<OAuthRuntimeConfig>().toEqualTypeOf<
       RequiredSchema<"internal_site_adapter_http.SiteSectionOauthResponse">
     >();
+    expectTypeOf<SMSRuntimeConfig>().toEqualTypeOf<
+      RequiredSchema<"internal_site_adapter_http.SiteSectionSmsResponse">
+    >();
     expectTypeOf<LogRuntimeConfig>().toEqualTypeOf<
       RequiredSchema<"internal_site_adapter_http.SiteSectionLogResponse">
-    >();
-    expectTypeOf<UploadRuntimeConfig>().toEqualTypeOf<
-      RequiredSchema<"internal_site_adapter_http.SiteSectionUploadResponse">
     >();
     expectTypeOf<DecoRuntimeConfig>().toEqualTypeOf<
       RequiredSchema<"internal_site_adapter_http.SiteSectionDecoResponse">
     >();
     expectTypeOf<ImageGCRuntimeConfig>().toEqualTypeOf<
       RequiredSchema<"internal_site_adapter_http.SiteSectionImageGcResponse">
+    >();
+    expectTypeOf<ContentFilterRuntimeConfig>().toEqualTypeOf<
+      RequiredSchema<"internal_site_adapter_http.SiteSectionContentFilterResponse">
+    >();
+    expectTypeOf<CaptchaRuntimeConfig>().toEqualTypeOf<
+      RequiredSchema<"internal_site_adapter_http.SiteSectionCaptchaResponse">
+    >();
+  });
+
+  it("AI 供应商与初始化类型均从契约派生（ADR-0003）", () => {
+    expectTypeOf<AIProviderItem>().toEqualTypeOf<
+      RequiredSchema<"internal_ai_adapter_http.ProviderItem">
+    >();
+    expectTypeOf<VendorFieldItem>().toEqualTypeOf<
+      RequiredSchema<"internal_ai_adapter_http.VendorFieldItem">
+    >();
+    expectTypeOf<VendorItem>().toEqualTypeOf<
+      RequiredSchema<"internal_ai_adapter_http.VendorItem">
+    >();
+    expectTypeOf<AIProviderPayload>().toEqualTypeOf<
+      RequiredSchema<"internal_ai_adapter_http.ProviderPayload">
+    >();
+    expectTypeOf<SetupStatusData>().toEqualTypeOf<
+      RequiredSchema<"internal_user_adapter_http.SetupStatusResponse">
+    >();
+    expectTypeOf<SetupAdminPayload>().toEqualTypeOf<
+      Schema<"internal_user_adapter_http.SetupAdminRequest">
     >();
   });
 });

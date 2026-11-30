@@ -376,57 +376,23 @@ export type ContentFilterTopUser = RequiredSchema<"internal_filter_adapter_http.
 /** 风险页的 data 载荷：`{list, count, top_users}`。 */
 export type ContentFilterHitListData = RequiredSchema<"internal_filter_adapter_http.HitListResponse">
 
-/** 一条模型配置（密钥字段已被后端遮蔽为 ******）。 */
-export interface AIProviderItem {
-  id: string
-  name: string
-  vendor: string
-  model: string
-  enabled: boolean
-  fields: Record<string, string>
-}
+/** 一条模型配置（密钥字段已被后端遮蔽为 ******），从契约派生（ADR-0003）。 */
+export type AIProviderItem = RequiredSchema<"internal_ai_adapter_http.ProviderItem">;
 
 /** 供应商需要的单个配置项定义（后端下发，前端据此渲染表单）。 */
-export interface VendorFieldItem {
-  key: string
-  label: string
-  required: boolean
-  /** 敏感字段：用密码框，回显时是占位符 */
-  secret: boolean
-  placeholder: string
-  default: string
-}
+export type VendorFieldItem = RequiredSchema<"internal_ai_adapter_http.VendorFieldItem">;
 
 /** 供应商元数据。 */
-export interface VendorItem {
-  id: string
-  name: string
-  note: string
-  fields: VendorFieldItem[]
-}
+export type VendorItem = RequiredSchema<"internal_ai_adapter_http.VendorItem">;
 
-/** 新增 / 修改模型配置的请求体。 */
-export interface AIProviderPayload {
-  name: string
-  vendor: string
-  model: string
-  fields: Record<string, string>
-  enabled: boolean
-}
+/** 新增 / 修改模型配置的请求体（后台表单总是提交完整字段）。 */
+export type AIProviderPayload = RequiredSchema<"internal_ai_adapter_http.ProviderPayload">;
 
 /** 首次初始化状态。 */
-export interface SetupStatusData {
-  /** 为真表示库里还没有管理员，初始化入口开放 */
-  needs_admin: boolean
-}
+export type SetupStatusData = RequiredSchema<"internal_user_adapter_http.SetupStatusResponse">;
 
 /** 创建第一个管理员的请求体。 */
-export interface SetupAdminPayload {
-  username: string
-  password: string
-  email?: string
-  nickname?: string
-}
+export type SetupAdminPayload = Schema<"internal_user_adapter_http.SetupAdminRequest">;
 
 // ── 标签词库（管理后台「文章管理 → 标签管理」）───────────────────
 //

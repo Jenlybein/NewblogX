@@ -28,8 +28,8 @@ import {
   getArticleReviewTasks,
   batchReviewArticleTasks,
   reviewArticleTask,
-  getSiteRuntimeConfig,
 } from '~/services/admin'
+import { createHttpRuntimeConfigTransport } from '~/services/runtimeConfigTransport'
 import type { ArticleReviewReasonItem, ArticleReviewTaskItem } from '~/types/api'
 import { formatDateTime } from '~/utils/format'
 import { complianceVerdictMeta, riskLabelText, riskLevelMeta } from '~/utils/reviewRisk'
@@ -61,7 +61,7 @@ const aiReleaseFallback = ref(false)
 
 async function loadJudgeSwitches() {
   try {
-    const site = await getSiteRuntimeConfig()
+    const site = await createHttpRuntimeConfigTransport().readSection('site')
     scoreEnabled.value = site.article?.score_enabled !== false
     aiComplianceEnabled.value = site.article?.ai_compliance_enabled !== false
     aiReleaseFallback.value = site.article?.ai_failure_action === "release"

@@ -938,7 +938,7 @@ _Avoid_: 把它叫「质量闸门」或「合规判定」；说"闸门过了就�
 
 **文章审核设置（article review settings）**：
 「站点配置 → 内容修改与发布」下的第四页（`/site/article-review`，2026-11-27 从「文章发布」拆出、并放进内容组 —— 审核规则与"改词表 / 定发布线"是同一条内容生产链上的第三步），**文章侧**审核规则的唯一配置入口：**内容审核**（免审核开关）、**投稿配额**（一天能交几篇）、**发布质量闸门**（及格线 / 灰带 / 档界，木桶判定）、**质量达标自动放行**（下一条）。命中词的自动处置（下下条）住在 `content_filter` 段，因此跟着**关键词过滤页**的设置面板走，不在这页 —— 一个页面只碰一个配置段，避免"改完这页却要存那段"。它写的是 `site.article` 块，与「文章发布」**共用一个配置段**，所以保存走**字段级补丁**：两页各自只覆盖自己声明的字段。
-位置：`frontend_admin/app/components/settings/SettingsArticleReview.vue`；路由 `/site/article-review`（**路由前缀仍是 `/site`**：它编辑的是 `site.article` 块，而菜单归属回答的是"谁在用这一页"，两件事分开）；`site.article` 的字段归属见 `utils/siteSectionSave.ts` 的 `applySiteBlockFieldPatch`；决定见 [ADR-0029](./docs/adr/0029-admin-nav-three-levels-and-site-split.md)（第二版）与 [ADR-0023](./docs/adr/0023-quality-gate.md)。
+位置：`frontend_admin/app/components/settings/SettingsArticleReview.vue`；路由 `/site/article-review`（**路由前缀仍是 `/site`**：它编辑的是 `site.article` 块，而菜单归属回答的是"谁在用这一页"，两件事分开）；`site.article` 的字段归属与读写会话见 `utils/runtimeConfigOwnership.ts`（`RUNTIME_CONFIG_SLICES`）与 `composables/useRuntimeSectionEditor.ts`；决定见 [ADR-0029](./docs/adr/0029-admin-nav-three-levels-and-site-split.md)（第二版）与 [ADR-0023](./docs/adr/0023-quality-gate.md)。
 易混：与「文章审核」（`/review/article`）不是一件事——那一页是**队列**（这一篇批不批），这一页是**规则**（要不要审、审多严）。
 _Avoid_: 把两页都叫「文章审核」；在「文章发布」页再放一份免审核开关（双入口必然漂移）；直接整段 PUT（会把兄弟页的字段写回旧值）。
 
@@ -962,9 +962,9 @@ _Avoid_: 把"删评论"当成"处理这个人"（删完还会继续刷，封/禁
 
 **站点界面（site appearance）**：
 「站点配置」下的三级分组（2026-11-27），放"读者站长什么样"的两页：**装饰**（`/site/deco`）与**右栏卡片**（`/site/sidebar-cards`）。与「用户操作 / 验证码与通知」分开的理由是：那两组改的是"谁能做什么、消息怎么发"这类策略，这两页只影响外观，混在一起会让人以为它们也是开关。
-位置：`frontend_admin/app/utils/siteSettings.ts` 的 `SITE_INTERFACE_GROUP_LABEL` + `SITE_INTERFACE_SECTIONS`（右栏卡片不在站点域清单里，由 `menu.ts` 显式挂上）；决定见 [ADR-0029](./docs/adr/0029-admin-nav-three-levels-and-site-split.md)（第二版）。
+位置：`frontend_admin/app/utils/menu.ts` 唯一路由注册表中的「站点界面」分组（装饰带 `slices: ['deco']`，右栏卡片是独立运营位、无运行时配置切片）；决定见 [ADR-0029](./docs/adr/0029-admin-nav-three-levels-and-site-split.md)（第二版）。
 易混：与「媒体运营」（轮播 + 图片资源库）不同——那组管素材，这组管呈现层的开关与卡片。
-_Avoid_: 把装饰挂回「站点配置」裸挂层；把右栏卡片算进 `SiteSettingsSection` 清单（那套清单是"段 → 页"的映射，右栏卡片不是站点域）。
+_Avoid_: 把装饰挂回「站点配置」裸挂层；把右栏卡片算进运行时配置切片表 `RUNTIME_CONFIG_SLICES`（右栏卡片是独立运营位，不属于运行时配置段）。
 
 ---
 

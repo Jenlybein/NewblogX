@@ -32,7 +32,7 @@ const count = computed(() => views.value.length);
       </header>
 
       <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3" data-role="pinned-grid">
-        <article v-for="(view, index) in views" :key="view.id" class="home-pinned-card">
+        <article v-for="(view, index) in views" :key="view.id" class="home-pinned-card press-sink">
           <div class="flex items-center justify-between gap-2">
             <span class="home-pinned-card__index" aria-hidden="true">{{ String(index + 1).padStart(2, "0") }}</span>
             <span v-if="view.categoryLabel" class="blueprint-chip">{{ view.categoryLabel }}</span>
@@ -54,6 +54,7 @@ const count = computed(() => views.value.length);
  * 圆角取卡片阶梯（票 429）：网格在 blueprint-panel 里，面板自己是 20px 圆角，
  * 里面的卡若还是直角就会"咬"住面板的圆边，读起来像卡没做完。同一档 = 同轴曲率。 */
 .home-pinned-card {
+  position: relative;
   display: flex;
   min-height: 168px;
   flex-direction: column;
@@ -62,9 +63,21 @@ const count = computed(() => views.value.length);
   border-radius: var(--radius-lg);
   background: var(--color-surface);
   padding: 1rem;
+  cursor: pointer;
   transition:
+    transform var(--motion-fast) var(--motion-ease),
     background-color var(--motion-fast) var(--motion-ease),
     border-color var(--motion-fast) var(--motion-ease);
+}
+
+.home-pinned-card:active {
+  transform: translateY(2px);
+  background-color: var(--color-bg-subtle);
+}
+
+.home-pinned-card:has(.home-pinned-card__title:focus-visible) {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
 }
 
 /* 悬停：与信息流卡一致的"纸面被指到"（底色 + 描边，不加阴影、不改层级）。
@@ -73,6 +86,11 @@ const count = computed(() => views.value.length);
   .home-pinned-card:hover {
     border-color: var(--color-line-strong);
     background-color: var(--color-hover-surface);
+  }
+
+  .home-pinned-card:hover .home-pinned-card__title {
+    text-decoration: underline;
+    text-underline-offset: 4px;
   }
 }
 
@@ -94,9 +112,14 @@ const count = computed(() => views.value.length);
   color: var(--color-ink);
 }
 
-.home-pinned-card__title:hover {
-  text-decoration: underline;
-  text-underline-offset: 4px;
+.home-pinned-card__title::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.home-pinned-card__title:focus-visible {
+  outline: none;
 }
 
 /*
@@ -120,6 +143,12 @@ const count = computed(() => views.value.length);
 @media (prefers-reduced-motion: reduce) {
   .pinned-in-enter-active {
     transition: none;
+  }
+
+  .home-pinned-card:active {
+    transform: none;
+    background-color: var(--color-bg-subtle);
+    border-color: var(--color-line-strong);
   }
 }
 

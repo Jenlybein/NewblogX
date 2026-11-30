@@ -357,6 +357,71 @@ function pauseAutoPlay() {
 function resumeAutoPlay() {
   restartAutoPlay();
 }
+
+/* ------------------------------------------------------------------------------------
+ * 水平滑动手势（仅 ≥2 张轮播时生效）：
+ * - 舞台设置 `touch-action: pan-y` 保证纵向页面滚动永远不被劫持；
+ * - 忽略控件区（按钮）内起手的手势；
+ * - 水平主导（|dx| > |dy| * 1.2）且位移 ≥ 40px 或甩动速度 > 0.11px/ms（|dx| ≥ 16px）时切图。
+ * ---------------------------------------------------------------------------------- */
+const SWIPE_MIN_DISTANCE_PX = 40;
+const SWIPE_FLICK_MIN_DISTANCE_PX = 16;
+const SWIPE_FLICK_VELOCITY_PX_PER_MS = 0.11;
+const SWIPE_HORIZONTAL_RATIO = 1.2;
+
+let swipeGesture: { pointerId: number; startX: number; startY: number; startTime: number } | null =
+  null;
+let suppressNextStageClick = false;
+
+function onStagePointerDown(event: PointerEvent) {
+  if (!hasControls.value) return;
+  if (event.button && event.button !== 0) return;
+  const target = event.target instanceof Element ? event.target : null;
+  if (target?.closest(".banner-controls, button")) return;
+  swipeGesture = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    startTime: Date.now(),
+  };
+}
+
+function onStagePointerUp(event: PointerEvent) {
+  if (!swipeGesture || swipeGesture.pointerId !== event.pointerId) return;
+  const { startX, startY, startTime } = swipeGesture;
+  swipeGesture = null;
+  if (!hasControls.value) return;
+
+  const dx = event.clientX - startX;
+  const dy = event.clientY - startY;
+  const absX = Math.abs(dx);
+  const absY = Math.abs(dy);
+  if (absX <= absY * SWIPE_HORIZONTAL_RATIO) return;
+
+  const elapsedMs = Math.max(1, Date.now() - startTime);
+  const velocity = absX / elapsedMs;
+  const isSwipe =
+    absX >= SWIPE_MIN_DISTANCE_PX ||
+    (absX >= SWIPE_FLICK_MIN_DISTANCE_PX && velocity > SWIPE_FLICK_VELOCITY_PX_PER_MS);
+  if (!isSwipe) return;
+
+  suppressNextStageClick = true;
+  switchBanner(dx < 0 ? 1 : -1);
+  restartAutoPlay();
+}
+
+function onStagePointerCancel(event: PointerEvent) {
+  if (swipeGesture?.pointerId === event.pointerId) {
+    swipeGesture = null;
+  }
+}
+
+function onStageClickCapture(event: MouseEvent) {
+  if (!suppressNextStageClick) return;
+  suppressNextStageClick = false;
+  event.preventDefault();
+  event.stopPropagation();
+}
 </script>
 
 <template>
@@ -375,6 +440,10 @@ function resumeAutoPlay() {
     @mouseleave="resumeAutoPlay"
     @focusin="pauseAutoPlay"
     @focusout="resumeAutoPlay"
+    @pointerdown="onStagePointerDown"
+    @pointerup="onStagePointerUp"
+    @pointercancel="onStagePointerCancel"
+    @click.capture="onStageClickCapture"
   >
     <template v-if="currentBanner">
       <!--
@@ -508,6 +577,7 @@ function resumeAutoPlay() {
   position: absolute;
   inset: 0;
   pointer-events: none;
+  touch-action: pan-y;
 }
 
 /* 底图层（图层 0）：运营上传的首张轮播 cover。
@@ -523,6 +593,7 @@ function resumeAutoPlay() {
   display: block;
   overflow: hidden;
   pointer-events: auto;
+  touch-action: pan-y;
 }
 
 /* 图片层：铺满底图层、固定居中。上传时已定形成 16:9（票 200），旧封面也按居中兜底（票 204）。 */
@@ -806,7 +877,10 @@ function resumeAutoPlay() {
 
 /* 按下态：与箭头 / 圆点同一档（这个键此前完全没有按下反馈）。 */
 .banner-playback {
-  transition: transform var(--motion-fast) var(--motion-ease);
+  border-radius: var(--radius-pill);
+  transition:
+    background-color var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
 }
 
 .banner-playback:active:not(:disabled) {
@@ -823,9 +897,27 @@ function resumeAutoPlay() {
   transition: transform var(--motion-fast) var(--motion-ease);
 }
 
+.banner-arrow {
+  border-radius: var(--radius-pill);
+  transition:
+    background-color var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
+}
+
 .banner-arrow:active,
 .banner-dot:active {
   transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .banner-arrow:hover,
+  .banner-playback:not(:disabled):hover {
+    background-color: var(--color-on-inverse-line);
+  }
+
+  .banner-dot:not(.is-active):hover .banner-dot__ring {
+    border-color: var(--color-on-inverse);
+  }
 }
 
 /* 键盘焦点：功能蓝描边压一圈深墨垫环 —— 任意底图上都 ≥3:1，焦点环不会被照片吃掉。 */

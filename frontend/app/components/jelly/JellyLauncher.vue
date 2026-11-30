@@ -20,8 +20,8 @@ import { usePointerSpecular } from "~/composables/usePointerSpecular";
 //   1. 把状态渲染成外观（class + 无障碍属性）；
 //   2. 把指针/键盘事件翻译成 composable 的动作（悬停、按压、长按、触发）。
 //
-// 位置完全交给 CSS：角色固定右下角（`right` / `bottom` 直接吃安全区），收起把手
-// 固定右边缘垂直中部（`top: 45%`），避开底部进度条 / 页脚 / iPhone 手势条。
+// 位置完全交给 CSS：角色与收起把手均固定右下角（`right` / `bottom` 直接吃安全区），
+// 收起把手贴右边缘、与角色同底高，让「我先躲起来」提示与展开动作始终锚在右下角。
 // 组件不再写 `translate3d`、不再有拖拽与松手落位 —— 指针移动不产生任何位置语义。
 //
 // 收起态不画角色本体，改画贴右边缘的把手（44×56 命中区里的 16×56 薄玻璃胶囊）。
@@ -485,7 +485,7 @@ onBeforeUnmount(() => {
   box-shadow: var(--mascot-shadow);
   transform-origin: 50% 100%;
   animation-name: jelly-breathe;
-  animation-timing-function: var(--motion-ease);
+  animation-timing-function: ease-in-out;
   animation-iteration-count: infinite;
   transition:
     border-radius var(--motion-fast) var(--motion-ease),
@@ -501,7 +501,7 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-pill);
   background: var(--mascot-eye);
   user-select: none;
-  transition: height var(--motion-fast) var(--motion-ease);
+  transition: transform var(--motion-fast) var(--motion-ease);
 }
 
 .jelly-launcher__pupil {
@@ -515,14 +515,8 @@ onBeforeUnmount(() => {
 }
 
 /* 收起态把手：命中区 44×56（透明），可见胶囊 16×56 右对齐贴边、左侧圆角。
- *
- * 位置固定在**右边缘的垂直中部**（top 45% + 垂直居中），不贴右下角 —— 底部进度条、
- * 页脚、移动端底栏与 iPhone 手势条都碰不到它。z-index 50 高于页面普通 chrome，
- * 仍低于评论面板 / 弹窗的 60。
- *
- * 垂直居中用独立的 `translate` 属性而不是 `transform: translateY(-50%)`：进场动画
- * 的 `transform: translateX(4px)`、hover 的 scaleX / active 的 scale 都在用
- * `transform`，混在一起会互相覆盖。 */
+ * 位置固定在右下角（`bottom: calc(var(--jelly-margin) + env(safe-area-inset-bottom))`），
+ * 与展开态角色同底高；z-index 50 高于页面普通 chrome，仍低于评论面板 / 弹窗的 60。 */
 .jelly-launcher__handle {
   position: fixed;
   right: 0;
@@ -606,7 +600,7 @@ onBeforeUnmount(() => {
   opacity: 0;
 }
 
-/* 收起 chip：捏捏右上角。视觉 20×20（纸面 + 1px 结构线 + ×），命中区 28×28。 */
+/* 收起 chip：捏捏右上角。视觉 20×20（纸面 + 1px 结构线 + ×），命中区借 ::after 扩至 40×40。 */
 .jelly-collapse-chip {
   position: absolute;
   top: -6px;
@@ -620,6 +614,12 @@ onBeforeUnmount(() => {
   background: transparent;
   cursor: pointer;
   pointer-events: auto;
+}
+
+.jelly-collapse-chip::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
 }
 
 .jelly-collapse-chip__face {
@@ -637,9 +637,11 @@ onBeforeUnmount(() => {
     transform var(--motion-fast) var(--motion-ease);
 }
 
-.jelly-collapse-chip:hover .jelly-collapse-chip__face {
-  border-color: var(--color-ink-faint);
-  color: var(--color-ink);
+@media (hover: hover) and (pointer: fine) {
+  .jelly-collapse-chip:hover .jelly-collapse-chip__face {
+    border-color: var(--color-ink-faint);
+    color: var(--color-ink);
+  }
 }
 
 .jelly-collapse-chip:active .jelly-collapse-chip__face {
@@ -666,10 +668,27 @@ onBeforeUnmount(() => {
   transform: scale(1.22, 0.78);
 }
 
-/* reduce 覆盖必须排在六态之后（同特异性靠后者生效）。 */
+.jelly-launcher--open .jelly-launcher__button {
+  /* 预留 AI 面板的把手态：轻微压扁成面板右下角一角，面板就是从这里长出来的。 */
+  transform: scale(1.06, 0.88);
+  transform-origin: 100% 100%;
+}
+
+.jelly-launcher--open .jelly-launcher__body {
+  animation: none;
+  border-radius: var(--radius-md);
+}
+
+/* reduce 覆盖必须排在六态与 --open 之后（同特异性靠后者生效）。 */
 @media (prefers-reduced-motion: reduce) {
   .jelly-launcher--hover .jelly-launcher__button,
   .jelly-launcher--press .jelly-launcher__button {
+    transform: none;
+  }
+
+  .jelly-launcher--open .jelly-launcher__button,
+  .jelly-launcher__handle:active,
+  .jelly-collapse-chip:active .jelly-collapse-chip__face {
     transform: none;
   }
 
@@ -683,17 +702,6 @@ onBeforeUnmount(() => {
   }
 }
 
-.jelly-launcher--open .jelly-launcher__button {
-  /* 预留 AI 面板的把手态：轻微压扁成面板右下角一角，面板就是从这里长出来的。 */
-  transform: scale(1.06, 0.88);
-  transform-origin: 100% 100%;
-}
-
-.jelly-launcher--open .jelly-launcher__body {
-  animation: none;
-  border-radius: var(--radius-md);
-}
-
 .jelly-launcher--disabled .jelly-launcher__body {
   animation: none;
   filter: grayscale(0.75);
@@ -701,7 +709,7 @@ onBeforeUnmount(() => {
 }
 
 .jelly-launcher--disabled .jelly-launcher__eye {
-  height: 3px;
+  transform: scaleY(0.28);
 }
 
 .jelly-launcher--disabled .jelly-launcher__pupil {

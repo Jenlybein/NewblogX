@@ -51,6 +51,9 @@ func (e *TagInUseError) Error() string {
 	return fmt.Sprintf("该标签已有 %d 篇文章在用，请改用停用", e.count)
 }
 
+// UserMessage 实现 res.Fail 的受控文案通道，把引用篇数透出给管理员。
+func (e *TagInUseError) UserMessage() string { return e.Error() }
+
 // Unwrap 让 errors.Is / apperr.CodeOf 能拿到错误码（文案由 Error 覆盖）。
 func (e *TagInUseError) Unwrap() error { return apperr.New(apperr.CodeTagInUse) }
 

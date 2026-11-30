@@ -71,37 +71,40 @@ func (f PublishPolicyFunc) PublishPolicy() PublishPolicy {
 	return f()
 }
 
-// publishPolicyForCreate 解析创建文章使用的发布策略：
-// 注入了 PublishPolicyReader 时一律现读端口；未注入（纯单元测试）时回退到命令字段。
-func (s *Service) publishPolicyForCreate(cmd CreateArticleCmd) PublishPolicy {
+// resolveCommandPublishPolicy 解析命令侧发布策略：
+// 注入了 PublishPolicyReader 时一律现读端口；未注入（纯单元测试）时回退到命令自带字段。
+func (s *Service) resolveCommandPublishPolicy(fallback PublishPolicy) PublishPolicy {
 	if s.publishPolicy != nil {
 		return s.publishPolicy.PublishPolicy()
 	}
-	return PublishPolicy{
+	if fallback.AIFailureAction == "" {
+		fallback.AIFailureAction = siteconf.AIFailureManual
+	}
+	return fallback
+}
+
+// publishPolicyForCreate 解析创建文章使用的发布策略。
+func (s *Service) publishPolicyForCreate(cmd CreateArticleCmd) PublishPolicy {
+	return s.resolveCommandPublishPolicy(PublishPolicy{
 		SkipExamining:       cmd.SkipExamining,
 		WritePolicy:         cmd.Policy,
 		QualityGate:         cmd.QualityGate,
 		TagLimit:            cmd.TagLimit,
 		ScoreEnabled:        cmd.ScoreEnabled,
 		AIComplianceEnabled: cmd.AIComplianceEnabled,
-		AIFailureAction:     siteconf.AIFailureManual,
-	}
+	})
 }
 
 // publishPolicyForUpdate 解析更新文章使用的发布策略。
 func (s *Service) publishPolicyForUpdate(cmd UpdateArticleCmd) PublishPolicy {
-	if s.publishPolicy != nil {
-		return s.publishPolicy.PublishPolicy()
-	}
-	return PublishPolicy{
+	return s.resolveCommandPublishPolicy(PublishPolicy{
 		SkipExamining:       cmd.SkipExamining,
 		WritePolicy:         cmd.Policy,
 		QualityGate:         cmd.QualityGate,
 		TagLimit:            cmd.TagLimit,
 		ScoreEnabled:        cmd.ScoreEnabled,
 		AIComplianceEnabled: cmd.AIComplianceEnabled,
-		AIFailureAction:     siteconf.AIFailureManual,
-	}
+	})
 }
 
 // QualityGatePolicy 返回当前生效的质量闸门策略（供审核列表与人工审批记录放行线）。

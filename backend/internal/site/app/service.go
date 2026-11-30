@@ -75,7 +75,7 @@ type CaptchaGates struct {
 type Service struct {
 	banners domain.BannerRepository
 	images  domain.ImageResolver
-	runtime domain.RuntimeConfig
+	runtime RuntimeConfig
 	version string
 	qqURL   func() string
 	logger  Logger
@@ -98,7 +98,7 @@ type Service struct {
 func New(
 	banners domain.BannerRepository,
 	images domain.ImageResolver,
-	runtime domain.RuntimeConfig,
+	runtime RuntimeConfig,
 	version string,
 	qqURL func() string,
 	logger Logger,
@@ -739,7 +739,7 @@ const (
 	// ContentFilterActionDraft 命中落草稿（文章）/ 拒收（评论），配额不归还。
 	ContentFilterActionDraft = conf.ContentFilterActionDraft
 	// ContentFilterActionReject 命中落已拒绝且不可改（文章）/ 拒收（评论）。
-	ContentFilterActionReject = "reject"
+	ContentFilterActionReject = conf.ContentFilterActionReject
 	// contentFilterActionLegacyMask 是改造前的取值，读到时等价于 release。
 	contentFilterActionLegacyMask = conf.ContentFilterActionLegacyMask
 )

@@ -4,6 +4,7 @@ import { NButton, NCard, NInput, NModal, useMessage } from "naive-ui";
 import ImageCaptchaField from "~/components/auth/ImageCaptchaField.vue";
 import { useVerificationCodeFlow } from "~/composables/useVerificationCodeFlow";
 import type { SettingsActionResult } from "~/composables/useAccountSettingsSession";
+import { notifySettingsResult } from "~/utils/studioSettings";
 
 const props = defineProps<{
   currentEmail: string;
@@ -66,16 +67,6 @@ const passwordSmsFlow = useVerificationCodeFlow({
   captchaScope: "phone_verify",
 });
 
-function notifyResult(result: SettingsActionResult) {
-  if (result.ok) {
-    message.success(result.message);
-  } else if (result.level === "warning") {
-    message.warning(result.message);
-  } else {
-    message.error(result.message);
-  }
-}
-
 function openEmailModalDialog() {
   emailBindForm.email = props.currentEmail || emailBindForm.email;
   emailBindForm.email_code = "";
@@ -115,7 +106,7 @@ async function submitBindEmail() {
     email_id: emailBindCodeFlow.emailId.value,
     email_code: emailBindForm.email_code,
   });
-  notifyResult(result);
+  notifySettingsResult(message, result);
   if (result.ok) {
     emailBindForm.email_code = "";
     emailBindCodeFlow.reset();
@@ -139,7 +130,7 @@ async function submitBindPhone() {
     phone: phoneBindForm.phone,
     code: phoneBindForm.code,
   });
-  notifyResult(result);
+  notifySettingsResult(message, result);
   if (result.ok) {
     phoneBindForm.code = "";
     phoneBindCodeFlow.reset();
@@ -164,7 +155,7 @@ async function sendPasswordCode() {
 
 async function submitPasswordReset() {
   const result = await props.updatePasswordAction({ ...passwordForm });
-  notifyResult(result);
+  notifySettingsResult(message, result);
   if (result.ok) {
     passwordForm.old_password = "";
     passwordForm.sms_code = "";

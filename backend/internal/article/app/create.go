@@ -106,11 +106,16 @@ func (s *Service) Create(ctx context.Context, cmd CreateArticleCmd) (*CreateResu
 	})
 
 	// 事务外同步检查（配额已预占；新建文章无历史评分，不跑空 ID 风险扫描；按需跑同步质量闸门）。
-	check, err := s.pipeline().prepareSubmit(
-		ctx, cmd.Actor, articleID, domain.ArticleID(""),
-		texts.Title, texts.Content, policy, hits,
-		isSubmit, false, preReserved,
-	)
+	check, err := s.pipeline().prepareSubmit(ctx, prepareSubmitInput{
+		Actor:       cmd.Actor,
+		ArticleID:   articleID,
+		Title:       texts.Title,
+		Content:     texts.Content,
+		Policy:      policy,
+		Hits:        hits,
+		IsSubmit:    isSubmit,
+		PreReserved: preReserved,
+	})
 	if err != nil {
 		return nil, err
 	}

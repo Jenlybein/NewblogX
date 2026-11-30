@@ -144,7 +144,7 @@ func (h *Handler) Scoring(c *gin.Context) {
 			case apperr.IsCode(err, apperr.CodeAIScoreSaveFailed):
 				res.FailWithMsg("保存文章评分失败", c)
 			default:
-				res.FailWithMsg(err.Error(), c)
+				res.Fail(err, c)
 			}
 			return
 		}
@@ -190,7 +190,7 @@ func (h *Handler) MetaInfo(c *gin.Context) {
 	}
 	data, err := h.svc.Metainfo(callCtx(c), userID(c), cr.Content)
 	if err != nil {
-		res.FailWithMsg(err.Error(), c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(data, c)
@@ -273,7 +273,7 @@ func (h *Handler) SearchList(c *gin.Context) {
 	ctx := callCtx(c)
 	rewrite, err := h.svc.RewriteSearch(ctx, cr.Content)
 	if err != nil {
-		res.FailWithMsg(err.Error(), c)
+		res.Fail(err, c)
 		return
 	}
 	if rewrite.Intent != "search" {
@@ -282,7 +282,7 @@ func (h *Handler) SearchList(c *gin.Context) {
 	}
 	result, err := h.svc.SearchArticles(ctx, rewrite)
 	if err != nil {
-		res.FailWithMsg(err.Error(), c)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(result, c)

@@ -532,7 +532,7 @@ type contentFilterPatchRequest struct {
 func (h *Handler) UpdateContentFilterSection(c *gin.Context) {
 	var body contentFilterPatchRequest
 	if err := c.ShouldBindJSON(&body); err != nil {
-		res.Fail(apperr.NewWithMessage(apperr.CodeSiteContentFilterInvalid, err.Error()), c)
+		res.Fail(err, c)
 		return
 	}
 	patch := siteapp.ContentFilterPatch{

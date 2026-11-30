@@ -38,7 +38,7 @@ func (h *Handler) Projects(c *gin.Context) {
 	cards, total, err := h.svc.ListProjectCards(c.Request.Context(),
 		h.onlyAdminAuthors(), domain.Page{Offset: pageOffset(cr.Page, cr.Limit), Limit: cr.Limit})
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 
@@ -73,7 +73,7 @@ func (h *Handler) ProjectDetail(c *gin.Context) {
 	detail, err := h.svc.ProjectDetail(c.Request.Context(), project.ID(cr.ID),
 		h.viewerOf(c), h.onlyAdminAuthors())
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 
@@ -112,7 +112,7 @@ func (h *Handler) ProjectDetail(c *gin.Context) {
 func (h *Handler) AdminProjects(c *gin.Context) {
 	cards, err := h.svc.ListAdminProjectCards(c.Request.Context(), h.viewerOf(c))
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 
@@ -153,7 +153,7 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		Displayed:   cr.Displayed,
 	})
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	h.audit(c, "project_create", ctype.ID(id), true, "新建项目")
@@ -184,7 +184,7 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 		Description: cr.Description,
 		Cover:       cr.Cover,
 	}); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	h.audit(c, "project_update", uri.ID, true, "改项目")
@@ -209,7 +209,7 @@ func (h *Handler) DeleteProject(c *gin.Context) {
 		Actor:     h.viewerOf(c),
 		ProjectID: project.ID(uri.ID),
 	}); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	h.audit(c, "project_delete", uri.ID, true, "删项目")
@@ -236,7 +236,7 @@ func (h *Handler) SetProjectDisplay(c *gin.Context) {
 		ProjectID: project.ID(uri.ID),
 		Displayed: cr.Displayed,
 	}); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	h.audit(c, "project_display", uri.ID, true, "切换项目展示")
@@ -265,7 +265,7 @@ func (h *Handler) ReplaceProjectSortOrder(c *gin.Context) {
 		ids = append(ids, project.ID(id))
 	}
 	if err := h.svc.ReplaceProjectSortOrder(c.Request.Context(), h.viewerOf(c), ids); err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	// 批量换序没有单一目标：目标 ID 留空，不能把资源名 "projects" 当 ID 写进审计。

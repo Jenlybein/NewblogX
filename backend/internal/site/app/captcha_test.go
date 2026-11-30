@@ -30,7 +30,7 @@ func assertCaptchaInvalid(t *testing.T, label string, err error, field string) {
 	}
 	// 断言 UserMessage（而不是 Unwrap）：那才是后台真正会显示给运营的那一句。
 	// 走 apperr.NewWithMessage 之后具体原因不再是被包住 cause，而是错误值自带的
-	// 受控文案；响应层只对 Validation 类错误开放这条通道（res.Fail / FailWithValidError）。
+	// 受控文案；响应层只对 Validation 类错误开放这条通道（res.Fail）。
 	var carrier interface{ UserMessage() string }
 	if !errors.As(err, &carrier) {
 		t.Fatalf("%s 的错误没有带受控文案，后台无法知道该改哪一项", label)

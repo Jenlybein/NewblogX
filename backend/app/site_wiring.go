@@ -24,7 +24,7 @@ func WireSite(infra *Infra) *sitehttp.Handler {
 	if infra == nil {
 		return nil
 	}
-	var runtimePort sitedomain.RuntimeConfig
+	var runtimePort siteapp.RuntimeConfig
 	if infra.RuntimeSite != nil {
 		runtimePort = infra.RuntimeSite
 	}

@@ -210,3 +210,103 @@ func TestSubmitPipeline_E4_PlainDraftHitDraftDoesNotEmitFilterDrafted(t *testing
 		t.Fatalf("E4 回归：Update 存草稿命中 HitDraft 应发 EventArticleUpdated，不该发 EventArticleFilterDrafted，实际 %v", names)
 	}
 }
+
+type stubPublishGate struct {
+	err   error
+	calls int
+}
+
+func (g *stubPublishGate) EnsureCanPublish(_ context.Context, _ domain.UserID) error {
+	g.calls++
+	return g.err
+}
+
+// 回归：禁言/封禁作者提交自己的文章更新时，EnsureCanPublish 必须在 filterArticleText 之前执行，
+// 不得触发内容过滤与 content_filter_hit 落库 / 违规计分；非作者仍先因归属校验返回 ErrArticleNotFound。
+func TestSubmitPipeline_UpdatePublishGateBeforeFilter(t *testing.T) {
+	t.Parallel()
+
+	mutedErr := apperr.New(apperr.CodeUserMuted)
+
+	t.Run("禁言作者显式提交草稿：拦截且不调用过滤", func(t *testing.T) {
+		filter := &fakeTextFilter{words: []string{"代开发票"}, maskedBlockTier: true}
+		gate := &stubPublishGate{err: mutedErr}
+		svc, repos := newFilteredService(t, filter)
+		svc.WithPublishGate(gate)
+
+		articleID := ctype.NewID(41)
+		seedArticle(t, repos, articleID, author, domain.StatusDraft)
+		blocked := "代开发票找我"
+		submit := domain.StatusExamining
+
+		_, err := svc.Update(context.Background(), app.UpdateArticleCmd{
+			Actor:        authorViewer(),
+			ArticleID:    articleID,
+			Content:      &blocked,
+			TargetStatus: &submit,
+			Policy:       domain.OpenWritePolicy(),
+		})
+		if !apperr.IsCode(err, apperr.CodeUserMuted) {
+			t.Fatalf("禁言作者提交应返回 CodeUserMuted，实际 %v", err)
+		}
+		if gate.calls != 1 {
+			t.Fatalf("EnsureCanPublish 应调用 1 次，实际 %d 次", gate.calls)
+		}
+		if len(filter.calls) != 0 {
+			t.Fatalf("被账号闸门拦截的更新绝不能调用过滤，实际调用 %d 次", len(filter.calls))
+		}
+	})
+
+	t.Run("禁言作者编辑已发布文章触发重审：拦截且不调用过滤", func(t *testing.T) {
+		filter := &fakeTextFilter{words: []string{"代开发票"}, maskedBlockTier: true}
+		gate := &stubPublishGate{err: mutedErr}
+		svc, repos := newFilteredService(t, filter)
+		svc.WithPublishGate(gate)
+
+		articleID := ctype.NewID(42)
+		seedArticle(t, repos, articleID, author, domain.StatusPublished)
+		blocked := "修改后的代开发票正文"
+
+		_, err := svc.Update(context.Background(), app.UpdateArticleCmd{
+			Actor:     authorViewer(),
+			ArticleID: articleID,
+			Content:   &blocked,
+			Policy:    domain.OpenWritePolicy(),
+		})
+		if !apperr.IsCode(err, apperr.CodeUserMuted) {
+			t.Fatalf("禁言作者编辑已发布文章应返回 CodeUserMuted，实际 %v", err)
+		}
+		if gate.calls != 1 {
+			t.Fatalf("EnsureCanPublish 应调用 1 次，实际 %d 次", gate.calls)
+		}
+		if len(filter.calls) != 0 {
+			t.Fatalf("被账号闸门拦截的重审编辑绝不能调用过滤，实际调用 %d 次", len(filter.calls))
+		}
+	})
+
+	t.Run("非作者且被禁言：仍先校验归属返回 ErrArticleNotFound（防探测）", func(t *testing.T) {
+		filter := &fakeTextFilter{words: []string{"代开发票"}, maskedBlockTier: true}
+		gate := &stubPublishGate{err: mutedErr}
+		svc, repos := newFilteredService(t, filter)
+		svc.WithPublishGate(gate)
+
+		articleID := ctype.NewID(43)
+		seedArticle(t, repos, articleID, stranger, domain.StatusDraft)
+		blocked := "代开发票找我"
+		submit := domain.StatusExamining
+
+		_, err := svc.Update(context.Background(), app.UpdateArticleCmd{
+			Actor:        authorViewer(),
+			ArticleID:    articleID,
+			Content:      &blocked,
+			TargetStatus: &submit,
+			Policy:       domain.OpenWritePolicy(),
+		})
+		if err != domain.ErrArticleNotFound {
+			t.Fatalf("非作者应返回 ErrArticleNotFound，实际 %v", err)
+		}
+		if gate.calls != 0 || len(filter.calls) != 0 {
+			t.Fatalf("非作者不应触发账号闸门或过滤，gate=%d filter=%d", gate.calls, len(filter.calls))
+		}
+	})
+}

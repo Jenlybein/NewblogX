@@ -75,7 +75,7 @@ type StudioStatsResponse struct {
 func (h *Handler) StudioStats(c *gin.Context) {
 	stats, err := h.svc.StudioStats(c.Request.Context(), h.viewerOf(c))
 	if err != nil {
-		h.fail(c, err)
+		res.Fail(err, c)
 		return
 	}
 	res.OkWithData(toStudioStatsResponse(stats), c)

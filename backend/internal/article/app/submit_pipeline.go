@@ -58,39 +58,42 @@ type preTxCheckResult struct {
 	Verdict        qualityVerdict
 }
 
+// prepareSubmitInput 是写事务外同步检查的全部入参。
+type prepareSubmitInput struct {
+	Actor             domain.Viewer
+	ArticleID         domain.ArticleID
+	ExistingArticleID domain.ArticleID
+	Title             string
+	Content           string
+	Policy            PublishPolicy
+	Hits              hitFacts
+	IsSubmit          bool
+	CheckPublishGate  bool
+	PreReserved       SubmitQuotaReservation
+}
+
 // prepareSubmit 在数据库事务之外完成：账号闸门（可选）、配额预占、同步风险扫描与同步质量闸门。
 //
-// existingArticleID 非零表示已有文章（Update），才会跑同步风险扫描读历史评分；
+// ExistingArticleID 非零表示已有文章（Update），才会跑同步风险扫描读历史评分；
 // 新建文章没有历史评分记录，不再做无意义的空 ID 扫描。
-func (p submitPipeline) prepareSubmit(
-	ctx context.Context,
-	actor domain.Viewer,
-	articleID domain.ArticleID,
-	existingArticleID domain.ArticleID,
-	title, content string,
-	policy PublishPolicy,
-	hits hitFacts,
-	isSubmit bool,
-	checkPublishGate bool,
-	preReserved SubmitQuotaReservation,
-) (preTxCheckResult, error) {
+func (p submitPipeline) prepareSubmit(ctx context.Context, in prepareSubmitInput) (preTxCheckResult, error) {
 	out := preTxCheckResult{
-		Reservation:    preReserved,
-		HitDisposition: p.svc.dispositionAfterFilter(hits),
+		Reservation:    in.PreReserved,
+		HitDisposition: p.svc.dispositionAfterFilter(in.Hits),
 	}
-	if !isSubmit {
+	if !in.IsSubmit {
 		return out, nil
 	}
 
-	if checkPublishGate && p.svc.publishGate != nil {
-		if err := p.svc.publishGate.EnsureCanPublish(ctx, actor.UserID); err != nil {
+	if in.CheckPublishGate && p.svc.publishGate != nil {
+		if err := p.svc.publishGate.EnsureCanPublish(ctx, in.Actor.UserID); err != nil {
 			p.svc.releaseSubmitQuota(ctx, out.Reservation)
 			return preTxCheckResult{}, err
 		}
 	}
 
 	if out.Reservation == nil {
-		res, err := p.svc.reserveSubmitQuota(ctx, actor)
+		res, err := p.svc.reserveSubmitQuota(ctx, in.Actor)
 		if err != nil {
 			return preTxCheckResult{}, err
 		}
@@ -103,8 +106,8 @@ func (p submitPipeline) prepareSubmit(
 		return out, nil
 	}
 
-	if !policy.SkipExamining && !existingArticleID.IsZero() {
-		risk, err := p.svc.scanSubmitRisk(ctx, existingArticleID)
+	if !in.Policy.SkipExamining && !in.ExistingArticleID.IsZero() {
+		risk, err := p.svc.scanSubmitRisk(ctx, in.ExistingArticleID)
 		if err != nil {
 			p.svc.releaseSubmitQuota(ctx, out.Reservation)
 			return preTxCheckResult{}, err
@@ -112,14 +115,14 @@ func (p submitPipeline) prepareSubmit(
 		out.RiskRejected = risk.Rejected
 	}
 
-	if policy.NeedsSyncQualityGate() && !out.RiskRejected {
-		gateVerdict, err := p.svc.judgeQuality(ctx, policy.QualityGate, QualityGateInput{
-			ArticleID:     articleID,
-			AuthorID:      actor.UserID,
-			Title:         title,
-			Content:       content,
+	if in.Policy.NeedsSyncQualityGate() && !out.RiskRejected {
+		gateVerdict, err := p.svc.judgeQuality(ctx, in.Policy.QualityGate, QualityGateInput{
+			ArticleID:     in.ArticleID,
+			AuthorID:      in.Actor.UserID,
+			Title:         in.Title,
+			Content:       in.Content,
 			UpdatedAt:     p.svc.clock.Now(),
-			AuthorIsAdmin: actor.IsAdmin(),
+			AuthorIsAdmin: in.Actor.IsAdmin(),
 		})
 		if err != nil {
 			p.svc.releaseSubmitQuota(ctx, out.Reservation)

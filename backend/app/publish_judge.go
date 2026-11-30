@@ -8,6 +8,7 @@ import (
 
 	siteconf "myblogx/conf/site"
 	aipkg "myblogx/internal/ai"
+	aiapp "myblogx/internal/ai/app"
 	"myblogx/internal/apperr"
 	articleapp "myblogx/internal/article/app"
 	articledomain "myblogx/internal/article/domain"
@@ -94,15 +95,17 @@ func (r effectivePublishPolicyReader) PublishPolicy() articleapp.PublishPolicy {
 }
 
 // aiScoreEnsurer 把 AI 模块的补评分能力适配为 article/app.ScoreEnsurer。
-type aiScoreEnsurer struct{}
+type aiScoreEnsurer struct {
+	ai *aiapp.Service
+}
 
-func (aiScoreEnsurer) EnsureScore(ctx context.Context, articleID articledomain.ArticleID) error {
-	if aiService == nil {
+func (e aiScoreEnsurer) EnsureScore(ctx context.Context, articleID articledomain.ArticleID) error {
+	if e.ai == nil {
 		return apperr.New(apperr.CodeArticleScoreUnavailable)
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, scoreWaitTimeout)
 	defer cancel()
-	if err := aiService.EnsureScoreIfMissing(waitCtx, articleID.Uint64()); err != nil {
+	if err := e.ai.EnsureScoreIfMissing(waitCtx, articleID.Uint64()); err != nil {
 		return apperr.Wrap(apperr.CodeArticleScoreUnavailable, err)
 	}
 	return nil
@@ -111,12 +114,13 @@ func (aiScoreEnsurer) EnsureScore(ctx context.Context, articleID articledomain.A
 // aiComplianceChecker 把 AI 模块的合规判定能力适配为 article/app.ComplianceChecker。
 type aiComplianceChecker struct {
 	infra *Infra
+	ai    *aiapp.Service
 }
 
 func (c aiComplianceChecker) CheckCompliance(
 	ctx context.Context, articleID articledomain.ArticleID, authorID articledomain.UserID,
 ) (articleapp.ComplianceResult, error) {
-	if aiService == nil {
+	if c.ai == nil {
 		return articleapp.ComplianceResult{}, apperr.New(apperr.CodeAIServiceOff)
 	}
 	isAdmin, err := userIsAdmin(ctx, c.infra, authorID)
@@ -127,7 +131,7 @@ func (c aiComplianceChecker) CheckCompliance(
 		UserID:  authorID,
 		IsAdmin: isAdmin,
 	})
-	result, err := aiService.CheckArticleCompliance(checkCtx, articleID.Uint64())
+	result, err := c.ai.CheckArticleCompliance(checkCtx, articleID.Uint64())
 	if err != nil {
 		return articleapp.ComplianceResult{}, err
 	}

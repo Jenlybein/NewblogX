@@ -348,7 +348,7 @@ func (s *Service) confirm(ctx context.Context, taskID uint64, meta *uploadedMeta
 		task.Status = domain.TaskFailed
 		task.ErrorMsg = err.Error()
 		if saveErr := s.tasks.Save(ctx, task, finalizedKeepAlive); saveErr != nil && s.logger != nil {
-			s.logger.Warnf("保存失败的上传任务状态失败: task=%d err=%v", task.ID, saveErr)
+			s.logger.Warnf("保存失败的上传任务状态失败: task=%s err=%v", task.ID, saveErr)
 		}
 		return nil, err
 	}
@@ -400,7 +400,7 @@ func (s *Service) verify(ctx context.Context, task *domain.Task, meta *uploadedM
 		// （fop 与字节两条通道各自为什么失败）只能落在这里 —— 任务上的
 		// ErrorMsg 存的是文案，不存 cause，2026-11-26 那次事故就靠这条日志定位。
 		if s.logger != nil {
-			s.logger.Warnf("读取图片信息失败: task=%d key=%s err=%v", task.ID, task.ObjectKey, err)
+			s.logger.Warnf("读取图片信息失败: task=%s key=%s err=%v", task.ID, task.ObjectKey, err)
 		}
 		return nil, err
 	}
@@ -482,7 +482,7 @@ func (s *Service) persist(ctx context.Context, task *domain.Task, verified *veri
 	s.applyPendingAudit(ctx, &image)
 	if image.Status == domain.StatusPending {
 		if err := s.CensorNow(ctx, &image); err != nil && s.logger != nil {
-			s.logger.Warnf("入库后主动审核未完成（图保持待审核）: image=%d err=%v", image.ID, err)
+			s.logger.Warnf("入库后主动审核未完成（图保持待审核）: image=%s err=%v", image.ID, err)
 		}
 	}
 
@@ -498,7 +498,7 @@ func (s *Service) persist(ctx context.Context, task *domain.Task, verified *veri
 	task.ImageID = &imageID
 
 	if err := s.tasks.Save(ctx, task, finalizedKeepAlive); err != nil && s.logger != nil {
-		s.logger.Warnf("保存完成的上传任务状态失败: task=%d err=%v", task.ID, err)
+		s.logger.Warnf("保存完成的上传任务状态失败: task=%s err=%v", task.ID, err)
 	}
 
 	return &ConfirmResult{Task: task, Image: &image, Snapshot: s.buildSnapshot(ctx, task, &image)}, nil
@@ -515,7 +515,7 @@ func (s *Service) applyPendingAudit(ctx context.Context, image *domain.Image) {
 	}
 	status := domain.StatusFromSuggestion(name)
 	if _, err := s.applyTransition(ctx, image, status, domain.AuditSourcePendingCallback); err != nil && s.logger != nil {
-		s.logger.Warnf("应用审核结果失败: image=%d err=%v", image.ID, err)
+		s.logger.Warnf("应用审核结果失败: image=%s err=%v", image.ID, err)
 	}
 }
 
@@ -567,19 +567,19 @@ func (s *Service) applyTransition(ctx context.Context, image *domain.Image, next
 		s.recordViolation(ctx, image)
 		if s.cfg().AuditAutoDelete {
 			if err := s.storage.Delete(image.Bucket, image.ObjectKey); err != nil && s.logger != nil {
-				s.logger.Warnf("删除违规图对象失败（待重试）: image=%d key=%s source=%s err=%v",
+				s.logger.Warnf("删除违规图对象失败（待重试）: image=%s key=%s source=%s err=%v",
 					image.ID, image.ObjectKey, source, err)
 			}
 		}
 	case domain.StatusReviewing:
 		if err := s.storage.SetEnabled(ctx, image.Bucket, image.ObjectKey, false); err != nil && s.logger != nil {
-			s.logger.Warnf("疑似图禁用对象失败（图已进人工队列）: image=%d key=%s source=%s err=%v",
+			s.logger.Warnf("疑似图禁用对象失败（图已进人工队列）: image=%s key=%s source=%s err=%v",
 				image.ID, image.ObjectKey, source, err)
 		}
 	case domain.StatusPass:
 		if source == domain.AuditSourceManual {
 			if err := s.storage.SetEnabled(ctx, image.Bucket, image.ObjectKey, true); err != nil && s.logger != nil {
-				s.logger.Warnf("放行时解禁对象失败（图已标为通过）: image=%d key=%s err=%v",
+				s.logger.Warnf("放行时解禁对象失败（图已标为通过）: image=%s key=%s err=%v",
 					image.ID, image.ObjectKey, err)
 			}
 		}

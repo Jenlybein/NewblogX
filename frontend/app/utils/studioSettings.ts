@@ -128,3 +128,27 @@ export function maskPhone(phone: string): string {
   }
   return `${normalized.slice(0, 3)}****${normalized.slice(7)}`;
 }
+
+export interface SettingsNotifier {
+  success: (content: string) => unknown;
+  warning: (content: string) => unknown;
+  error: (content: string) => unknown;
+}
+
+export type SettingsActionNotice =
+  | { ok: true; message: string }
+  | { ok: false; level: "warning" | "error"; message: string };
+
+/** 把账号设置动作的执行结果统一分发到消息条（success / warning / error）。 */
+export function notifySettingsResult(
+  notifier: SettingsNotifier,
+  result: SettingsActionNotice,
+): void {
+  if (result.ok) {
+    notifier.success(result.message);
+  } else if (result.level === "warning") {
+    notifier.warning(result.message);
+  } else {
+    notifier.error(result.message);
+  }
+}

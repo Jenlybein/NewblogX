@@ -431,6 +431,27 @@ describe("useStudioArticle · 封面", () => {
     expect(pendingState.cover).toBe(false);
   });
 
+  it("pending_audit 时清除本地定形预览，避免编辑器残留未生效的本地 blob 预览", async () => {
+    uploadImageByTaskMock.mockResolvedValue({
+      outcome: "pending_audit",
+      imageId: "img-pending",
+      url: "",
+      hash: "etag-pending",
+      status: "pending_audit",
+      auditStatus: "review",
+      message: "封面正在人工审核中，通过后可用",
+      skipUpload: false,
+    });
+    const { api, message, pendingState } = await harness();
+
+    await api.handleCoverFileChange(fileChangeEvent(imageFile()));
+
+    expect(message.info).toHaveBeenCalledWith("封面正在人工审核中，通过后可用");
+    expect(api.form.cover_image_id).toBeNull();
+    expect(api.coverDisplayPreviewUrl.value).toBe("");
+    expect(pendingState.cover).toBe(false);
+  });
+
   it("上传过程会播报阶段文案", async () => {
     uploadImageByTaskMock.mockImplementation(async (_file: File, options: { onStage: (s: never) => void }) => {
       options.onStage("hashing" as never);

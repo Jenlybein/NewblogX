@@ -523,7 +523,14 @@ export function useInboxCenter(options: UseInboxCenterOptions = {}) {
    * 包装成 {"kind":"image","image_url":...} 落库，所以前端这里传**裸地址**即可，
    * 不要自己拼那段 JSON（拼了就会被包两层，解析出来是 JSON 文本）。
    */
-  async function sendChatImage(file: File): Promise<false | SendCurrentChatMessageResult> {
+  async function sendChatImage(
+    file: File,
+  ): Promise<
+    | false
+    | (SendCurrentChatMessageResult & { outcome: "ready" })
+    | { outcome: "pending_audit"; message: string }
+    | { outcome: "rejected"; message: string }
+  > {
     if (!activeSession.value) {
       return false;
     }
@@ -533,10 +540,17 @@ export function useInboxCenter(options: UseInboxCenterOptions = {}) {
       // 私信发图是任意比例照片，#215 没有定形：显式不声明用途，
       // 后端确认时才不会拿封面 16:9 规则把它误判为失败。
       const uploaded = await uploadImageByTask(file, { purpose: null });
-      if (!uploaded.url) {
-        throw new Error("上传成功但未返回图片地址");
+      if (uploaded.outcome === "pending_audit") {
+        return { outcome: "pending_audit", message: uploaded.message };
       }
-      return await deliverChatMessage(uploaded.url, 2);
+      if (uploaded.outcome === "rejected") {
+        return { outcome: "rejected", message: uploaded.message };
+      }
+      const sent = await deliverChatMessage(uploaded.url, 2);
+      if (!sent) {
+        return false;
+      }
+      return { outcome: "ready", ...sent };
     } finally {
       imagePending.value = false;
     }

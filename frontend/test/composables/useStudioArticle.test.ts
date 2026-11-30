@@ -148,7 +148,15 @@ beforeEach(() => {
   getCategoryOptionsMock.mockResolvedValue([{ label: "后端", value: "cat-1" }]);
   createCategoryMock.mockResolvedValue({});
   getArticleDetailMock.mockResolvedValue(null);
-  uploadImageByTaskMock.mockResolvedValue({ image_id: "img-9", url: "https://cdn.example.com/new.png" });
+  uploadImageByTaskMock.mockResolvedValue({
+    outcome: "ready",
+    imageId: "img-9",
+    url: "https://cdn.example.com/new.png",
+    hash: "etag-9",
+    skipUpload: false,
+    status: "ready",
+    auditStatus: "pass",
+  });
   buildPayloadMock.mockReturnValue({ title: "t", content: "c", status: 1 });
   useAuthStoreMock.mockReturnValue({ profileId: "u1" });
 });
@@ -389,13 +397,36 @@ describe("useStudioArticle · 封面", () => {
     expect(api.form.cover_image_id).toBeNull();
   });
 
-  it("上传成功但没返回 image_id 时按失败处理（不能写入空 id）", async () => {
-    uploadImageByTaskMock.mockResolvedValue({ image_id: "", url: "" });
+  it("图片正在审核中时弹 info 提示，不报红色错误", async () => {
+    uploadImageByTaskMock.mockResolvedValue({
+      outcome: "pending_audit",
+      auditStatus: "pending",
+      message: "图片已上传，正在机器审核（通常几秒，通过后自动生效）",
+      skipUpload: false,
+    });
     const { api, message, pendingState } = await harness();
 
     await api.handleCoverFileChange(fileChangeEvent(imageFile()));
 
-    expect(message.error).toHaveBeenCalledWith("上传成功但未返回可用图片标识");
+    expect(message.info).toHaveBeenCalledWith("图片已上传，正在机器审核（通常几秒，通过后自动生效）");
+    expect(message.error).not.toHaveBeenCalled();
+    expect(api.form.cover_image_id).toBeNull();
+    expect(pendingState.cover).toBe(false);
+  });
+
+  it("图片被拒时弹 warning 提示，不报红色错误", async () => {
+    uploadImageByTaskMock.mockResolvedValue({
+      outcome: "rejected",
+      auditStatus: "block",
+      message: "图片包含违规内容，已被拒绝并删除，请换一张",
+      skipUpload: false,
+    });
+    const { api, message, pendingState } = await harness();
+
+    await api.handleCoverFileChange(fileChangeEvent(imageFile()));
+
+    expect(message.warning).toHaveBeenCalledWith("图片包含违规内容，已被拒绝并删除，请换一张");
+    expect(message.error).not.toHaveBeenCalled();
     expect(api.form.cover_image_id).toBeNull();
     expect(pendingState.cover).toBe(false);
   });
@@ -404,7 +435,15 @@ describe("useStudioArticle · 封面", () => {
     uploadImageByTaskMock.mockImplementation(async (_file: File, options: { onStage: (s: never) => void }) => {
       options.onStage("hashing" as never);
       options.onStage("uploading_to_qiniu" as never);
-      return { image_id: "img-9", url: "https://cdn.example.com/new.png" };
+      return {
+        outcome: "ready",
+        imageId: "img-9",
+        url: "https://cdn.example.com/new.png",
+        hash: "etag-9",
+        skipUpload: false,
+        status: "ready",
+        auditStatus: "pass",
+      };
     });
     const { api } = await harness();
 
@@ -745,7 +784,7 @@ describe("useStudioArticle · 封面：上传前定形（票 200；#204 取景�
     expect(api.coverImageSize.value).toBeNull();
     expect(api.coverBadge.value).toBeNull();
     expect(api.coverError.value).toBe("无法读取这张图片，请换一张");
-    expect(message.warning).toHaveBeenCalledWith("无法读取这张图片，请换一张");
+    expect(message.error).toHaveBeenCalledWith("无法读取这张图片，请换一张");
   });
 
   it("非图片文件在定形前就被拒（不调定形、不上传）", async () => {
@@ -800,7 +839,15 @@ describe("useStudioArticle · 封面：上传前定形（票 200；#204 取景�
     await api.handleCoverFileChange(fileChangeEvent(imageFile()));
     expect(api.coverError.value).toBe("网络断开");
 
-    uploadImageByTaskMock.mockResolvedValue({ image_id: "img-9", url: "https://cdn.example.com/new.png" });
+    uploadImageByTaskMock.mockResolvedValue({
+    outcome: "ready",
+    imageId: "img-9",
+    url: "https://cdn.example.com/new.png",
+    hash: "etag-9",
+    skipUpload: false,
+    status: "ready",
+    auditStatus: "pass",
+  });
     await api.handleCoverFileChange(fileChangeEvent(imageFile()));
     expect(api.coverError.value).toBe("");
   });

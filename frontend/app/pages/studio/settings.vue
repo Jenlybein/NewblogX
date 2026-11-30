@@ -5,7 +5,7 @@ import { NAlert, NButton, NCard, NInput, NModal, NSwitch, useMessage } from "nai
 import AppAvatar from "~/components/common/AppAvatar.vue";
 import ImageCropDialog from "~/components/studio/ImageCropDialog.vue";
 import { bindPhone, sendEmailCode, sendSmsCode, setAccountPassword } from "~/services/auth";
-import { UploadRejectedError, uploadImageByTask } from "~/services/image";
+import { uploadImageByTask } from "~/services/image";
 import { getTagOptions } from "~/services/search";
 import {
   bindUserEmail,
@@ -15,7 +15,7 @@ import {
   renewPasswordByEmail,
 } from "~/services/studio";
 import { getSelfUserDetail } from "~/services/user";
-import { useImageCropUpload, type ImageFramingRequest } from "~/composables/useImageCropUpload";
+import { useImageCropUpload } from "~/composables/useImageCropUpload";
 import {
   AVATAR_RATIO_TEXT,
   AVATAR_SHAPE_OPTIONS,
@@ -123,46 +123,10 @@ const preferenceForm = reactive({
 });
 
 const avatarFileInputRef = ref<HTMLInputElement | null>(null);
-const avatarUploading = reactive({
-  pending: false,
-  stage: "",
-});
 const avatarDirty = ref(false);
 const showEmailModal = ref(false);
 const showPhoneModal = ref(false);
 const showPasswordModal = ref(false);
-
-/**
- * 裁剪窗请求（票 215）：非 null 表示头像比例不合规，等作者选区域。
- * 这段时间没有上传、没有改 profileForm；取消就保留原头像。
- */
-const avatarCropRequest = ref<ImageFramingRequest | null>(null);
-/** 待裁剪原图的本地预览地址（弹窗里可拖动的那张图）。 */
-const avatarCropPreviewUrl = ref("");
-
-function createPreviewUrl(blob: Blob): string {
-  try {
-    return typeof URL.createObjectURL === "function" ? URL.createObjectURL(blob) : "";
-  } catch {
-    return "";
-  }
-}
-
-function revokePreviewUrl(url: string) {
-  if (!url) return;
-  try {
-    if (typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
-  } catch {
-    // 已释放或环境不支持：忽略。
-  }
-}
-
-function resetAvatarCrop() {
-  const url = avatarCropPreviewUrl.value;
-  avatarCropPreviewUrl.value = "";
-  avatarCropRequest.value = null;
-  revokePreviewUrl(url);
-}
 
 /**
  * 头像的上传顺序与封面同源（`useImageCropUpload`）：
@@ -170,6 +134,14 @@ function resetAvatarCrop() {
  */
 const avatarCropFlow = useImageCropUpload({
   options: AVATAR_SHAPE_OPTIONS,
+  timeoutMessage: "头像处理超时，请换一张图重试",
+  stageLabels: { uploading_to_qiniu: "正在上传头像…" },
+  messages: {
+    checking: "正在检查图片比例…",
+    framingRequired: `图片比例不符合 ${AVATAR_RATIO_TEXT}，请选择要露出的区域`,
+    shapingConfirm: "正在按选定区域定形头像…",
+    cancelled: "已取消本次上传，保留原头像",
+  },
   measure: (file) => measureImage(file),
   shape: async (file, options) => {
     const blob = options.framing
@@ -181,25 +153,36 @@ const avatarCropFlow = useImageCropUpload({
       size: AVATAR_SHAPE_OPTIONS.target,
     };
   },
-  requestFraming: (request) => {
-    avatarCropRequest.value = request;
-    avatarCropPreviewUrl.value = createPreviewUrl(request.file);
-    avatarUploading.stage = `图片比例不符合 ${AVATAR_RATIO_TEXT}，请选择要露出的区域`;
+  requestFraming: () => {
+    // 裁剪状态与预览 URL 已由 useImageCropUpload 接管。
   },
-  upload: async (shaped) => {
-    const uploadResult = await uploadImageByTask(shaped.file, {
-      onStage: mapAvatarUploadStage,
+  upload: (shaped, onStage) =>
+    uploadImageByTask(shaped.file, {
+      onStage,
       purpose: "avatar",
-    });
-    if (!uploadResult.image_id || !uploadResult.url) {
-      throw new Error("上传成功但缺少图片标识");
-    }
+    }),
+  onReady: (uploadResult) => {
     profileForm.avatar = uploadResult.url;
-    profileForm.avatar_image_id = uploadResult.image_id;
+    profileForm.avatar_image_id = uploadResult.imageId;
     avatarDirty.value = true;
     avatarUploading.stage = "头像上传完成";
     message.success("头像上传成功");
   },
+  onPendingAudit: (outcome) => {
+    message.info(outcome.message);
+  },
+  onRejected: (outcome) => {
+    message.warning(outcome.message);
+  },
+  onError: (error) => {
+    message.error(errorMessage(error, "头像上传失败"));
+  },
+});
+
+const { cropRequest: avatarCropRequest, cropPreviewUrl: avatarCropPreviewUrl } = avatarCropFlow;
+const avatarUploading = reactive({
+  pending: avatarCropFlow.uploading,
+  stage: avatarCropFlow.stage,
 });
 
 watch(
@@ -468,36 +451,6 @@ function clearAvatar() {
   }
 }
 
-function mapAvatarUploadStage(stage: "hashing" | "creating_task" | "uploading_to_qiniu" | "polling_status") {
-  const stageMap = {
-    hashing: "正在计算文件指纹…",
-    creating_task: "正在创建上传任务…",
-    uploading_to_qiniu: "正在上传头像…",
-    polling_status: "正在确认上传状态…",
-  } as const;
-  avatarUploading.stage = stageMap[stage];
-}
-
-/**
- * 选完头像后（票 215）：量原图尺寸 → 判 1:1 比例。
- * 相差 ≤1% → 自动居中定形成 256×256 PNG 并上传；相差 >1% → 只打开裁剪窗，
- * 不产出文件、不上传；取消即保留原头像。
- */
-/** 给一段异步流程加兜底超时：超时就抛错，避免界面被一个不回调的 Promise 锁死。 */
-async function withTimeout<T>(task: Promise<T>, ms: number, message: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      task,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), ms);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
 async function handleAvatarFileChange(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
@@ -511,51 +464,18 @@ async function handleAvatarFileChange(event: Event) {
     return;
   }
 
-  resetAvatarCrop();
-  avatarUploading.pending = true;
-  avatarUploading.stage = "正在检查图片比例…";
   try {
-    // 量尺寸 / 定形 / 上传整条链走一次兜底超时：图片解码在个别文件上会永远不回调
-    // （2026-11-25 线上复现：选第二张图后界面停在"正在检查图片比例…"，按钮永久禁用，
-    //  再选也不会重新触发）。宁可报"超时请重试"，也不要把界面锁死。
-    await withTimeout(avatarCropFlow.select(file), 60_000, "头像处理超时，请换一张图重试");
-  } catch (error) {
-    avatarUploading.stage = "";
-    // 图片被审核判违规（或被删除 / 失效）不算"上传出故障"：换个警告样式，
-    // 并且文案已经在错误里说清了该怎么做，不要再套一句泛化的"上传失败"。
-    if (error instanceof UploadRejectedError) {
-      message.warning(error.message);
-    } else {
-      message.error(errorMessage(error, "头像上传失败"));
-    }
+    await avatarCropFlow.select(file);
   } finally {
-    avatarUploading.pending = false;
     input.value = "";
   }
 }
 
 /** 裁剪窗确认：按选定区域定形成新的 256×256 PNG 再上传（不存裁剪参数）。 */
 async function confirmAvatarCrop(framing: ShapeFramingState) {
-  const request = avatarCropRequest.value;
-  if (!request) {
-    return;
-  }
-  resetAvatarCrop();
-  avatarUploading.pending = true;
-  avatarUploading.stage = "正在按选定区域定形头像…";
   try {
-    await avatarCropFlow.confirm(request, framing);
-  } catch (error) {
-    avatarUploading.stage = "";
-    // 图片被审核判违规（或被删除 / 失效）不算"上传出故障"：换个警告样式，
-    // 并且文案已经在错误里说清了该怎么做，不要再套一句泛化的"上传失败"。
-    if (error instanceof UploadRejectedError) {
-      message.warning(error.message);
-    } else {
-      message.error(errorMessage(error, "头像上传失败"));
-    }
+    await avatarCropFlow.confirm(framing);
   } finally {
-    avatarUploading.pending = false;
     if (avatarFileInputRef.value) {
       avatarFileInputRef.value.value = "";
     }
@@ -564,8 +484,7 @@ async function confirmAvatarCrop(framing: ShapeFramingState) {
 
 /** 裁剪窗取消：中止本次上传；原头像（profileForm.avatar / avatar_image_id）保持不变。 */
 function cancelAvatarCrop() {
-  resetAvatarCrop();
-  avatarUploading.stage = "已取消本次上传，保留原头像";
+  avatarCropFlow.cancel();
 }
 
 async function sendBindCode() {

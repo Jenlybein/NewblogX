@@ -7,7 +7,7 @@ import { buildStudioArticlePayload } from "~/utils/studioArticlePayload";
 import { uploadImageByTask } from "~/services/image";
 import { getCategoryOptions, getTagOptions, createCategory } from "~/services/search";
 import { useAuthStore } from "~/stores/auth";
-import { useImageCropUpload, type ImageFramingRequest } from "~/composables/useImageCropUpload";
+import { useImageCropUpload } from "~/composables/useImageCropUpload";
 import {
   isImageFile,
   measureImage,
@@ -137,7 +137,6 @@ export async function useStudioArticle(deps: StudioArticleDeps) {
   const coverFileInputRef = ref<HTMLInputElement | null>(null);
 
   const coverPreviewUrl = ref("");
-  const coverUploadStage = ref("");
   /** 面板里留住的错误文案（上传失败不再只靠一闪而过的 toast）。 */
   const coverError = ref("");
 
@@ -151,63 +150,73 @@ export async function useStudioArticle(deps: StudioArticleDeps) {
   const coverDirty = ref(false);
 
   /**
-   * 裁剪窗请求（票 215）：非 null 表示"图片比例不合规，等作者选区域"。
-   * 这期间没有定形产物、没有上传，现有封面（form.cover_image_id / coverPreviewUrl）保持不变。
-   */
-  const coverCropRequest = ref<ImageFramingRequest | null>(null);
-  /** 待裁剪原图的本地预览地址（弹窗里可拖动的那张图）；关闭/确认后释放。 */
-  const coverCropPreviewUrl = ref("");
-
-  /** 本地预览地址：环境没有 object URL 时留空，不抛给页面。 */
-  function createPreviewUrl(blob: Blob): string {
-    try {
-      return typeof URL.createObjectURL === "function" ? URL.createObjectURL(blob) : "";
-    } catch {
-      return "";
-    }
-  }
-
-  function revokePreviewUrl(url: string) {
-    if (!url) return;
-    try {
-      if (typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
-    } catch {
-      // 已经释放过或环境不支持：忽略。
-    }
-  }
-
-  /** 关掉裁剪窗并释放原图预览（确认/取消/换图/切文章都要走这里）。 */
-  function resetCoverCrop() {
-    const url = coverCropPreviewUrl.value;
-    coverCropPreviewUrl.value = "";
-    coverCropRequest.value = null;
-    revokePreviewUrl(url);
-  }
-
-  /**
    * 封面选图后的唯一顺序（票 215）：量尺寸 → 合规直接定形上传；不合规只打开裁剪窗。
    * 五个入口共用这一份编排（`useImageCropUpload`），页面不再各写一段。
    */
   const coverCropFlow = useImageCropUpload({
     options: COVER_SHAPE_OPTIONS,
+    timeoutMessage: "封面处理超时，请换一张图重试",
+    stageLabels: { polling_status: "正在确认图片状态…" },
+    messages: {
+      checking: "正在检查图片比例…",
+      framingRequired: `图片比例不符合 ${COVER_SHAPE_RATIO_TEXT}，请选择要露出的区域`,
+      shapingConfirm: `正在按选定区域定形成 ${COVER_SHAPE_RATIO_TEXT} 封面…`,
+      cancelled: "已取消本次上传，保留现有封面",
+    },
     measure: (file) => measureCover(file),
     shape: (file, options) =>
       options.framing ? shapeCover(file, options.framing) : shapeCover(file),
-    requestFraming: (request) => {
-      coverCropRequest.value = request;
-      coverCropPreviewUrl.value = createPreviewUrl(request.file);
+    requestFraming: () => {
       coverError.value = "";
-      coverUploadStage.value = `图片比例不符合 ${COVER_SHAPE_RATIO_TEXT}，请选择要露出的区域`;
     },
-    upload: async (shaped) => {
+    onShaped: (shaped) => {
       // 预览与上传都只认定形产物（合规定形或裁剪确认后的产物）。
       coverPendingFile.value = shaped.file;
       coverImageSize.value = shaped.size;
       coverLocalPreviewUrl.value = shaped.previewUrl;
       coverUploadStage.value = `已定形成 ${shaped.size.width} × ${shaped.size.height}，正在上传封面…`;
-      await uploadSelectedCover(shaped.file);
+    },
+    upload: async (shaped, onStage) => {
+      pendingState.cover = true;
+      coverError.value = "";
+      try {
+        return await uploadImageByTask(shaped.file, {
+          onStage,
+          purpose: "cover",
+        });
+      } finally {
+        pendingState.cover = false;
+      }
+    },
+    onReady: (uploadResult) => {
+      form.cover_image_id = uploadResult.imageId;
+      coverPreviewUrl.value = uploadResult.url;
+      clearLocalCoverPreview();
+      coverDirty.value = true;
+      coverUploadStage.value = "封面上传完成";
+      message.success("封面上传成功");
+    },
+    onPendingAudit: (outcome) => {
+      coverError.value = "";
+      message.info(outcome.message);
+    },
+    onRejected: (outcome) => {
+      clearLocalCoverPreview();
+      coverError.value = outcome.message;
+      message.warning(outcome.message);
+    },
+    onError: (error) => {
+      const text = errorMessage(error, "封面上传失败");
+      coverError.value = text;
+      message.error(text);
     },
   });
+
+  const {
+    cropRequest: coverCropRequest,
+    cropPreviewUrl: coverCropPreviewUrl,
+    stage: coverUploadStage,
+  } = coverCropFlow;
 
   /** 选过图（拿到了定形产物）才显示徽标；回填的旧封面没有尺寸，不显示。 */
   const coverShaped = computed(() => coverImageSize.value !== null);
@@ -439,7 +448,7 @@ export async function useStudioArticle(deps: StudioArticleDeps) {
     clearLocalCoverPreview();
     coverPendingFile.value = null;
     coverImageSize.value = null;
-    resetCoverCrop();
+    coverCropFlow.reset();
   }
 
   function openCoverFilePicker() {
@@ -453,54 +462,12 @@ export async function useStudioArticle(deps: StudioArticleDeps) {
   function clearCoverSelection() {
     form.cover_image_id = null;
     coverPreviewUrl.value = "";
-    coverUploadStage.value = "";
     coverError.value = "";
     resetCoverPickerState();
     coverDirty.value = true;
     if (coverFileInputRef.value) {
       coverFileInputRef.value.value = "";
     }
-  }
-
-  /** 把定形产物传到图床；成功返回 true。原图不进入这条链路。 */
-  async function uploadSelectedCover(file: File): Promise<boolean> {
-    pendingState.cover = true;
-    coverError.value = "";
-    coverUploadStage.value = "开始上传封面…";
-    try {
-      const uploadResult = await uploadImageByTask(file, {
-        onStage: mapCoverUploadStage,
-        purpose: "cover",
-      });
-      if (!uploadResult.image_id || !uploadResult.url) {
-        throw new Error("上传成功但未返回可用图片标识");
-      }
-      form.cover_image_id = uploadResult.image_id;
-      coverPreviewUrl.value = uploadResult.url;
-      clearLocalCoverPreview();
-      coverDirty.value = true;
-      coverUploadStage.value = "封面上传完成";
-      message.success("封面上传成功");
-      return true;
-    } catch (error) {
-      const text = errorMessage(error, "封面上传失败");
-      coverUploadStage.value = "";
-      coverError.value = text;
-      message.error(text);
-      return false;
-    } finally {
-      pendingState.cover = false;
-    }
-  }
-
-  function mapCoverUploadStage(stage: "hashing" | "creating_task" | "uploading_to_qiniu" | "polling_status") {
-    const textMap = {
-      hashing: "正在计算文件指纹…",
-      creating_task: "正在创建上传任务…",
-      uploading_to_qiniu: "正在上传到对象存储…",
-      polling_status: "正在确认图片状态…",
-    } as const;
-    coverUploadStage.value = textMap[stage];
   }
 
   function buildArticlePayload(status: 1 | 2) {
@@ -513,13 +480,6 @@ export async function useStudioArticle(deps: StudioArticleDeps) {
 
   /**
    * 选完封面文件后（票 215）：量原图尺寸 → 判比例。
-   *
-   * 与后台轮播、合集、项目封面上传走同一个顺序（`useImageCropUpload`）：
-   *   - 与 16:9 相差 ≤1% → 自动居中定形成 1600×900，直接上传，不弹窗；
-   *   - 相差 >1% → 只把原图交给裁剪窗，**不产出文件、不上传**，等作者确认或取消。
-   *
-   * 定形产物先落到预览上（作者看到的就是即将上传的那张图），再进入既有上传链路——
-   * 原图永远不上传。取消裁剪等同取消本次上传：不留半成品封面。
    */
   async function handleCoverFileChange(event: Event) {
     const input = event.target as HTMLInputElement;
@@ -535,16 +495,10 @@ export async function useStudioArticle(deps: StudioArticleDeps) {
     }
 
     coverError.value = "";
-    coverUploadStage.value = "正在检查图片比例…";
     resetCoverPickerState();
 
     try {
       await coverCropFlow.select(file);
-    } catch (error) {
-      coverUploadStage.value = "";
-      const text = errorMessage(error, "封面定形失败，请换一张图片");
-      coverError.value = text;
-      message.warning(text);
     } finally {
       input.value = "";
     }
@@ -555,20 +509,9 @@ export async function useStudioArticle(deps: StudioArticleDeps) {
    * 原图不进入上传链路；裁剪参数不落任何记录。
    */
   async function confirmCoverCrop(framing: ShapeFramingState) {
-    const request = coverCropRequest.value;
-    if (!request) {
-      return;
-    }
-    resetCoverCrop();
     coverError.value = "";
-    coverUploadStage.value = `正在按选定区域定形成 ${COVER_SHAPE_RATIO_TEXT} 封面…`;
     try {
-      await coverCropFlow.confirm(request, framing);
-    } catch (error) {
-      coverUploadStage.value = "";
-      const text = errorMessage(error, "封面定形失败，请换一张图片");
-      coverError.value = text;
-      message.warning(text);
+      await coverCropFlow.confirm(framing);
     } finally {
       if (coverFileInputRef.value) {
         coverFileInputRef.value.value = "";
@@ -581,8 +524,7 @@ export async function useStudioArticle(deps: StudioArticleDeps) {
    * 也不产生任何记录——用户可以把这次选图当作没发生。
    */
   function cancelCoverCrop() {
-    resetCoverCrop();
-    coverUploadStage.value = "已取消本次上传，保留现有封面";
+    coverCropFlow.cancel();
     coverError.value = "";
     if (coverFileInputRef.value) {
       coverFileInputRef.value.value = "";
@@ -625,7 +567,7 @@ export async function useStudioArticle(deps: StudioArticleDeps) {
     coverDisplayPreviewUrl,
     openCoverFilePicker,
     clearCoverSelection,
-    mapCoverUploadStage,
+    mapCoverUploadStage: coverCropFlow.mapStage,
     handleCoverFileChange,
     // 裁剪窗（票 215）：比例不合规时才出现；取消＝中止本次上传
     coverCropRequest,

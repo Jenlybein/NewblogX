@@ -22,11 +22,11 @@ import { computed, reactive, ref, watch } from "vue";
 import { NButton, NForm, NFormItem, NInput, NModal, NSwitch, useMessage } from "naive-ui";
 
 import ImageCropDialog from "~/components/media/ImageCropDialog.vue";
-import { useImageCropUpload, type ImageFramingRequest } from "~/composables/useImageCropUpload";
+import { useImageCropUpload } from "~/composables/useImageCropUpload";
 import { createBanner, updateBanner } from "~/services/admin";
-import { UploadRejectedError, uploadImageByTask } from "~/services/image";
+import { uploadImageByTask, type ImageUploadOutcome, type ImageUploadStage } from "~/services/image";
 import type { BannerModel } from "~/types/api";
-import { buildBannerCreatePayload, uploadBannerCover, type ImageSize } from "~/utils/bannerCover";
+import { buildBannerCreatePayload, type ImageSize } from "~/utils/bannerCover";
 import { bannerTitleText } from "~/utils/bannerTitle";
 import {
   COVER_SHAPE_OPTIONS,
@@ -81,10 +81,6 @@ const uploadedCover = ref<{ imageId: string; url: string } | null>(null);
  */
 const existingCover = ref<{ imageId: string; url: string } | null>(null);
 
-const cropRequest = ref<ImageFramingRequest | null>(null);
-const cropPreviewUrl = ref("");
-const stage = ref("");
-const uploading = ref(false);
 const submitting = ref(false);
 const fileInputRef = ref<HTMLInputElement | null>(null);
 
@@ -103,14 +99,6 @@ const coverPreviewUrl = computed(
 /** 现有封面之外还能用的图片标识：编辑时没有新图也能提交。 */
 const usableCoverImageId = computed(() => uploadedCover.value?.imageId ?? existingCover.value?.imageId ?? "");
 
-function createPreviewUrl(blob: Blob): string {
-  try {
-    return typeof URL.createObjectURL === "function" ? URL.createObjectURL(blob) : "";
-  } catch {
-    return "";
-  }
-}
-
 function revokePreviewUrl(url: string) {
   if (!url) return;
   try {
@@ -120,11 +108,83 @@ function revokePreviewUrl(url: string) {
   }
 }
 
-function resetCrop() {
-  const url = cropPreviewUrl.value;
-  cropPreviewUrl.value = "";
-  cropRequest.value = null;
-  revokePreviewUrl(url);
+function handleUploadOutcome(outcome: ImageUploadOutcome): { imageId: string; url: string } | null {
+  switch (outcome.outcome) {
+    case "ready": {
+      const cover = { imageId: outcome.imageId, url: outcome.url };
+      uploadedCover.value = cover;
+      stage.value = "封面上传完成";
+      return cover;
+    }
+    case "pending_audit":
+      stage.value = outcome.message;
+      message.info(outcome.message);
+      return null;
+    case "rejected":
+      stage.value = "";
+      message.warning(outcome.message);
+      return null;
+  }
+}
+
+/**
+ * 封面上传顺序与其余封面入口同源（`useImageCropUpload`）：
+ * 与 16:9 相差 ≤1% → 自动居中定形后直接上传；
+ * 相差 >1% → 只打开裁剪窗，不产出文件、不上传；取消即中止。
+ */
+const cropFlow = useImageCropUpload({
+  options: COVER_SHAPE_OPTIONS,
+  timeoutMessage: "封面处理超时，请换一张图重试",
+  messages: {
+    checking: "正在检查图片比例…",
+    framingRequired: `图片比例不符合 ${COVER_SHAPE_RATIO_TEXT}，请选择要露出的区域`,
+    shapingConfirm: `正在按选定区域定形成 ${COVER_SHAPE_RATIO_TEXT} 封面…`,
+    uploading: `已定形成 ${COVER_SHAPE_SIZE_TEXT}（${COVER_SHAPE_RATIO_TEXT}），正在上传封面…`,
+    cancelled: "已取消本次上传，保留现有封面",
+  },
+  requestFraming: () => {
+    // 裁剪状态与预览 URL 已由 useImageCropUpload 接管。
+  },
+  onShaped: (shaped) => {
+    pendingCover.value = { file: shaped.file, previewUrl: shaped.previewUrl, size: shaped.size };
+  },
+  upload: (shaped, onStage) => uploadCoverFile(shaped.file, onStage),
+  onReady: (outcome) => {
+    handleUploadOutcome(outcome);
+  },
+  onPendingAudit: (outcome) => {
+    handleUploadOutcome(outcome);
+  },
+  onRejected: (outcome) => {
+    handleUploadOutcome(outcome);
+  },
+  onError: (error) => {
+    stage.value = "封面上传失败，可重新选择或保存时重试";
+    message.error(error instanceof Error ? `封面上传失败：${error.message}` : "封面上传失败，请稍后重试");
+  },
+});
+
+const { cropRequest, cropPreviewUrl, stage, uploading } = cropFlow;
+
+function uploadCoverFile(file: File, onStage: (stageKey: ImageUploadStage) => void): Promise<ImageUploadOutcome> {
+  return uploadImageByTask(file, { onStage, purpose: "cover" });
+}
+
+/** 保存前若新封面尚未上传成功，允许再试一次上传。 */
+async function retryUploadPending(pending: PendingCover): Promise<{ imageId: string; url: string } | null> {
+  if (uploadedCover.value) return uploadedCover.value;
+  uploading.value = true;
+  stage.value = "开始上传封面…";
+  try {
+    const outcome = await uploadCoverFile(pending.file, cropFlow.mapStage);
+    return handleUploadOutcome(outcome);
+  } catch (error) {
+    stage.value = "";
+    message.error(error instanceof Error ? `封面上传失败：${error.message}` : "封面上传失败，请稍后重试");
+    return null;
+  } finally {
+    uploading.value = false;
+  }
 }
 
 /** 清掉本次选的封面，回到"只有原有封面"的状态。 */
@@ -132,8 +192,7 @@ function clearSelectedCover() {
   if (pendingCover.value) revokePreviewUrl(pendingCover.value.previewUrl);
   pendingCover.value = null;
   uploadedCover.value = null;
-  stage.value = "";
-  resetCrop();
+  cropFlow.reset();
   if (fileInputRef.value) fileInputRef.value.value = "";
 }
 
@@ -165,65 +224,6 @@ watch(
   { immediate: true },
 );
 
-/** 上传封面；失败时保留本地文件，修正后可重试。已上传则直接复用结果。 */
-async function uploadPending(pending: PendingCover): Promise<{ imageId: string; url: string } | null> {
-  if (uploadedCover.value) return uploadedCover.value;
-  uploading.value = true;
-  stage.value = "开始上传封面…";
-  try {
-    const cover = await uploadBannerCover(pending.file, (file) =>
-      uploadImageByTask(file, { onStage: mapUploadStage, purpose: "cover" }),
-    );
-    uploadedCover.value = cover;
-    stage.value = "封面上传完成";
-    return cover;
-  } catch (error) {
-    stage.value = "";
-    // 审核判违规 / 图已被删不算"上传出故障"：警告样式 + 直接用错误自带的可操作文案，
-    // 不要在前面再糊一句"封面上传失败："把它盖掉。
-    if (error instanceof UploadRejectedError) {
-      message.warning(error.message);
-    } else {
-      message.error(error instanceof Error ? `封面上传失败：${error.message}` : "封面上传失败，请稍后重试");
-    }
-    return null;
-  } finally {
-    uploading.value = false;
-  }
-}
-
-function mapUploadStage(stageKey: "hashing" | "creating_task" | "uploading_to_qiniu" | "polling_status") {
-  const stageMap = {
-    hashing: "正在计算文件指纹…",
-    creating_task: "正在创建上传任务…",
-    uploading_to_qiniu: "正在上传到对象存储…",
-    polling_status: "正在确认上传状态…",
-  } as const;
-  stage.value = stageMap[stageKey];
-}
-
-/**
- * 封面上传顺序与其余封面入口同源（`useImageCropUpload`）：
- * 与 16:9 相差 ≤1% → 自动居中定形后直接上传；
- * 相差 >1% → 只打开裁剪窗，不产出文件、不上传；取消即中止。
- */
-const cropFlow = useImageCropUpload({
-  options: COVER_SHAPE_OPTIONS,
-  requestFraming: (request) => {
-    cropRequest.value = request;
-    cropPreviewUrl.value = createPreviewUrl(request.file);
-    stage.value = `图片比例不符合 ${COVER_SHAPE_RATIO_TEXT}，请选择要露出的区域`;
-  },
-  upload: async (shaped) => {
-    const pending: PendingCover = { file: shaped.file, previewUrl: shaped.previewUrl, size: shaped.size };
-    pendingCover.value = pending;
-    stage.value = `已定形成 ${COVER_SHAPE_SIZE_TEXT}（${COVER_SHAPE_RATIO_TEXT}），正在上传封面…`;
-    if (!(await uploadPending(pending))) {
-      stage.value = "封面上传失败，可重新选择或保存时重试";
-    }
-  },
-});
-
 function openFilePicker() {
   if (uploading.value || submitting.value) return;
   fileInputRef.value?.click();
@@ -240,37 +240,15 @@ async function onFileChange(event: Event) {
   }
 
   clearSelectedCover();
-  stage.value = "正在检查图片比例…";
-  uploading.value = true;
-  try {
-    await cropFlow.select(file);
-  } catch (error) {
-    stage.value = "";
-    message.error(error instanceof Error ? error.message : "封面定形失败，请换一张图片");
-  } finally {
-    uploading.value = false;
-  }
+  await cropFlow.select(file);
 }
 
 async function confirmCrop(framing: ShapeFramingState) {
-  const request = cropRequest.value;
-  if (!request) return;
-  resetCrop();
-  stage.value = `正在按选定区域定形成 ${COVER_SHAPE_RATIO_TEXT} 封面…`;
-  uploading.value = true;
-  try {
-    await cropFlow.confirm(request, framing);
-  } catch (error) {
-    stage.value = "";
-    message.error(error instanceof Error ? error.message : "封面定形失败，请换一张图片");
-  } finally {
-    uploading.value = false;
-  }
+  await cropFlow.confirm(framing);
 }
 
 function cancelCrop() {
-  resetCrop();
-  stage.value = "已取消本次上传，保留现有封面";
+  cropFlow.cancel();
 }
 
 /** 提交：创建或整体替换更新。没有可用图片标识就当场拦住，不发坏请求。 */
@@ -279,7 +257,7 @@ async function submit() {
 
   const pending = pendingCover.value;
   if (pending && !uploadedCover.value) {
-    const uploaded = await uploadPending(pending);
+    const uploaded = await retryUploadPending(pending);
     if (!uploaded && !existingCover.value) {
       message.error("封面上传失败，请重新选择一张");
       return;

@@ -15,7 +15,7 @@ import { NButton, NForm, NFormItem, NInput, NSpace, NSwitch, NTag, useMessage } 
 import ImageCropDialog from "~/components/media/ImageCropDialog.vue";
 import OutlineTreeEditor from "~/components/articles/OutlineTreeEditor.vue";
 import type { CollectionCardItem } from "~/components/articles/CollectionCardGrid.vue";
-import { useImageCropUpload, type ImageFramingRequest } from "~/composables/useImageCropUpload";
+import { useImageCropUpload } from "~/composables/useImageCropUpload";
 import {
   composeAdminEntity,
   createCollection,
@@ -23,8 +23,7 @@ import {
   setCollectionDisplay,
   setProjectDisplay,
 } from "~/services/admin";
-import { UploadRejectedError, uploadImageByTask } from "~/services/image";
-import { uploadBannerCover } from "~/utils/bannerCover";
+import { uploadImageByTask } from "~/services/image";
 import type { ShapeFramingState, ShapeImageTarget } from "~/utils/imageShaping";
 import {
   COVER_SHAPE_OPTIONS,
@@ -76,11 +75,7 @@ const errors = reactive<{ title: string | null; description: string | null }>({ 
 const coverPreview = ref("");
 const coverLocalPreview = ref("");
 const coverSize = ref<ShapeImageTarget | null>(null);
-const coverUploading = ref(false);
-const coverStage = ref("");
 const coverFileInput = ref<HTMLInputElement | null>(null);
-const coverCropRequest = ref<ImageFramingRequest | null>(null);
-const coverCropPreviewUrl = ref("");
 
 function revokePreviewUrl(url: string) {
   if (url && typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
@@ -92,53 +87,53 @@ function clearLocalCoverPreview() {
   if (url) revokePreviewUrl(url);
 }
 
-function resetCoverCrop() {
-  const url = coverCropPreviewUrl.value;
-  coverCropPreviewUrl.value = "";
-  coverCropRequest.value = null;
-  revokePreviewUrl(url);
-}
-
-function createPreviewUrl(blob: Blob): string {
-  try {
-    return typeof URL.createObjectURL === "function" ? URL.createObjectURL(blob) : "";
-  } catch {
-    return "";
-  }
-}
-
-function mapUploadStage(stage: "hashing" | "creating_task" | "uploading_to_qiniu" | "polling_status") {
-  const stageMap = {
-    hashing: "正在计算文件指纹…",
-    creating_task: "正在创建上传任务…",
-    uploading_to_qiniu: "正在上传到对象存储…",
-    polling_status: "正在确认上传状态…",
-  } as const;
-  coverStage.value = stageMap[stage];
-}
-
 /** 封面上传与其余四个入口同源：16:9 偏差 ≤1% 自动居中定形，否则开裁剪窗。 */
 const coverCropFlow = useImageCropUpload({
   options: COVER_SHAPE_OPTIONS,
-  requestFraming: (request) => {
-    coverCropRequest.value = request;
-    coverCropPreviewUrl.value = createPreviewUrl(request.file);
-    coverStage.value = `图片比例不符合 ${COVER_SHAPE_RATIO_TEXT}，请选择要露出的区域`;
+  timeoutMessage: "封面处理超时，请换一张图重试",
+  messages: {
+    checking: "正在检查图片比例…",
+    framingRequired: `图片比例不符合 ${COVER_SHAPE_RATIO_TEXT}，请选择要露出的区域`,
+    shapingConfirm: `正在按选定区域定形成 ${COVER_SHAPE_RATIO_TEXT} 封面…`,
+    uploading: `已定形成 ${COVER_SHAPE_SIZE_TEXT}（${COVER_SHAPE_RATIO_TEXT}），正在上传封面…`,
+    cancelled: "已取消本次上传，保留现有封面",
   },
-  upload: async (shaped) => {
+  requestFraming: () => {
+    // 裁剪状态与预览 URL 已由 useImageCropUpload 接管。
+  },
+  onShaped: (shaped) => {
     coverSize.value = shaped.size;
     coverLocalPreview.value = shaped.previewUrl;
     coverPreview.value = shaped.previewUrl || coverPreview.value;
-    coverStage.value = `已定形成 ${COVER_SHAPE_SIZE_TEXT}（${COVER_SHAPE_RATIO_TEXT}），正在上传封面…`;
-    const uploaded = await uploadBannerCover(shaped.file, file =>
-      uploadImageByTask(file, { onStage: mapUploadStage, purpose: "cover" }),
-    );
+  },
+  upload: (shaped, onStage) => uploadImageByTask(shaped.file, { onStage, purpose: "cover" }),
+  onReady: (uploaded) => {
     form.cover = uploaded.url;
     coverPreview.value = uploaded.url;
     clearLocalCoverPreview();
     coverStage.value = "封面上传完成，点击保存";
   },
+  onPendingAudit: (outcome) => {
+    coverStage.value = outcome.message;
+    message.info(outcome.message);
+  },
+  onRejected: (outcome) => {
+    clearLocalCoverPreview();
+    coverStage.value = "";
+    message.warning(outcome.message);
+  },
+  onError: (error) => {
+    coverStage.value = "封面上传失败，可重新选择图片";
+    message.error(error instanceof Error ? `封面上传失败：${error.message}` : "封面上传失败，请稍后重试");
+  },
 });
+
+const {
+  cropRequest: coverCropRequest,
+  cropPreviewUrl: coverCropPreviewUrl,
+  uploading: coverUploading,
+  stage: coverStage,
+} = coverCropFlow;
 
 function openCoverPicker() {
   if (coverUploading.value || saving.value) return;
@@ -149,8 +144,7 @@ function removeCover() {
   form.cover = "";
   coverPreview.value = "";
   coverSize.value = null;
-  coverStage.value = "";
-  resetCoverCrop();
+  coverCropFlow.reset();
   clearLocalCoverPreview();
 }
 
@@ -166,46 +160,15 @@ async function onCoverFileChange(event: Event) {
 
   clearLocalCoverPreview();
   coverSize.value = null;
-  resetCoverCrop();
-  coverStage.value = "正在检查图片比例…";
-  coverUploading.value = true;
-  try {
-    await coverCropFlow.select(file);
-  } catch (error) {
-    coverStage.value = "封面上传失败，可重新选择图片";
-    if (error instanceof UploadRejectedError) {
-      message.warning(error.message);
-    } else {
-      message.error(error instanceof Error ? `封面上传失败：${error.message}` : "封面上传失败，请稍后重试");
-    }
-  } finally {
-    coverUploading.value = false;
-  }
+  await coverCropFlow.select(file);
 }
 
 async function confirmCoverCrop(framing: ShapeFramingState) {
-  const request = coverCropRequest.value;
-  if (!request) return;
-  resetCoverCrop();
-  coverStage.value = `正在按选定区域定形成 ${COVER_SHAPE_RATIO_TEXT} 封面…`;
-  coverUploading.value = true;
-  try {
-    await coverCropFlow.confirm(request, framing);
-  } catch (error) {
-    coverStage.value = "封面上传失败，可重新选择图片";
-    if (error instanceof UploadRejectedError) {
-      message.warning(error.message);
-    } else {
-      message.error(error instanceof Error ? `封面上传失败：${error.message}` : "封面上传失败，请稍后重试");
-    }
-  } finally {
-    coverUploading.value = false;
-  }
+  await coverCropFlow.confirm(framing);
 }
 
 function cancelCoverCrop() {
-  resetCoverCrop();
-  coverStage.value = "已取消本次上传，保留现有封面";
+  coverCropFlow.cancel();
 }
 
 function resetAll() {
@@ -217,9 +180,8 @@ function resetAll() {
   errors.description = null;
   coverPreview.value = "";
   coverSize.value = null;
-  coverStage.value = "";
   entityId.value = "";
-  resetCoverCrop();
+  coverCropFlow.reset();
   clearLocalCoverPreview();
 }
 

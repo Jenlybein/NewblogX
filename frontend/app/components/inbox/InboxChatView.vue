@@ -73,7 +73,16 @@ async function handleSend() {
 async function handleSendImage(file: File) {
   try {
     const result = await sendChatImage(file);
-    if (result && result.usedPreparedSession) await clearDraftSessionQuery();
+    if (!result) return;
+    if (result.outcome === "pending_audit") {
+      message.info(result.message);
+      return;
+    }
+    if (result.outcome === "rejected") {
+      message.warning(result.message);
+      return;
+    }
+    if (result.usedPreparedSession) await clearDraftSessionQuery();
   } catch (error) {
     message.error(errorMessage(error, "发送图片失败"));
   }

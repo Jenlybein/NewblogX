@@ -1,13 +1,10 @@
 <script setup lang="ts">
-import { ref } from "vue";
 import { toTypedSchema } from "@vee-validate/zod";
 import { useForm } from "vee-validate";
 import { z } from "zod";
 import { NButton, NForm, NFormItem, NInput, useMessage } from "naive-ui";
-import { sendEmailCode } from "~/services/auth";
 import { errorMessage } from "~/utils/errorMessage";
-import { useVerificationCountdown } from "~/composables/useVerificationCountdown";
-import { useCaptchaProof } from "~/composables/useCaptchaProof";
+import { useVerificationCodeFlow } from "~/composables/useVerificationCodeFlow";
 import ImageCaptchaField from "~/components/auth/ImageCaptchaField.vue";
 
 const emit = defineEmits<{
@@ -16,17 +13,11 @@ const emit = defineEmits<{
 
 const authStore = useAuthStore();
 const message = useMessage();
-const emailId = ref("");
-const { counting: sendDisabled, sendLabel, start: startCountdown } = useVerificationCountdown();
-const {
-  enabled: captchaEnabled,
-  image: captchaImage,
-  code: captchaCode,
-  loading: captchaLoading,
-  missing: captchaMissing,
-  refresh: refreshCaptcha,
-  payload: captchaPayload,
-} = useCaptchaProof("register");
+const codeFlow = useVerificationCodeFlow({
+  channel: "email",
+  purpose: "register",
+  captchaScope: "register",
+});
 
 const schema = toTypedSchema(
   z.object({
@@ -50,36 +41,18 @@ const [emailCode, emailCodeProps] = defineField("email_code");
 const [password, passwordProps] = defineField("pwd");
 
 async function handleSendCode() {
-  if (!values.email) {
-    message.warning("请先输入邮箱");
-    return;
-  }
-
-  if (captchaMissing.value) {
-    message.warning("请输入图形验证码");
-    return;
-  }
-
-  try {
-    const payload = await sendEmailCode({
-      email: values.email,
-      purpose: "register",
-      captcha: captchaPayload(),
-    });
-    emailId.value = payload.id;
-    startCountdown();
-    // 图形码是一次性的：校验过就作废，换一张给下一次发码用。
-    void refreshCaptcha();
+  const result = await codeFlow.send(values.email ?? "");
+  if (result.ok) {
     message.success("验证码已发送");
-  } catch (error) {
-    message.error(errorMessage(error, "发送失败"));
-    // 失败也换一张：图形码一次性且会过期，沿用旧图重试基本等于白试。
-    void refreshCaptcha();
+  } else if (result.reason === "failed") {
+    message.error(result.message);
+  } else if (result.message) {
+    message.warning(result.message);
   }
 }
 
 const onSubmit = handleSubmit(async (formValues) => {
-  if (!emailId.value) {
+  if (!codeFlow.emailId.value) {
     message.warning("请先发送验证码");
     return;
   }
@@ -87,7 +60,7 @@ const onSubmit = handleSubmit(async (formValues) => {
   try {
     await authStore.registerByEmail({
       pwd: formValues.pwd,
-      email_id: emailId.value,
+      email_id: codeFlow.emailId.value,
       email_code: formValues.email_code,
     });
     message.success("注册并登录成功");
@@ -119,18 +92,18 @@ const onSubmit = handleSubmit(async (formValues) => {
           v-bind="emailCodeProps"
           placeholder="输入邮箱验证码"
           :input-props="{ inputmode: 'numeric', autocomplete: 'one-time-code' }" />
-        <NButton secondary :disabled="sendDisabled" @click="handleSendCode">
-          {{ sendLabel }}
+        <NButton secondary :disabled="codeFlow.sendDisabled.value" @click="handleSendCode">
+          {{ codeFlow.sendLabel.value }}
         </NButton>
       </div>
     </NFormItem>
-    <NFormItem v-if="captchaEnabled">
+    <NFormItem v-if="codeFlow.captcha.enabled.value">
       <ImageCaptchaField
-        :image="captchaImage"
-        :code="captchaCode"
-        :loading="captchaLoading"
-        @update:code="value => (captchaCode = value)"
-        @refresh="refreshCaptcha"
+        :image="codeFlow.captcha.image.value"
+        :code="codeFlow.captcha.code.value"
+        :loading="codeFlow.captcha.loading.value"
+        @update:code="value => (codeFlow.captcha.code.value = value)"
+        @refresh="codeFlow.captcha.refresh"
       />
     </NFormItem>
     <NFormItem label="密码" :feedback="errors.pwd">

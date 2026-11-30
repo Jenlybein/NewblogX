@@ -1,6 +1,5 @@
 import { computed, onScopeDispose, ref, watch } from "vue";
-import { getImageCaptcha, type CaptchaProof } from "~/services/auth";
-import { useSiteStore } from "~/stores/site";
+import { getImageCaptcha, type CaptchaProof, type ImageCaptcha } from "~/services/auth";
 
 /**
  * 图形验证码的入口标识，与后端 `middleware.CaptchaScope*` 一一对应。
@@ -11,37 +10,44 @@ import { useSiteStore } from "~/stores/site";
  */
 export type CaptchaGateScope = "login" | "email_verify" | "phone_verify" | "register";
 
+/** 图形验证码的数据端口：生产默认接 siteStore + getImageCaptcha，单测可注入内存替身。 */
+export interface CaptchaProofPort {
+  isEnabled: () => boolean;
+  fetchCaptcha: () => Promise<ImageCaptcha>;
+}
+
+function resolveSiteCaptchaEnabled(scope: CaptchaGateScope): boolean {
+  const siteStore = useSiteStore();
+  const required = siteStore.loginCapabilities?.captcha_required;
+  if (!required) return false;
+  switch (scope) {
+    case "email_verify":
+      return required.email_verify === true;
+    case "phone_verify":
+      return required.phone_verify === true;
+    case "register":
+      return required.register === true;
+    default:
+      return required.login === true;
+  }
+}
+
 /**
  * 图形验证码的状态：图片、输入、以及"这次要不要带"。
  *
- * 四个表单共用（密码登录 / 邮箱发码 / 短信发码 / 邮箱注册发码），但**各自传自己的
- * scope**：后端按入口校验，前端也要按入口渲染 —— 否则会出现"登录表单画了框、
- * 但后端那条路由不校验"的错位（用户白填，还以为自己填错了）。
+ * 密码登录（`PasswordLoginForm`）直接消费它；6 处发码流通过深模块
+ * `useVerificationCodeFlow` 组合它，不再在调用方各自手写刷新与倒计时。
  *
- * 是否启用 = 后端给出的**生效值**（`GET /api/site/login_capabilities` 的
- * `captcha_required`）。总开关与入口闸门在后端已经合取过，前端不再自己 `&&`
- * 一次：每个调用点各与一次，漏一处就渲染出一个永远不被校验的输入框。
- *
- * 注意验证码是**一次性**的：存储层校验成功即删（`Verify(..., true)`），
+ * 注意验证码是**一次性**的：存储层校验成功即删（`GETDEL`，ADR-0033），
  * 所以每次提交之后都要 `refresh()`，否则第二次一定失败。
  */
-export function useCaptchaProof(scope: CaptchaGateScope = "login") {
-  const siteStore = useSiteStore();
+export function useCaptchaProof(scope: CaptchaGateScope = "login", port?: CaptchaProofPort) {
+  const resolvedPort: CaptchaProofPort = port ?? {
+    isEnabled: () => resolveSiteCaptchaEnabled(scope),
+    fetchCaptcha: () => getImageCaptcha(),
+  };
 
-  const enabled = computed(() => {
-    const required = siteStore.loginCapabilities?.captcha_required;
-    if (!required) return false;
-    switch (scope) {
-      case "email_verify":
-        return required.email_verify === true;
-      case "phone_verify":
-        return required.phone_verify === true;
-      case "register":
-        return required.register === true;
-      default:
-        return required.login === true;
-    }
-  });
+  const enabled = computed(() => resolvedPort.isEnabled());
 
   const image = ref("");
   const id = ref("");
@@ -50,24 +56,45 @@ export function useCaptchaProof(scope: CaptchaGateScope = "login") {
   /** 有效期（秒），由后端回显：页面据此知道多久没操作就该主动换一张。 */
   const expireSeconds = ref(0);
 
+  let expireTimer: ReturnType<typeof setTimeout> | undefined;
+  function clearExpireTimer() {
+    if (expireTimer) {
+      clearTimeout(expireTimer);
+      expireTimer = undefined;
+    }
+  }
+
+  function scheduleExpireRefresh() {
+    clearExpireTimer();
+    if (!enabled.value || expireSeconds.value <= 0) {
+      return;
+    }
+    // 留 5 秒安全余量（下限 10 秒），避免卡在过期那一刻提交旧图（ADR-0033 决策 8）。
+    const delay = Math.max((expireSeconds.value - 5) * 1000, 10_000);
+    expireTimer = setTimeout(() => void refresh(), delay);
+  }
+
   async function refresh() {
     if (!enabled.value) {
+      clearExpireTimer();
       image.value = "";
       id.value = "";
       code.value = "";
+      expireSeconds.value = 0;
       return;
     }
 
     loading.value = true;
     try {
-      const data = await getImageCaptcha();
+      const data = await resolvedPort.fetchCaptcha();
       image.value = data.base64;
       id.value = data.captcha_id;
       expireSeconds.value = Number(data.expire_seconds ?? 0) || 0;
       // 换了图，之前的输入作废：旧字母对应的是上一张图。
       code.value = "";
+      scheduleExpireRefresh();
     } catch {
-      // 这里不弹提示：该 composable 出现在四个表单里，弹窗会重复。
+      // 这里不弹提示：该 composable 出现在多个表单里，弹窗会重复。
       // 取不到图时不带验证码提交，由服务端给出一次明确的错误。
       image.value = "";
       id.value = "";
@@ -82,31 +109,14 @@ export function useCaptchaProof(scope: CaptchaGateScope = "login") {
     (on) => {
       if (on) {
         void refresh();
+      } else {
+        clearExpireTimer();
       }
     },
     { immediate: true },
   );
 
-  // 按后端回显的有效期主动换图：一张图放久了，用户看到的是"填对了却过期"。
-  //
-  // 留 5 秒安全余量而不是卡点换：正好在过期那一刻替换，用户可能刚好提交了旧图，
-  // 服务端已经删了它 —— 那是最难解释的一种失败（"我明明填对了"）。
-  let expireTimer: ReturnType<typeof setTimeout> | undefined;
-  function scheduleExpireRefresh() {
-    if (expireTimer) {
-      clearTimeout(expireTimer);
-      expireTimer = undefined;
-    }
-    if (!enabled.value || expireSeconds.value <= 0) {
-      return;
-    }
-    const delay = Math.max((expireSeconds.value - 5) * 1000, 10_000);
-    expireTimer = setTimeout(() => void refresh(), delay);
-  }
-  watch([enabled, expireSeconds], () => scheduleExpireRefresh(), { immediate: true });
-  onScopeDispose(() => {
-    if (expireTimer) clearTimeout(expireTimer);
-  });
+  onScopeDispose(clearExpireTimer);
 
   /** 该入口开了验证码但没填齐：本地先挡一道，省一次必然失败的请求。 */
   const missing = computed(() => enabled.value && (!id.value || !code.value.trim()));
@@ -125,4 +135,3 @@ export function useCaptchaProof(scope: CaptchaGateScope = "login") {
 
   return { enabled, image, code, loading, missing, refresh, payload, expireSeconds };
 }
-

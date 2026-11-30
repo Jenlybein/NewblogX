@@ -25,7 +25,7 @@ const ENTRYPOINTS = [
   },
   {
     name: "读者站头像",
-    files: ["frontend/app/pages/studio/settings.vue"],
+    files: ["frontend/app/components/studio/SettingsProfileSection.vue"],
   },
   {
     // 票 330 起轮播的新增 / 编辑都在弹窗组件里：封面编排与裁剪窗随之从页面搬进组件，

@@ -19,7 +19,7 @@ import { describe, expect, it } from "vitest";
 const ENTRY_POINTS: Array<{ file: string; purpose: "cover" | "avatar" | null }> = [
   // 读者站：文章封面、头像、私信图片
   { file: "frontend/app/composables/useStudioArticle.ts", purpose: "cover" },
-  { file: "frontend/app/pages/studio/settings.vue", purpose: "avatar" },
+  { file: "frontend/app/components/studio/SettingsProfileSection.vue", purpose: "avatar" },
   { file: "frontend/app/composables/useInboxCenter.ts", purpose: null },
   // 后台：轮播封面、合集封面、项目封面
   { file: "frontend_admin/app/components/media/BannerFormModal.vue", purpose: "cover" },

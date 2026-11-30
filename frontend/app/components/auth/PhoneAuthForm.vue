@@ -3,10 +3,8 @@ import { toTypedSchema } from "@vee-validate/zod";
 import { useForm } from "vee-validate";
 import { z } from "zod";
 import { NButton, NForm, NFormItem, NInput, useMessage } from "naive-ui";
-import { sendSmsCode } from "~/services/auth";
 import { errorMessage } from "~/utils/errorMessage";
-import { useVerificationCountdown } from "~/composables/useVerificationCountdown";
-import { useCaptchaProof } from "~/composables/useCaptchaProof";
+import { PHONE_PATTERN, useVerificationCodeFlow } from "~/composables/useVerificationCodeFlow";
 import ImageCaptchaField from "~/components/auth/ImageCaptchaField.vue";
 
 const emit = defineEmits<{
@@ -15,23 +13,15 @@ const emit = defineEmits<{
 
 const authStore = useAuthStore();
 const message = useMessage();
-const { counting: sendDisabled, sendLabel, start: startCountdown } = useVerificationCountdown();
-const {
-  enabled: captchaEnabled,
-  image: captchaImage,
-  code: captchaCode,
-  loading: captchaLoading,
-  missing: captchaMissing,
-  refresh: refreshCaptcha,
-  payload: captchaPayload,
-} = useCaptchaProof("phone_verify");
-
-/** 与后端 domain.ValidatePhone 同一形状：11 位、1 开头、第二位 3-9。 */
-const phonePattern = /^1[3-9]\d{9}$/;
+const codeFlow = useVerificationCodeFlow({
+  channel: "sms",
+  purpose: "login",
+  captchaScope: "phone_verify",
+});
 
 const schema = toTypedSchema(
   z.object({
-    phone: z.string().regex(phonePattern, "请输入 11 位手机号"),
+    phone: z.string().regex(PHONE_PATTERN, "请输入 11 位手机号"),
     code: z.string().min(4, "请输入验证码"),
   }),
 );
@@ -48,28 +38,13 @@ const [phone, phoneProps] = defineField("phone");
 const [code, codeProps] = defineField("code");
 
 async function handleSendCode() {
-  const phoneValue = (values.phone ?? "").trim();
-  if (!phonePattern.test(phoneValue)) {
-    message.warning("请先输入 11 位手机号");
-    return;
-  }
-
-  if (captchaMissing.value) {
-    message.warning("请输入图形验证码");
-    return;
-  }
-
-  try {
-    await sendSmsCode({ phone: phoneValue, purpose: "login", captcha: captchaPayload() });
-    startCountdown();
-    // 图形码是一次性的：校验过就作废，换一张给下一次发码用。
-    void refreshCaptcha();
+  const result = await codeFlow.send(values.phone ?? "");
+  if (result.ok) {
     message.success("验证码已发送");
-  } catch (error) {
-    message.error(errorMessage(error, "发送失败"));
-    // 失败也换一张：图形码一次性且会过期，沿用旧图重试基本等于白试
-    // （用户看到的症状是"图片还在，但怎么点都说验证码错"）。
-    void refreshCaptcha();
+  } else if (result.reason === "failed") {
+    message.error(result.message);
+  } else if (result.message) {
+    message.warning(result.message);
   }
 }
 
@@ -81,7 +56,7 @@ const onSubmit = handleSubmit(async (formValues) => {
   } catch (error) {
     message.error(errorMessage(error, "登录失败"));
     // 与密码登录一致：失败就换一张图形码，否则过期的那张会一直挂在页面上。
-    void refreshCaptcha();
+    void codeFlow.captcha.refresh();
   }
 });
 </script>
@@ -109,18 +84,18 @@ const onSubmit = handleSubmit(async (formValues) => {
           maxlength="8"
           placeholder="输入短信验证码"
           :input-props="{ inputmode: 'numeric', autocomplete: 'one-time-code' }" />
-        <NButton secondary :disabled="sendDisabled" @click="handleSendCode">
-          {{ sendLabel }}
+        <NButton secondary :disabled="codeFlow.sendDisabled.value" @click="handleSendCode">
+          {{ codeFlow.sendLabel.value }}
         </NButton>
       </div>
     </NFormItem>
-    <NFormItem v-if="captchaEnabled">
+    <NFormItem v-if="codeFlow.captcha.enabled.value">
       <ImageCaptchaField
-        :image="captchaImage"
-        :code="captchaCode"
-        :loading="captchaLoading"
-        @update:code="value => (captchaCode = value)"
-        @refresh="refreshCaptcha"
+        :image="codeFlow.captcha.image.value"
+        :code="codeFlow.captcha.code.value"
+        :loading="codeFlow.captcha.loading.value"
+        @update:code="value => (codeFlow.captcha.code.value = value)"
+        @refresh="codeFlow.captcha.refresh"
       />
     </NFormItem>
     <NButton type="primary" attr-type="submit" block :loading="authStore.pending">

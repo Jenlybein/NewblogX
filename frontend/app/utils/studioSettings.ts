@@ -1,14 +1,17 @@
 import type { UserProfileUpdatePayload } from "~/types/api";
 
 /**
- * 账号设置页两条提交路径的载荷构造（评审票 248 / P1-4）。
+ * 账号设置页三条 `PUT /api/users/info` 提交路径的严格互斥载荷构造。
  *
- * 病根：`stranger_msg_enabled`（陌生人私信开关）同时被「保存资料」与「保存隐私设置」
- * 两条路径写。资料卡一保存就顺手把隐私开关提交一遍，两个按钮争同一个字段，
- * 谁后点谁生效；而用户看到的是两张卡各自的"已保存"。
+ * 历史病根：
+ * 1. 评审票 248 / P1-4：`stranger_msg_enabled` 曾同时被资料卡与隐私卡提交；
+ * 2. 票 355 拆出可见性分栏后，`buildProfileUpdatePayload` 仍残留三个 visibility 字段，
+ *    导致保存资料静默覆盖可见性分栏的改动（Live Bug 3）。
  *
- * 收敛后的分工：**隐私卡负责 `stranger_msg_enabled`，资料卡不再附带**。
- * 纯函数放这里是为了能单测锁住「保存资料不发 stranger 字段」这条约定。
+ * 现行契约：三个 builder 的键集合**两两交集为空**：
+ * - {@link buildProfileUpdatePayload}：仅 `username / nickname / abstract / like_tag_ids / avatar_image_id?`
+ * - {@link buildVisibilityUpdatePayload}：仅 `favorites_visibility / followers_visibility / fans_visibility`
+ * - {@link buildPrivacyUpdatePayload}：仅 `stranger_msg_enabled`
  */
 
 /** 资料卡里参与提交的字段（头像单独走 options）。 */
@@ -16,9 +19,6 @@ export interface ProfileFormForUpdate {
   username: string;
   nickname: string;
   abstract: string;
-  favorites_visibility: boolean;
-  followers_visibility: boolean;
-  fans_visibility: boolean;
 }
 
 export interface ProfileUpdateExtras {
@@ -34,8 +34,8 @@ export interface ProfileUpdateExtras {
 /**
  * 构造 `PUT /api/users/info` 的**资料**载荷。
  *
- * 注意：这里刻意**不**带 `stranger_msg_enabled` —— 它只属于隐私卡
- * （{@link buildPrivacyUpdatePayload}）。
+ * 刻意不带可见性三开关与 `stranger_msg_enabled` —— 它们分别归属
+ * {@link buildVisibilityUpdatePayload} 与 {@link buildPrivacyUpdatePayload}。
  */
 export function buildProfileUpdatePayload(
   form: ProfileFormForUpdate,
@@ -46,9 +46,6 @@ export function buildProfileUpdatePayload(
     nickname: form.nickname.trim() || null,
     abstract: form.abstract.trim() || null,
     like_tag_ids: extras.likeTagIds,
-    favorites_visibility: form.favorites_visibility,
-    followers_visibility: form.followers_visibility,
-    fans_visibility: form.fans_visibility,
   };
 
   if (extras.avatarImageId !== undefined) {
@@ -71,9 +68,7 @@ export function buildPrivacyUpdatePayload(strangerMsgEnabled: boolean): UserProf
 /**
  * 构造**可见性**载荷（票 355）。
  *
- * 可见性从"资料卡的一部分"独立出来：三个开关有自己的保存按钮，所以提交的
- * 必须**只有这三个字段** —— 带上用户名 / 昵称就是把用户没改过的资料又写一遍，
- * 一旦期间别处改过就会被这次保存覆盖。
+ * 只提交三个可见性开关，绝不夹带资料或隐私字段。
  */
 export function buildVisibilityUpdatePayload(form: {
   favorites_visibility: boolean;
@@ -85,4 +80,51 @@ export function buildVisibilityUpdatePayload(form: {
     followers_visibility: form.followers_visibility,
     fans_visibility: form.fans_visibility,
   };
+}
+
+/**
+ * 账号设置的六个分栏（票 355 + ADR-0035）。
+ * 顺序即侧栏子项顺序，也即页面上的 tab 顺序。
+ */
+export const SETTINGS_SECTION_TABS = [
+  { key: "profile", label: "个人资料" },
+  { key: "security", label: "账号安全" },
+  { key: "notify", label: "消息偏好" },
+  { key: "visibility", label: "可见性" },
+  { key: "privacy", label: "隐私" },
+  { key: "moderation", label: "违规记录" },
+] as const;
+
+export type SettingsSection = (typeof SETTINGS_SECTION_TABS)[number]["key"];
+
+/** 不认识的 section 一律回落到「个人资料」，不显示空白页。 */
+export function resolveSettingsSection(raw: unknown): SettingsSection {
+  const value = typeof raw === "string" ? raw : "profile";
+  return (
+    SETTINGS_SECTION_TABS.some((tab) => tab.key === value) ? value : "profile"
+  ) as SettingsSection;
+}
+
+export function maskEmail(email: string): string {
+  const normalized = email.trim();
+  if (!normalized || !normalized.includes("@")) {
+    return "********(填入真实邮箱)";
+  }
+  const [localPart, domain = ""] = normalized.split("@");
+  if (!localPart) {
+    return "********(填入真实邮箱)";
+  }
+  const visiblePrefix = localPart.slice(0, Math.min(2, localPart.length));
+  return `${visiblePrefix}${"*".repeat(6)}@${domain}`;
+}
+
+export function maskPhone(phone: string): string {
+  const normalized = phone.trim();
+  if (!normalized) {
+    return "********(未绑定)";
+  }
+  if (normalized.length !== 11) {
+    return "***";
+  }
+  return `${normalized.slice(0, 3)}****${normalized.slice(7)}`;
 }

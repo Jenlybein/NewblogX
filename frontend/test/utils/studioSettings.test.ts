@@ -3,49 +3,51 @@ import { describe, expect, it } from "vitest";
 import {
   buildPrivacyUpdatePayload,
   buildProfileUpdatePayload,
+  buildVisibilityUpdatePayload,
+  maskEmail,
+  maskPhone,
+  resolveSettingsSection,
   type ProfileFormForUpdate,
 } from "~/utils/studioSettings";
 
 /**
- * 账号设置页的载荷分工（评审 #248 / P1-4）。
- *
- * 病根：`stranger_msg_enabled` 同时被「保存资料」与「保存隐私设置」两条路径写，
- * 谁后点谁生效，而用户看到的是两张卡各自的"已保存"。
- * 约定：**隐私卡负责它，资料卡不再附带** —— 这条用例就是锁约定本身。
+ * 账号设置页三条 `PUT /api/users/info` 路径的载荷严格互斥：
+ * - 个人资料卡（buildProfileUpdatePayload）：只提交 username / nickname / abstract / like_tag_ids / avatar_image_id
+ * - 可见性卡（buildVisibilityUpdatePayload）：只提交 favorites_visibility / followers_visibility / fans_visibility
+ * - 隐私卡（buildPrivacyUpdatePayload）：只提交 stranger_msg_enabled
  */
 
 const form: ProfileFormForUpdate = {
   username: "  reader  ",
   nickname: " 读者 ",
   abstract: " 简介 ",
-  favorites_visibility: false,
-  followers_visibility: true,
-  fans_visibility: false,
 };
 
-describe("buildProfileUpdatePayload：保存资料不发 stranger 字段", () => {
-  it("载荷里没有 stranger_msg_enabled（该字段只归隐私卡）", () => {
+describe("buildProfileUpdatePayload：保存资料与可见性/隐私字段严格互斥", () => {
+  it("载荷里不含 stranger_msg_enabled 与三个 visibility 字段（修复 Live Bug 3）", () => {
     const payload = buildProfileUpdatePayload(form, { likeTagIds: ["10", "11"] });
+    const keys = Object.keys(payload);
 
-    expect("stranger_msg_enabled" in payload).toBe(false);
-    expect(Object.keys(payload)).not.toContain("stranger_msg_enabled");
+    expect(keys).not.toContain("stranger_msg_enabled");
+    expect(keys).not.toContain("favorites_visibility");
+    expect(keys).not.toContain("followers_visibility");
+    expect(keys).not.toContain("fans_visibility");
   });
 
-  it("资料字段照常提交：去空白、空串变 null、标签与可见性原样带过", () => {
+  it("资料字段照常提交：去空白、空串变 null、标签原样带过", () => {
     const payload = buildProfileUpdatePayload(form, { likeTagIds: ["10", "11"] });
 
-    expect(payload.username).toBe("reader");
-    expect(payload.nickname).toBe("读者");
-    expect(payload.abstract).toBe("简介");
-    expect(payload.like_tag_ids).toEqual(["10", "11"]);
-    expect(payload.favorites_visibility).toBe(false);
-    expect(payload.followers_visibility).toBe(true);
-    expect(payload.fans_visibility).toBe(false);
+    expect(payload).toEqual({
+      username: "reader",
+      nickname: "读者",
+      abstract: "简介",
+      like_tag_ids: ["10", "11"],
+    });
   });
 
   it("空白资料回落成 null（后端把 null 当「不设置」）", () => {
     const payload = buildProfileUpdatePayload(
-      { ...form, username: "", nickname: "   ", abstract: "" },
+      { username: "", nickname: "   ", abstract: "" },
       { likeTagIds: [] },
     );
 
@@ -66,10 +68,69 @@ describe("buildProfileUpdatePayload：保存资料不发 stranger 字段", () =>
   });
 });
 
-describe("buildPrivacyUpdatePayload：隐私卡只提交陌生人私信开关", () => {
-  it("载荷只有 stranger_msg_enabled 一个字段（不夹带资料字段）", () => {
+describe("buildVisibilityUpdatePayload 与 buildPrivacyUpdatePayload 严格互斥", () => {
+  it("可见性载荷只含三个 visibility 键，不夹带资料或隐私键", () => {
+    const payload = buildVisibilityUpdatePayload({
+      favorites_visibility: false,
+      followers_visibility: true,
+      fans_visibility: false,
+    });
+    expect(payload).toEqual({
+      favorites_visibility: false,
+      followers_visibility: true,
+      fans_visibility: false,
+    });
+    expect(Object.keys(payload).sort()).toEqual([
+      "fans_visibility",
+      "favorites_visibility",
+      "followers_visibility",
+    ]);
+  });
+
+  it("隐私载荷只含 stranger_msg_enabled 一个键", () => {
     expect(buildPrivacyUpdatePayload(true)).toEqual({ stranger_msg_enabled: true });
     expect(buildPrivacyUpdatePayload(false)).toEqual({ stranger_msg_enabled: false });
     expect(Object.keys(buildPrivacyUpdatePayload(false))).toEqual(["stranger_msg_enabled"]);
+  });
+
+  it("三个 builder 的字段集合两两交集为空", () => {
+    const profileKeys = new Set(Object.keys(buildProfileUpdatePayload(form, { likeTagIds: [], avatarImageId: "1" })));
+    const visibilityKeys = new Set(
+      Object.keys(
+        buildVisibilityUpdatePayload({
+          favorites_visibility: true,
+          followers_visibility: true,
+          fans_visibility: true,
+        }),
+      ),
+    );
+    const privacyKeys = new Set(Object.keys(buildPrivacyUpdatePayload(true)));
+
+    for (const k of visibilityKeys) {
+      expect(profileKeys.has(k)).toBe(false);
+      expect(privacyKeys.has(k)).toBe(false);
+    }
+    for (const k of privacyKeys) {
+      expect(profileKeys.has(k)).toBe(false);
+    }
+  });
+});
+
+describe("账号设置辅助函数：脱敏与分栏解析", () => {
+  it("maskEmail / maskPhone 按约定格式化", () => {
+    expect(maskEmail("")).toBe("********(填入真实邮箱)");
+    expect(maskEmail("alice@example.com")).toBe("al******@example.com");
+    expect(maskEmail("a@example.com")).toBe("a******@example.com");
+
+    expect(maskPhone("")).toBe("********(未绑定)");
+    expect(maskPhone("13800138000")).toBe("138****8000");
+    expect(maskPhone("12345")).toBe("***");
+  });
+
+  it("resolveSettingsSection 对未知分栏回落 profile", () => {
+    expect(resolveSettingsSection("security")).toBe("security");
+    expect(resolveSettingsSection("moderation")).toBe("moderation");
+    expect(resolveSettingsSection("unknown")).toBe("profile");
+    expect(resolveSettingsSection(undefined)).toBe("profile");
   });
 });

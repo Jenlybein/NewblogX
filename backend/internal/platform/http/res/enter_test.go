@@ -99,19 +99,21 @@ func TestFailTableDriven(t *testing.T) {
 	typeErr := makeBindErr(`{"title":"ok","count":"not-a-number"}`)
 
 	cases := []struct {
-		name        string
-		err         error
-		wantCode    res.Code
-		wantMsg     string
-		wantContain string
-		wantNot     string
-		wantDataKey string
+		name          string
+		err           error
+		wantCode      res.Code
+		wantMsg       string
+		wantContain   string
+		wantNot       string
+		wantDataKey   string
+		wantErrorCode string
 	}{
 		{
-			name:     "ProtocolValidation 使用目录文案",
-			err:      apperr.New(apperr.CodeCommonInvalidArgument),
-			wantCode: res.FailValidCode,
-			wantMsg:  apperr.Message(apperr.CodeCommonInvalidArgument),
+			name:          "ProtocolValidation 使用目录文案",
+			err:           apperr.New(apperr.CodeCommonInvalidArgument),
+			wantCode:      res.FailValidCode,
+			wantMsg:       apperr.Message(apperr.CodeCommonInvalidArgument),
+			wantErrorCode: string(apperr.CodeCommonInvalidArgument),
 		},
 		{
 			name:     "ProtocolValidation 透出 UserMessage",
@@ -206,6 +208,14 @@ func TestFailTableDriven(t *testing.T) {
 			}
 			if tc.wantNot != "" && strings.Contains(msg, tc.wantNot) {
 				t.Fatalf("msg 不得包含 %q，实际 %q", tc.wantNot, msg)
+			}
+			if tc.wantErrorCode != "" {
+				if got := w.Header().Get("X-Error-Code"); got != tc.wantErrorCode {
+					t.Fatalf("X-Error-Code 期望 %q，实际 %q", tc.wantErrorCode, got)
+				}
+				if data, ok := body["data"].(map[string]any); !ok || len(data) != 0 {
+					t.Fatalf("data 应为空对象，实际 %v", body["data"])
+				}
 			}
 			if tc.wantDataKey != "" {
 				data, ok := body["data"].(map[string]any)

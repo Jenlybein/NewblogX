@@ -21,6 +21,7 @@ import {
   type AgentRunEvent,
   type StreamAgentRunOptions,
 } from "~/services/ai";
+import { ApiBusinessError, ApiTimeoutError } from "~/services/http/errors";
 import {
   JELLY_MAX_ARTICLE_SCOPES,
   JELLY_MAX_MESSAGES_PER_SCOPE,
@@ -181,6 +182,9 @@ interface HarnessOverrides {
   agentApi?: JellyAgentRunApi;
   readerContext?: ReturnType<typeof createJellyReaderContext> | null;
   actionHost?: JellyPanelDeps["actionHost"];
+  getUserId?: () => string;
+  onRemoteAuthChanged?: (userId: string) => void;
+  getQuickPrompts?: () => readonly string[];
   tabId?: string;
   now?: () => number;
 }
@@ -217,7 +221,9 @@ function harness(overrides: HarnessOverrides = {}) {
       agentApi: overrides.agentApi ?? defaultApi,
       storage,
       syncTransport: overrides.syncTransport ?? null,
-      getUserId: () => userId.value,
+      getUserId: overrides.getUserId ?? (() => userId.value),
+      onRemoteAuthChanged: overrides.onRemoteAuthChanged,
+      getQuickPrompts: overrides.getQuickPrompts,
       getScope: () => scope.value,
       tabId: overrides.tabId ?? "tab-main",
       now: overrides.now,
@@ -623,13 +629,20 @@ describe("useJellyPanel · 账号/作用域分桶隔离与 LRU 淘汰", () => {
 });
 
 describe("useJellyPanel · 错误分类与辅助解析", () => {
-  it("超时 / 配额 / 禁用 / 未登录 / 过期分类稳定", () => {
-    expect(classifyJellyPanelError(new Error("read timeout")).kind).toBe("timeout");
-    expect(classifyJellyPanelError(new Error("今天的 AI 使用次数已用完")).kind).toBe("quota");
-    expect(classifyJellyPanelError(new Error("AI 助手浮窗已关闭")).kind).toBe("disabled");
-    expect(classifyJellyPanelError(new Error("请先登录")).kind).toBe("auth");
-    expect(classifyJellyPanelError(new AgentRunStreamError("expired", "已过期")).kind).toBe("expired");
+  it("按结构化错误码与状态码稳定分类，不依赖中文文案子串", () => {
+    expect(classifyJellyPanelError(new ApiTimeoutError("/api/ai/agent/runs", 90_000)).kind).toBe("timeout");
+    expect(classifyJellyPanelError({ code: "ai.timeout", message: "custom" }).kind).toBe("timeout");
+    expect(
+      classifyJellyPanelError(new ApiBusinessError("custom", 1002, { error_code: "ai.daily_limit_exceeded" })).kind,
+    ).toBe("quota");
+    expect(
+      classifyJellyPanelError(new ApiBusinessError("custom", 1001, { error_code: "ai.agent_disabled" })).kind,
+    ).toBe("disabled");
+    expect(classifyJellyPanelError(new ApiBusinessError("custom", 1003, { error_code: "auth.required" })).kind).toBe("auth");
+    expect(classifyJellyPanelError(new AgentRunStreamError("expired", "custom", 1001, "ai.run_not_found")).kind).toBe("expired");
     expect(classifyJellyPanelError(new Error("boom")).kind).toBe("generic");
+    // 中文文案变体但无结构化错误码时回退 generic，确认不靠中文子串分支
+    expect(classifyJellyPanelError(new Error("随便写个登录超时配额")).kind).toBe("generic");
   });
 
   it("未登录发送时引导登录并关闭面板；AI 总闸关闭时不发请求", async () => {
@@ -819,8 +832,10 @@ describe("useJellyPanel：T3 阅读页上下文伴读、划词引用与文章分
     dispose();
   });
 
-  it("未公开文章错误返回清晰伴读提示", () => {
-    const classified = classifyJellyPanelError(new Error("当前文章未公开发布或不可见，暂不支持伴读"));
+  it("未公开文章错误按 ai.article_unavailable 返回清晰伴读提示", () => {
+    const classified = classifyJellyPanelError(
+      new ApiBusinessError("any", 1001, { error_code: "ai.article_unavailable" }),
+    );
     expect(classified.text).toContain("暂不支持伴读");
   });
 });
@@ -916,15 +931,17 @@ describe("useJellyPanel · Client Actions 自动执行、确认卡片、刷新�
     );
 
     const setTheme = vi.fn();
+    const navigate = vi.fn();
     const replayApi: JellyAgentRunApi = {
       async createRun() {
         return { run_id: "unused" };
       },
       async streamRun(_runId, options) {
-        // 服务端补发历史流，包含已执行过的 act_theme_dark_1 与一条旧回放的 act_nav_replay
+        // 1. 服务端补发历史流（replay: true 或已在 executedActionIds），绝不重复触发
         options.onEvent?.({
           id: "100-2",
           type: "ui_action",
+          replay: true,
           data: {
             action_id: "act_theme_dark_1",
             action: "set_theme",
@@ -933,8 +950,32 @@ describe("useJellyPanel · Client Actions 自动执行、确认卡片、刷新�
             params: { theme: "dark" },
           },
         });
-        options.onEvent?.({ id: "100-3", type: "delta", data: { content: "已为你切换深色主题。" } });
-        options.onEvent?.({ id: "100-4", type: "done", data: { finished_at: nowTs } });
+        options.onEvent?.({
+          id: "100-3",
+          type: "ui_action",
+          replay: true,
+          data: {
+            action_id: "act_missed_during_refresh",
+            action: "set_theme",
+            confirm: false,
+            label: "历史回放的切主题",
+            params: { theme: "light" },
+          },
+        });
+        // 2. 重连后新到达的实时 ui_action（replay 未置 true 且 cursor > afterCursor）必须正常执行！
+        options.onEvent?.({
+          id: "100-4",
+          type: "ui_action",
+          data: {
+            action_id: "act_live_after_resume",
+            action: "navigate_page",
+            confirm: false,
+            label: "跳转到搜索页",
+            params: { path: "/search?keyword=Go" },
+          },
+        });
+        options.onEvent?.({ id: "100-5", type: "delta", data: { content: "已为你切换深色主题。" } });
+        options.onEvent?.({ id: "100-6", type: "done", data: { finished_at: nowTs } });
       },
       async cancelRun() {
         return {};
@@ -946,13 +987,86 @@ describe("useJellyPanel · Client Actions 自动执行、确认卡片、刷新�
       storage: store,
       tabId: "tab-reloaded",
       now: () => nowTs,
-      actionHost: { setTheme },
+      actionHost: { setTheme, navigate },
     });
     await flushPromises();
 
     expect(setTheme).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(navigate).toHaveBeenCalledWith("/search?keyword=Go");
     expect(resumed.panel.messages.value[1]?.content).toContain("已为你切换深色主题");
     resumed.dispose();
+  });
+
+  it("跨标签页退出登录或切换账号时，另一标签页立即重置并切到新用户隔离分桶", async () => {
+    const bus = createMemoryJellySyncBus();
+    const store = memoryStorage();
+    const userA = ref("user-1");
+    const userB = ref("user-1");
+    const remoteAuthCalls: string[] = [];
+
+    writeJellyChatBucket(store, "user-1", "global", {
+      rev: 1,
+      updatedAt: 1000,
+      messages: [{ id: "u1-m1", role: "user", content: "用户 1 的私密提问" }],
+      activeRun: null,
+      executedActionIds: [],
+    });
+    writeJellyChatBucket(store, "user-2", "global", {
+      rev: 1,
+      updatedAt: 1000,
+      messages: [{ id: "u2-m1", role: "user", content: "用户 2 的提问" }],
+      activeRun: null,
+      executedActionIds: [],
+    });
+
+    const tabA = harness({
+      storage: store,
+      syncTransport: bus.createTabTransport(),
+      tabId: "tab-auth-a",
+      getUserId: () => userA.value,
+    });
+    const tabB = harness({
+      storage: store,
+      syncTransport: bus.createTabTransport(),
+      tabId: "tab-auth-b",
+      getUserId: () => userB.value,
+      onRemoteAuthChanged: (uid) => {
+        remoteAuthCalls.push(uid);
+        userB.value = uid;
+      },
+    });
+    await flushPromises();
+    expect(tabB.panel.messages.value.map((m) => m.content)).toEqual(["用户 1 的私密提问"]);
+
+    // Tab A 退出登录 → Tab B 立即清空内存消息
+    userA.value = "";
+    await flushPromises();
+    expect(remoteAuthCalls).toEqual([""]);
+    expect(tabB.panel.messages.value).toEqual([]);
+
+    // Tab A 登录账号 user-2 → Tab B 立即切到 user-2 分桶
+    userA.value = "user-2";
+    await flushPromises();
+    expect(remoteAuthCalls).toEqual(["", "user-2"]);
+    expect(tabB.panel.messages.value.map((m) => m.content)).toEqual(["用户 2 的提问"]);
+
+    tabA.dispose();
+    tabB.dispose();
+  });
+
+  it("支持后台自定义快捷问句，空配置时回落默认问句", () => {
+    const custom = harness({
+      getQuickPrompts: () => ["问句 A", "  问句 B  ", ""],
+    });
+    expect(custom.panel.quickQuestions.value).toEqual(["问句 A", "问句 B"]);
+    custom.dispose();
+
+    const empty = harness({
+      getQuickPrompts: () => [],
+    });
+    expect(empty.panel.quickQuestions.value.length).toBeGreaterThan(0);
+    empty.dispose();
   });
 
   it("写操作确认卡片挂载到助手消息、持久化并跨标签页同步确认与取消状态", async () => {

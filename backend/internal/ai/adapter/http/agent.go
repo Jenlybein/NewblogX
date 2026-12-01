@@ -10,7 +10,7 @@ import (
 	"myblogx/internal/ai/agent"
 	"myblogx/internal/apperr"
 	// 供 swag 注解里的 kernel.Envelope / kernel.EmptyData 解析用。
-	"myblogx/internal/kernel"
+	_ "myblogx/internal/kernel"
 	"myblogx/internal/kernel/ctype"
 	"myblogx/internal/platform/http/res"
 	"myblogx/utils/jwts"
@@ -142,6 +142,7 @@ func (h *Handler) AgentRunStream(c *gin.Context) {
 	if err != nil {
 		// 流已经建立后再出错，按 error 帧收尾，绝不混写 JSON 响应头。
 		payload, _ := json.Marshal(agent.ErrorPayload{
+			Code:    string(apperr.CodeCommonServiceFailed),
 			Message: apperr.Message(apperr.CodeCommonServiceFailed),
 		})
 		_ = writeAgentSSEEvent(c, agent.Event{
@@ -173,7 +174,7 @@ func (h *Handler) AgentRunCancel(c *gin.Context) {
 		res.Fail(err, c)
 		return
 	}
-	res.OkWithData(kernel.EmptyData{}, c)
+	res.OkWithMsg("已停止生成", c)
 }
 
 func writeAgentSSEEvent(c *gin.Context, ev agent.Event) error {

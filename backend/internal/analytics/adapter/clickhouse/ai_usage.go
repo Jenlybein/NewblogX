@@ -15,6 +15,7 @@ type AIUsagePoint struct {
 	PromptTokens     int64  `json:"prompt_tokens"`
 	CompletionTokens int64  `json:"completion_tokens"`
 	TotalTokens      int64  `json:"total_tokens"`
+	CachedTokens     int64  `json:"cached_tokens"`
 	Calls            int64  `json:"calls"`
 	Failures         int64  `json:"failures"`
 }
@@ -28,6 +29,7 @@ type AIUsageSummary struct {
 	PromptTokens     int64          `json:"prompt_tokens"`
 	CompletionTokens int64          `json:"completion_tokens"`
 	TotalTokens      int64          `json:"total_tokens"`
+	CachedTokens     int64          `json:"cached_tokens"`
 	Calls            int64          `json:"calls"`
 	Failures         int64          `json:"failures"`
 	Points           []AIUsagePoint `json:"points"`
@@ -65,7 +67,8 @@ SELECT %s AS bucket,
        countIf(success = 0) AS failures,
        sum(prompt_tokens) AS prompt_tokens,
        sum(completion_tokens) AS completion_tokens,
-       sum(total_tokens) AS total_tokens
+       sum(total_tokens) AS total_tokens,
+       sum(cached_tokens) AS cached_tokens
 FROM %s FINAL
 WHERE ts >= ? AND ts < ?
 GROUP BY bucket
@@ -84,6 +87,7 @@ ORDER BY bucket`, buckets.Expr, AICallLogTableName)
 		prompt     uint64
 		completion uint64
 		total      uint64
+		cached     uint64
 		calls      uint64
 		failures   uint64
 	}
@@ -91,7 +95,7 @@ ORDER BY bucket`, buckets.Expr, AICallLogTableName)
 	for rows.Next() {
 		var key string
 		var row bucketRow
-		if err = rows.Scan(&key, &row.calls, &row.failures, &row.prompt, &row.completion, &row.total); err != nil {
+		if err = rows.Scan(&key, &row.calls, &row.failures, &row.prompt, &row.completion, &row.total, &row.cached); err != nil {
 			return summary, err
 		}
 		found[key] = row
@@ -108,12 +112,14 @@ ORDER BY bucket`, buckets.Expr, AICallLogTableName)
 			point.PromptTokens = int64(row.prompt)
 			point.CompletionTokens = int64(row.completion)
 			point.TotalTokens = int64(row.total)
+			point.CachedTokens = int64(row.cached)
 			point.Calls = int64(row.calls)
 			point.Failures = int64(row.failures)
 		}
 		summary.PromptTokens += point.PromptTokens
 		summary.CompletionTokens += point.CompletionTokens
 		summary.TotalTokens += point.TotalTokens
+		summary.CachedTokens += point.CachedTokens
 		summary.Calls += point.Calls
 		summary.Failures += point.Failures
 		summary.Points = append(summary.Points, point)

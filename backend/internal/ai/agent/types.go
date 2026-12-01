@@ -70,6 +70,8 @@ type Event struct {
 	Cursor string          `json:"id"`
 	Type   EventType       `json:"type"`
 	Data   json.RawMessage `json:"data,omitempty"`
+	// Replay 标记该帧来自断线重连后的历史补发（XRANGE），用于前端区分历史回放与重连后的新实时事件。
+	Replay bool `json:"replay,omitempty"`
 }
 
 // DeltaPayload 是 delta 事件的数据载荷。

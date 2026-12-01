@@ -150,7 +150,8 @@ export function createApiClient(baseURL: string) {
 
         const payload = response._data as ApiEnvelope<TResponse>;
         if (payload.code !== 0) {
-          throw new ApiBusinessError(payload.msg || "请求失败", payload.code, payload.data, response.status);
+          const errorCode = response.headers.get("x-error-code")?.trim() || undefined;
+          throw new ApiBusinessError(payload.msg || "请求失败", payload.code, payload.data, response.status, errorCode);
         }
         return payload;
       });

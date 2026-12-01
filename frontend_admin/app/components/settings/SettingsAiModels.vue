@@ -162,6 +162,31 @@ function addProfile() {
   newProfileEffort.value = ''
 }
 
+function affectedScenesForProfile(key: string): string[] {
+  const routes = config.value?.scene_routes ?? {}
+  const knownMap = new Map<string, string>(SCENE_ITEMS.map(item => [item.key, `${item.label}（${item.key}）`]))
+  const affected: string[] = []
+  for (const item of SCENE_ITEMS) {
+    if (routes[item.key] === key) {
+      affected.push(`${item.label}（${item.key}）`)
+    }
+  }
+  for (const [sceneKey, target] of Object.entries(routes)) {
+    if (target === key && !knownMap.has(sceneKey)) {
+      affected.push(sceneKey)
+    }
+  }
+  return affected
+}
+
+function removeProfileConfirmText(key: string): string {
+  const affected = affectedScenesForProfile(key)
+  if (affected.length === 0) {
+    return `当前无场景绑定到「${key}」，确定删除该档位？`
+  }
+  return `删除后，以下场景将自动回落到 default：${affected.join('、')}。确定删除？`
+}
+
 function removeProfile(key: string) {
   if (!config.value || key === DEFAULT_PROFILE_KEY) return
   config.value.profiles = Object.fromEntries(
@@ -241,7 +266,7 @@ function updateSceneRoute(scene: string, value: string | null) {
               <template #trigger>
                 <NButton size="small" type="error" ghost>删除档位</NButton>
               </template>
-              删除后，绑定到「{{ key }}」的场景将自动回落到 default 档位，确定删除？
+              <span :data-profile-delete-hint="key">{{ removeProfileConfirmText(key) }}</span>
             </NPopconfirm>
           </div>
 

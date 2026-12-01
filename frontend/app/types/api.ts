@@ -106,6 +106,14 @@ export type AiArticleScoringIssue = RequiredSchema<"myblogx_internal_ai_scoring.
 
 export type AiArticleScoringResponseData = RequiredSchema<"internal_ai_adapter_http.ScoringResponse">;
 
+export type AgentMessage = RequiredSchema<"internal_ai_adapter_http.AgentMessage">;
+
+export type AgentPageContext = Schema<"internal_ai_adapter_http.AgentPageContext">;
+
+export type AgentRunCreateInput = Schema<"internal_ai_adapter_http.AgentRunCreateRequest">;
+
+export type AgentRunCreateResult = RequiredSchema<"internal_ai_adapter_http.AgentRunCreateResponse">;
+
 export type FavoriteFolderItem = RequiredSchema<"internal_article_adapter_http.FavoriteListItem">;
 
 

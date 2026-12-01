@@ -115,6 +115,7 @@ const aiUsage = ref<AIUsageResponseData>({
   prompt_tokens: 0,
   completion_tokens: 0,
   total_tokens: 0,
+  cached_tokens: 0,
   calls: 0,
   failures: 0,
   points: [],
@@ -445,7 +446,10 @@ onMounted(refresh)
         </p>
         <div v-else>
           <div class="metric-strip mb-3">
-            <MetricCard label="总 token" :value="aiUsage.total_tokens" :hint="`提示 ${shortTokens(aiUsage.prompt_tokens)} · 补全 ${shortTokens(aiUsage.completion_tokens)}`" />
+            <MetricCard
+              label="总 token"
+              :value="aiUsage.total_tokens"
+              :hint="`提示 ${shortTokens(aiUsage.prompt_tokens)} · 缓存 ${shortTokens(aiUsage.cached_tokens)} · 补全 ${shortTokens(aiUsage.completion_tokens)}`" />
             <MetricCard label="调用次数" :value="aiUsage.calls" hint="每次请求计一次，长文评分会分块多次调用" />
             <MetricCard label="失败次数" :value="aiUsage.failures" />
           </div>

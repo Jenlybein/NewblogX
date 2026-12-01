@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"myblogx/conf"
 	"myblogx/internal/kernel/ctype"
 	"myblogx/internal/platform/idgen"
 
@@ -19,16 +20,16 @@ import (
 	"github.com/cloudwego/eino/schema"
 )
 
-// 白名单前端动作工具名常量（按字母序排列，确保与只读工具合并后的 KV Cache 前缀稳定）。
+// 白名单前端动作工具名常量（按字母序排列，与 conf.AIAgentAction* 保持单一事实源）。
 const (
-	ClientActionBookmarkArticle        = "bookmark_article"
-	ClientActionCreateDraftWithOutline = "create_draft_with_outline"
-	ClientActionFollowAuthor           = "follow_author"
-	ClientActionLikeArticle            = "like_article"
-	ClientActionNavigatePage           = "navigate_page"
-	ClientActionOpenModal              = "open_modal"
-	ClientActionScrollToHeading        = "scroll_to_heading"
-	ClientActionSetTheme               = "set_theme"
+	ClientActionBookmarkArticle        = conf.AIAgentActionBookmarkArticle
+	ClientActionCreateDraftWithOutline = conf.AIAgentActionCreateDraftWithOutline
+	ClientActionFollowAuthor           = conf.AIAgentActionFollowAuthor
+	ClientActionLikeArticle            = conf.AIAgentActionLikeArticle
+	ClientActionNavigatePage           = conf.AIAgentActionNavigatePage
+	ClientActionOpenModal              = conf.AIAgentActionOpenModal
+	ClientActionScrollToHeading        = conf.AIAgentActionScrollToHeading
+	ClientActionSetTheme               = conf.AIAgentActionSetTheme
 )
 
 const (
@@ -72,6 +73,35 @@ func HelpClientActionNames() []string {
 		ClientActionOpenModal,
 		ClientActionSetTheme,
 	}
+}
+
+// IntersectClientActions 取允许子集与管理员白名单配置的交集（去重并保持字母序）。
+func IntersectClientActions(allowed, configured []string) []string {
+	if len(allowed) == 0 || len(configured) == 0 {
+		return nil
+	}
+	cfgSet := make(map[string]struct{}, len(configured))
+	for _, raw := range configured {
+		name := strings.TrimSpace(raw)
+		if name != "" {
+			cfgSet[name] = struct{}{}
+		}
+	}
+	seen := make(map[string]struct{}, len(allowed))
+	out := make([]string, 0, len(allowed))
+	for _, raw := range allowed {
+		name := strings.TrimSpace(raw)
+		if _, ok := cfgSet[name]; !ok {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // IsClientActionTool 判断工具名是否属于白名单前端动作。

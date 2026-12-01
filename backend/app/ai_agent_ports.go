@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"myblogx/internal/ai/agent"
 	"myblogx/internal/ai/agent/tools"
 	"myblogx/internal/ai/domain"
 	articledomain "myblogx/internal/article/domain"
@@ -16,16 +17,22 @@ import (
 
 // buildAgentReadPorts 将站内既有公开读面（ES 搜索 / ArticleService / UserService / TagReader）
 // 适配为智能体只读工具箱的窄端口，强制匿名公开可见口径并严格脱敏（archcheck R11）。
-func buildAgentReadPorts(infra *Infra, searcher domain.Searcher, tags domain.TagReader) tools.ReadPorts {
+func buildAgentReadPorts(
+	infra *Infra,
+	searcher domain.Searcher,
+	tags domain.TagReader,
+	articleLoader agent.PublicArticleReader,
+) tools.ReadPorts {
 	onlyAdmin := onlyAdminAuthors(infra.Effective)
 
 	return tools.ReadPorts{
 		CacheScope: func() string {
 			if onlyAdmin() {
-				return "admin_only"
+				return "admin-only"
 			}
 			return "all"
 		},
+		SkipPublicArticleCache: articleLoader != nil,
 
 		SearchArticles: func(ctx context.Context, query, tag, sortKey string, limit int) ([]tools.ArticleBrief, error) {
 			if searcher == nil || infra.ESClient == nil {
@@ -52,12 +59,28 @@ func buildAgentReadPorts(infra *Infra, searcher domain.Searcher, tags domain.Tag
 		},
 
 		GetPublicArticle: func(ctx context.Context, id ctype.ID) (*tools.PublicArticle, error) {
+			if articleLoader != nil {
+				art, err := articleLoader.ReadPublicArticle(ctx, id)
+				if err != nil || art == nil {
+					return nil, err
+				}
+				return &tools.PublicArticle{
+					ID:         art.ID,
+					Title:      art.Title,
+					Abstract:   art.Abstract,
+					Content:    art.Content,
+					AuthorName: art.Author,
+					Tags:       art.Tags,
+					ViewCount:  art.ViewCount,
+					URL:        "/article/" + art.ID.String(),
+				}, nil
+			}
 			if infra.ArticleService == nil {
 				return nil, nil
 			}
-			// 强制匿名 Viewer{} + onlyAdmin()，草稿 / 审核中 / 隐藏 / 越权文章一律返回 ErrArticleNotFound。
-			view, err := infra.ArticleService.Detail(ctx, id, articledomain.Viewer{}, onlyAdmin())
-			if err != nil || view == nil {
+			// 兜底：强制匿名 Viewer{} + onlyAdmin() + IsPubliclyVisible()，绝不泄露草稿或隐藏文章。
+			view, err := infra.ArticleService.Detail(ctx, id, articledomain.Anonymous(), onlyAdmin())
+			if err != nil || view == nil || !view.Article.IsPubliclyVisible() {
 				return nil, err
 			}
 			tagTitles := make([]string, 0, len(view.Tags))
@@ -95,7 +118,7 @@ func buildAgentReadPorts(infra *Infra, searcher domain.Searcher, tags domain.Tag
 					Nickname:     u.Nickname,
 					Abstract:     u.Abstract,
 					ArticleCount: articleCount,
-					ProfileURL:   "/user/" + u.ID.String(),
+					ProfileURL:   "/users/" + u.ID.String(),
 				})
 			}
 			return out, nil

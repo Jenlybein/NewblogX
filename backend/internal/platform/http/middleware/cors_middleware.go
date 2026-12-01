@@ -34,6 +34,7 @@ func CorsMiddleware() gin.HandlerFunc {
 		ExposeHeaders: []string{
 			"Content-Length",
 			"Content-Type",
+			"X-Error-Code",
 		},
 		AllowCredentials: false,
 		MaxAge:           12 * time.Hour,

@@ -106,8 +106,9 @@ func (h *Handler) AIInfo(c *gin.Context) {
 		Enable:           ai.Enable,
 		AssistantEnabled: ai.AssistantEnabled,
 		Nickname:         ai.Nickname,
-		Avatar:   ai.Avatar,
-		Abstract: ai.Abstract,
+		Avatar:           ai.Avatar,
+		Abstract:         ai.Abstract,
+		QuickPrompts:     ai.QuickPrompts,
 	}, c)
 }
 

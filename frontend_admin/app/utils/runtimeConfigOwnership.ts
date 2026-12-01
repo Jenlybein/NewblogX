@@ -248,7 +248,7 @@ export const RUNTIME_CONFIG_SLICES = {
   'ai.basics': {
     section: 'ai',
     mode: 'fields',
-    fields: ['enable', 'assistant_enabled', 'nickname', 'avatar', 'abstract'],
+    fields: ['enable', 'assistant_enabled', 'nickname', 'avatar', 'abstract', 'quick_prompts'],
   },
   'ai.routing': {
     section: 'ai',

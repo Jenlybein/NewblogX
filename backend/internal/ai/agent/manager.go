@@ -288,7 +288,8 @@ func (m *RunManager) Subscribe(
 	defer unsubscribe()
 
 	lastCursor := strings.TrimSpace(afterCursor)
-	seenTerminal, err := m.replayMissed(ctx, runID, &lastCursor, onEvent)
+	isResume := lastCursor != ""
+	seenTerminal, err := m.replayMissed(ctx, runID, &lastCursor, isResume, onEvent)
 	if err != nil || seenTerminal {
 		return err
 	}
@@ -299,7 +300,7 @@ func (m *RunManager) Subscribe(
 	}
 	latestMeta, err := m.store.GetRunMeta(ctx, runID)
 	if err == nil && latestMeta != nil && latestMeta.Status.IsTerminal() && !m.hub.IsActive(runID) {
-		_, replayErr := m.replayMissed(ctx, runID, &lastCursor, onEvent)
+		_, replayErr := m.replayMissed(ctx, runID, &lastCursor, isResume, onEvent)
 		return replayErr
 	}
 
@@ -309,12 +310,12 @@ func (m *RunManager) Subscribe(
 			return nil
 		case <-sub.Overflowed():
 			// 消费过慢触发溢出：用非阻塞 XRANGE 追齐后结束本轮，由客户端决定是否重连。
-			_, replayErr := m.replayMissed(ctx, runID, &lastCursor, onEvent)
+			_, replayErr := m.replayMissed(ctx, runID, &lastCursor, false, onEvent)
 			return replayErr
 		case ev, ok := <-sub.Events():
 			if !ok {
 				// 通道关闭说明运行已结束，做一次收尾 XRANGE 确保终态帧未漏。
-				_, replayErr := m.replayMissed(ctx, runID, &lastCursor, onEvent)
+				_, replayErr := m.replayMissed(ctx, runID, &lastCursor, false, onEvent)
 				return replayErr
 			}
 			if lastCursor != "" && CompareStreamCursor(ev.Cursor, lastCursor) <= 0 {
@@ -477,6 +478,7 @@ func (m *RunManager) replayMissed(
 	ctx context.Context,
 	runID ctype.ID,
 	lastCursor *string,
+	markReplay bool,
 	onEvent func(Event) error,
 ) (bool, error) {
 	missed, err := m.store.ReadEventsAfter(ctx, runID, *lastCursor)
@@ -486,6 +488,9 @@ func (m *RunManager) replayMissed(
 	for _, ev := range missed {
 		if *lastCursor != "" && CompareStreamCursor(ev.Cursor, *lastCursor) <= 0 {
 			continue
+		}
+		if markReplay {
+			ev.Replay = true
 		}
 		if err := onEvent(ev); err != nil {
 			return false, err
@@ -604,9 +609,11 @@ func buildErrorPayload(err error) ErrorPayload {
 		}
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
+		timeoutErr := apperr.New(apperr.CodeAITimeout)
+		code, _ := apperr.CodeOf(timeoutErr)
 		return ErrorPayload{
-			Code:    "ai.timeout",
-			Message: "AI 生成超时，请稍后再试",
+			Code:    string(code),
+			Message: apperr.Message(code),
 		}
 	}
 	return ErrorPayload{

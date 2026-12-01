@@ -30,16 +30,13 @@ import (
 	"github.com/elastic/go-elasticsearch/v7"
 )
 
-// aiService 供 outbox 中继补评分；aiProviders 供站点配置校验模型档位引用的 provider_id。
-var (
-	aiService   *aiapp.Service
-	aiProviders *aiapp.ProviderService
-)
+// aiService 供 outbox 中继补评分。
+var aiService *aiapp.Service
 
-// WireAI 装配 AI 模块并返回路由处理器。
-func WireAI(infra *Infra, lc *Lifecycle) *aihttp.Handler {
+// WireAI 装配 AI 模块并返回路由处理器与模型配置服务（后者经装配层显式注入 site 校验闭包，不落包级全局）。
+func WireAI(infra *Infra, lc *Lifecycle) (*aihttp.Handler, *aiapp.ProviderService) {
 	if infra == nil {
-		return nil
+		return nil, nil
 	}
 	redisOptions := redis_service.NewOptions(infra.Redis, infra.Logger)
 	catalog := aimysql.NewCatalog(infra.DB)
@@ -60,7 +57,6 @@ func WireAI(infra *Infra, lc *Lifecycle) *aihttp.Handler {
 			}
 			return referencedAIProfiles(infra.RuntimeSite.GetRuntimeAI().Profiles, providerID)
 		})
-	aiProviders = providers
 	// 加载失败不阻断启动：AI 会返回"还没有启用的模型配置"，其它功能照常。
 	// 最常见的原因是部署时忘了跑一次 -db（新表不会被 entrypoint 自动创建）。
 	if err := providers.Load(context.Background()); err != nil {
@@ -124,7 +120,8 @@ func WireAI(infra *Infra, lc *Lifecycle) *aihttp.Handler {
 		},
 	)
 
-	toolkit := tools.NewToolkit(buildAgentReadPorts(infra, searcher, catalog), 0)
+	// RunManager 与 Toolkit 共享同一份公开文章单飞短缓存实例，确保可见性口径与内存占用唯一。
+	toolkit := tools.NewToolkit(buildAgentReadPorts(infra, searcher, catalog, articleLoader), 0)
 	var agentRunner agent.Runner
 	graphRunner, err := agent.NewGraphRunner(agent.GraphRunnerOptions{
 		ModelFactory:    llm.SharedFactory(),
@@ -171,7 +168,7 @@ func WireAI(infra *Infra, lc *Lifecycle) *aihttp.Handler {
 	// 装在这里而不是 ai 包内部：internal/ai 只管"该记什么"，不 import
 	// 日志写入层（platform/log/writer）—— 落点属于装配层的决定。
 	installCallReporter(infra)
-	return h
+	return h, providers
 }
 
 // installCallReporter 把 ai 包的上报出口接到日志管道上。
@@ -331,11 +328,12 @@ func (a *publicArticleReaderAdapter) ReadPublicArticle(ctx context.Context, arti
 	}
 
 	return &agent.PublicArticle{
-		ID:       ctype.ID(view.Article.ID()),
-		Title:    view.Article.Title(),
-		Abstract: view.Article.Abstract(),
-		Content:  view.Article.Content(),
-		Author:   authorName,
-		Tags:     tags,
+		ID:        ctype.ID(view.Article.ID()),
+		Title:     view.Article.Title(),
+		Abstract:  view.Article.Abstract(),
+		Content:   view.Article.Content(),
+		Author:    authorName,
+		Tags:      tags,
+		ViewCount: view.Article.Counters().View,
 	}, nil
 }

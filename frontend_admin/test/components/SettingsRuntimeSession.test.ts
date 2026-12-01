@@ -82,12 +82,12 @@ vi.mock('naive-ui', async () => {
     emits: ['update:value'],
     setup(props, { emit, attrs }) {
       return () =>
-        vh('input', {
+        vh(attrs.type === 'textarea' ? 'textarea' : 'input', {
           ...attrs,
           value: props.value ?? '',
           'data-stub': 'NInput',
           onInput: (event: Event) => {
-            emit('update:value', (event.target as HTMLInputElement).value)
+            emit('update:value', (event.target as HTMLInputElement | HTMLTextAreaElement).value)
           },
         })
     },
@@ -214,6 +214,7 @@ vi.mock('naive-ui', async () => {
         return () =>
           vh('div', { 'data-stub': 'NPopconfirm' }, [
             slots.trigger ? slots.trigger() : null,
+            vh('div', { 'data-stub': 'NPopconfirmContent' }, slots.default ? slots.default() : []),
             vh(
               'button',
               {
@@ -439,8 +440,8 @@ describe('SettingsAiAgent 组件行为（智能体与工具）', () => {
     stepsInput.dispatchEvent(new Event('input', { bubbles: true }))
 
     const faqInput = host.querySelector(
-      'input[data-role="agent-site-faq"]',
-    ) as HTMLInputElement
+      'textarea[data-role="agent-site-faq"]',
+    ) as HTMLTextAreaElement
     faqInput.value = '投稿规范：原创技术文章审核通过即可公开展示。'
     faqInput.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
@@ -459,6 +460,84 @@ describe('SettingsAiAgent 组件行为（智能体与工具）', () => {
     // 兄弟切片保持原样
     expect(saved.nickname).toBe('捏捏原名')
     expect(saved.max_concurrent_runs).toBe(25)
+  })
+
+  it('SettingsAiModels 删除自定义档位确认提示显式列出受影响的绑定场景', async () => {
+    const ai = defaultAiFixture()
+    ai.profiles = {
+      ...ai.profiles,
+      fast: {
+        label: '轻量高速',
+        provider_id: '1002',
+        fallback_provider_id: '',
+        temperature: 0.3,
+        effort: 'off',
+      },
+    }
+    ai.scene_routes = {
+      overwrite: 'fast',
+      agent_router: 'fast',
+    }
+    const store = createMemoryRuntimeConfigTransport({ ai })
+    const host = await mountWithStore(SettingsAiModels, store)
+
+    const hint = host.querySelector('[data-profile-delete-hint="fast"]')
+    expect(hint?.textContent).toContain('以下场景将自动回落到 default')
+    expect(hint?.textContent).toContain('选区润色改写（overwrite）')
+    expect(hint?.textContent).toContain('智能体意图分流（agent_router）')
+  })
+
+  it('SettingsAi 编辑 quick_prompts 按行保存且不覆写兄弟切片', async () => {
+    const ai = defaultAiFixture()
+    ai.quick_prompts = ['旧问句']
+    ai.max_concurrent_runs = 33
+    const store = createMemoryRuntimeConfigTransport({ ai })
+    const host = await mountWithStore(SettingsAi, store)
+
+    const promptInput = host.querySelector('textarea[data-role="ai-quick-prompts"]') as HTMLTextAreaElement
+    expect(promptInput.value).toBe('旧问句')
+    promptInput.value = '帮我找 Go 并发文章\n\n  总结站内热门笔记  '
+    promptInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+
+    findButton(host, '保存基础与外观配置').click()
+    await vi.waitFor(() => {
+      expect(messageMock.success).toHaveBeenCalledWith('AI 基础与外观配置已保存')
+    })
+
+    const saved = store.snapshot('ai')
+    expect(saved.quick_prompts).toEqual(['帮我找 Go 并发文章', '总结站内热门笔记'])
+    expect(saved.max_concurrent_runs).toBe(33)
+  })
+
+  it('SettingsAiAgent 支持逐项开关前端动作白名单（enabled_client_actions）', async () => {
+    const store = createMemoryRuntimeConfigTransport()
+    const host = await mountWithStore(SettingsAiAgent, store)
+
+    const themeCb = host.querySelector(
+      'input[data-client-action-checkbox="set_theme"]',
+    ) as HTMLInputElement
+    expect(themeCb.checked).toBe(true)
+    themeCb.checked = false
+    themeCb.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+
+    findButton(host, '保存智能体与工具配置').click()
+    await vi.waitFor(() => {
+      expect(messageMock.success).toHaveBeenCalledWith('智能体与工具配置已保存')
+    })
+
+    const saved = store.snapshot('ai')
+    expect(saved.agent.enabled_client_actions).not.toContain('set_theme')
+    expect(saved.agent.enabled_client_actions).toContain('navigate_page')
+  })
+
+  it('SettingsAiQuotas 提示文案同时准确说明文章评分与智能体对话（agent_chat）按动作级预扣', async () => {
+    const store = createMemoryRuntimeConfigTransport()
+    const host = await mountWithStore(SettingsAiQuotas, store)
+    expect(host.textContent).toContain('文章评分')
+    expect(host.textContent).toContain('智能体对话（agent_chat）')
+    expect(host.textContent).not.toContain('唯一例外是评分')
   })
 })
 

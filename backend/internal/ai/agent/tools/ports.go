@@ -96,4 +96,7 @@ type ReadPorts struct {
 	// CacheScope 返回当前可见性缓存分区键（例如 "admin_only" vs "all"），
 	// 确保管理员切换 show_non_admin_articles 后工具缓存立即按新口径隔离。
 	CacheScope func() string
+	// SkipPublicArticleCache 表示 GetPublicArticle 已对接共享的 CachedArticleLoader，
+	// Toolkit 不再重复缓存一份正文快照，避免内存翻倍与可见性口径漂移。
+	SkipPublicArticleCache bool
 }

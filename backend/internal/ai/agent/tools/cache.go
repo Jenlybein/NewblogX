@@ -9,8 +9,9 @@ import (
 )
 
 const (
-	defaultCacheTTL     = 45 * time.Second
-	defaultCacheMaxSize = 512
+	defaultCacheTTL         = 45 * time.Second
+	defaultCacheMaxSize     = 512
+	defaultCacheLoadTimeout = 5 * time.Second
 )
 
 type cacheEntry struct {
@@ -21,8 +22,9 @@ type cacheEntry struct {
 // SingleflightCache 为高频只读工具提供请求合并（singleflight）与有界短 TTL 内存缓存（30–60s），
 // 避免并发热点查询击穿 MySQL / ES。
 type SingleflightCache struct {
-	ttl     time.Duration
-	maxSize int
+	ttl         time.Duration
+	maxSize     int
+	loadTimeout time.Duration
 
 	group   singleflight.Group
 	mu      sync.RWMutex
@@ -38,38 +40,59 @@ func NewSingleflightCache(ttl time.Duration, maxSize int) *SingleflightCache {
 		maxSize = defaultCacheMaxSize
 	}
 	return &SingleflightCache{
-		ttl:     ttl,
-		maxSize: maxSize,
-		entries: make(map[string]cacheEntry, 64),
+		ttl:         ttl,
+		maxSize:     maxSize,
+		loadTimeout: defaultCacheLoadTimeout,
+		entries:     make(map[string]cacheEntry, 64),
 	}
 }
 
 // Do 按 key 查缓存；未命中时经 singleflight 合并并发加载，成功结果写入短缓存（失败不缓存）。
+//
+// 底层回源使用脱离单调用方取消信号的有界 context（context.WithoutCancel + 5s 超时），
+// 确保单个调用方提前取消或超时绝不拖垮同组等待的其它请求，同时取消方自身立刻返回 ctx.Err()。
 func (c *SingleflightCache) Do(ctx context.Context, key string, loader func(context.Context) (any, error)) (any, error) {
 	if c == nil {
 		return loader(ctx)
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	now := time.Now()
 	if val, ok := c.get(key, now); ok {
 		return val, nil
 	}
 
-	val, err, _ := c.group.Do(key, func() (any, error) {
+	ch := c.group.DoChan(key, func() (any, error) {
 		// 二次检查，防止等待 singleflight 期间前序请求刚写入缓存。
 		if cached, ok := c.get(key, time.Now()); ok {
 			return cached, nil
 		}
-		loaded, loadErr := loader(ctx)
+		baseCtx := context.Background()
+		if ctx != nil {
+			baseCtx = context.WithoutCancel(ctx)
+		}
+		loadCtx, cancel := context.WithTimeout(baseCtx, c.loadTimeout)
+		defer cancel()
+
+		loaded, loadErr := loader(loadCtx)
 		if loadErr != nil {
 			return nil, loadErr
 		}
 		c.set(key, loaded, time.Now().Add(c.ttl))
 		return loaded, nil
 	})
-	if err != nil {
-		return nil, err
+
+	if ctx == nil {
+		res := <-ch
+		return res.Val, res.Err
 	}
-	return val, nil
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		return res.Val, res.Err
+	}
 }
 
 func (c *SingleflightCache) get(key string, now time.Time) (any, bool) {

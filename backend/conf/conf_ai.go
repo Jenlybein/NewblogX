@@ -32,9 +32,11 @@ type AI struct {
 	MaxInputChars int     `yaml:"max_input_chars" json:"max_input_chars"`
 	Temperature   float64 `yaml:"temperature" json:"temperature"`
 	TimeoutSec    int     `yaml:"timeout_sec" json:"timeout_sec"`
-	Nickname      string  `yaml:"nickname" json:"nickname"`
-	Avatar        string  `yaml:"avatar" json:"avatar"`
-	Abstract      string  `yaml:"abstract" json:"abstract"`
+	Nickname      string   `yaml:"nickname" json:"nickname"`
+	Avatar        string   `yaml:"avatar" json:"avatar"`
+	Abstract      string   `yaml:"abstract" json:"abstract"`
+	// QuickPrompts 是读者站 AI 助手全局空态下的可配置快捷问句（最多 6 条，每条不超过 60 字；留空时前端回落默认问句）。
+	QuickPrompts []string `yaml:"quick_prompts" json:"quick_prompts"`
 
 	// DailyLimits 是七个 AI 场景各自的「每人每自然日」调用上限。
 	//
@@ -128,13 +130,57 @@ func IsKnownAIAgentTool(name string) bool {
 	}
 }
 
-// AIAgentConfig 控制全站智能体的能力分支、只读工具白名单、最大工具轮数与站点客服 FAQ。
+// 全站智能体内置前端动作白名单常量（按字母序排列，单一事实源）。
+const (
+	AIAgentActionBookmarkArticle        = "bookmark_article"
+	AIAgentActionCreateDraftWithOutline = "create_draft_with_outline"
+	AIAgentActionFollowAuthor           = "follow_author"
+	AIAgentActionLikeArticle            = "like_article"
+	AIAgentActionNavigatePage           = "navigate_page"
+	AIAgentActionOpenModal              = "open_modal"
+	AIAgentActionScrollToHeading        = "scroll_to_heading"
+	AIAgentActionSetTheme               = "set_theme"
+)
+
+// AllAIAgentClientActions 返回全部合法前端动作白名单名称（已按字母序排列）。
+func AllAIAgentClientActions() []string {
+	return []string{
+		AIAgentActionBookmarkArticle,
+		AIAgentActionCreateDraftWithOutline,
+		AIAgentActionFollowAuthor,
+		AIAgentActionLikeArticle,
+		AIAgentActionNavigatePage,
+		AIAgentActionOpenModal,
+		AIAgentActionScrollToHeading,
+		AIAgentActionSetTheme,
+	}
+}
+
+// IsKnownAIAgentClientAction 判断动作名是否属于内置前端动作白名单。
+func IsKnownAIAgentClientAction(name string) bool {
+	switch name {
+	case AIAgentActionBookmarkArticle,
+		AIAgentActionCreateDraftWithOutline,
+		AIAgentActionFollowAuthor,
+		AIAgentActionLikeArticle,
+		AIAgentActionNavigatePage,
+		AIAgentActionOpenModal,
+		AIAgentActionScrollToHeading,
+		AIAgentActionSetTheme:
+		return true
+	default:
+		return false
+	}
+}
+
+// AIAgentConfig 控制全站智能体的能力分支、只读工具白名单、前端动作白名单、最大工具轮数与站点客服 FAQ。
 type AIAgentConfig struct {
 	ExploreEnabled       bool     `yaml:"explore_enabled" json:"explore_enabled"`
 	CompanionEnabled     bool     `yaml:"companion_enabled" json:"companion_enabled"`
 	FAQEnabled           bool     `yaml:"faq_enabled" json:"faq_enabled"`
 	ClientActionsEnabled bool     `yaml:"client_actions_enabled" json:"client_actions_enabled"`
 	EnabledTools         []string `yaml:"enabled_tools" json:"enabled_tools"`
+	EnabledClientActions []string `yaml:"enabled_client_actions" json:"enabled_client_actions"`
 	MaxToolSteps         int      `yaml:"max_tool_steps" json:"max_tool_steps"`
 	SiteFAQ              string   `yaml:"site_faq" json:"site_faq"`
 }

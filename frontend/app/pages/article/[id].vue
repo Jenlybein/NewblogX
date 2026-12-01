@@ -145,12 +145,9 @@ function handleArticleAsideKeydown(event: KeyboardEvent) {
   closeArticleAside(true);
 }
 
-watch(
-  () => route.fullPath,
-  () => {
-    closeArticleAside(false);
-  },
-);
+watch(articleId, () => {
+  closeArticleAside(false);
+});
 
 const articleLoadError = computed(() => {
   const error = articleError.value;

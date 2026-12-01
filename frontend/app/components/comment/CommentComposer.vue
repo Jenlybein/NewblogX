@@ -14,12 +14,18 @@ import { useReaderLoginGate } from "~/composables/useReaderLoginGate";
  *  - 写死的装饰标签行（接口设计 / 数据流 / 分页 / 鉴权）—— 假数据会让人以为能选标签；
  *  - 「登录后可参与讨论」提示 —— 未登录时点入口就弹登录框，语义自己说明了。
  */
-const props = defineProps<{
-  loading?: boolean;
-  title?: string;
-  placeholder?: string;
-  submitLabel?: string;
-}>();
+const props = withDefaults(
+  defineProps<{
+    loading?: boolean;
+    title?: string;
+    placeholder?: string;
+    submitLabel?: string;
+    clearOnSubmit?: boolean;
+  }>(),
+  {
+    clearOnSubmit: true,
+  },
+);
 
 const emit = defineEmits<{
   submit: [content: string];
@@ -41,6 +47,9 @@ async function handleSubmit() {
   }
 
   emit("submit", content.value.trim());
+  if (props.clearOnSubmit) {
+    content.value = "";
+  }
 }
 
 /** 提交成功后再清空输入，避免接口失败时丢失已写草稿。 */

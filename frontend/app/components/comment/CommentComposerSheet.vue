@@ -326,6 +326,7 @@ defineExpose({
         :title="props.title"
         :placeholder="props.placeholder"
         :submit-label="props.submitLabel"
+        :clear-on-submit="false"
         @submit="(content: string) => emit('submit', content)" />
     </section>
   </div>

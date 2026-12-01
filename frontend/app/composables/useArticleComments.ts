@@ -1,4 +1,4 @@
-import { computed, shallowRef } from "vue";
+import { computed, ref, shallowRef } from "vue";
 import type { ComputedRef, Ref } from "vue";
 import type { CommentReplyItem, CommentRootItem } from "~/types/api";
 import { errorMessage } from "~/utils/errorMessage";

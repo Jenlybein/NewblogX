@@ -21,6 +21,8 @@ import { useArticlePageSources } from "~/composables/useArticlePageSources";
 import { useArticlePrivateSession } from "~/composables/useArticlePrivateSession";
 import { useArticleWritePolicy } from "~/composables/useArticleWritePolicy";
 import { useDraftChatJump } from "~/composables/useDraftChatJump";
+import { useJellyAssistantContext } from "~/composables/useJellyAssistant";
+import { useJellyReaderContext } from "~/composables/useJellyReaderContext";
 import { useMotionPreference } from "~/composables/useMotionPreference";
 import { useParallax } from "~/composables/useParallax";
 import { useReaderLoginGate } from "~/composables/useReaderLoginGate";
@@ -39,6 +41,7 @@ import { brandAbsoluteAssetUrl, brandDescription, brandFullName } from "~/utils/
 import { confirmDestructive } from "~/utils/confirmDestructive";
 import { articleJsonLd, breadcrumbJsonLd, canonicalArticleUrl, siteOrigin } from "~/utils/seo";
 import { errorMessage } from "~/utils/errorMessage";
+import type { ShadowSelectionSnapshot } from "~/utils/shadowSelection";
 import katexCssUrl from "katex/dist/katex.min.css?url";
 
 const route = useRoute();
@@ -54,8 +57,12 @@ const dialog = useDialog();
 const shadowPreviewRef = ref<{
   scrollToHeading: (id: string) => boolean;
   getHeadingElement: (id: string) => HTMLElement | null;
+  getSelectionSnapshot?: () => ShadowSelectionSnapshot | null;
 } | null>(null);
 const articleHeadings = ref<ArticleHeadingAnchor[]>([]);
+const jellyAssistant = useJellyAssistantContext();
+const jellyReaderContext = useJellyReaderContext();
+const selectionSnapshot = ref<ShadowSelectionSnapshot | null>(null);
 
 const ARTICLE_LIKE_DEBOUNCE_MS = 600;
 const favoriteModalOpen = ref(false);
@@ -141,12 +148,66 @@ function closeArticleAside(returnFocus: boolean) {
 }
 
 function handleArticleAsideKeydown(event: KeyboardEvent) {
-  if (event.key !== "Escape" || !articleAsideOpen.value) return;
-  closeArticleAside(true);
+  if (event.key !== "Escape") return;
+  if (selectionSnapshot.value) {
+    selectionSnapshot.value = null;
+  }
+  if (articleAsideOpen.value) {
+    closeArticleAside(true);
+  }
+}
+
+function handleArticleSelectionChange(snapshot: ShadowSelectionSnapshot | null) {
+  selectionSnapshot.value = snapshot;
+}
+
+function clearSelectionAsk() {
+  if (selectionSnapshot.value) {
+    selectionSnapshot.value = null;
+  }
+}
+
+const selectionAskVisible = computed(
+  () =>
+    Boolean(selectionSnapshot.value?.text) &&
+    siteStore.aiInfo?.assistant_enabled !== false &&
+    Boolean(article.value),
+);
+
+const selectionAskStyle = computed(() => {
+  const snap = selectionSnapshot.value;
+  if (!snap || typeof window === "undefined") {
+    return {};
+  }
+  const vw = window.innerWidth || 1024;
+  const centerX = snap.rect.left + snap.rect.width / 2;
+  const clampedLeft = Math.max(56, Math.min(vw - 56, centerX));
+  const preferTop = snap.rect.top - 44;
+  const clampedTop = preferTop >= 12 ? preferTop : Math.min((window.innerHeight || 768) - 48, snap.rect.bottom + 8);
+  return {
+    left: `${Math.round(clampedLeft)}px`,
+    top: `${Math.round(clampedTop)}px`,
+  };
+});
+
+async function handleAskJellyFromSelection() {
+  const text = selectionSnapshot.value?.text?.trim() || "";
+  selectionSnapshot.value = null;
+  if (!text) return;
+
+  if (!(await requireLogin())) {
+    return;
+  }
+  jellyReaderContext?.setSelection(articleId.value, text);
+  if (jellyAssistant?.isCollapsed.value) {
+    jellyAssistant.expand();
+  }
+  jellyAssistant?.open();
 }
 
 watch(articleId, () => {
   closeArticleAside(false);
+  selectionSnapshot.value = null;
 });
 
 const articleLoadError = computed(() => {
@@ -533,6 +594,7 @@ async function handleNextCommentPage() {
 
 onMounted(() => {
   window.addEventListener("keydown", handleArticleAsideKeydown);
+  window.addEventListener("scroll", clearSelectionAsk, { passive: true });
   markArticleViewed(articleId.value).catch(() => undefined);
   // 首屏 hydration 的 payload 是**匿名**的：点赞/收藏态不在里面（ADR-0016 约束 2）。
   // 登录初始化完成后必须补一次用户态请求（ADR-0016 决策 2/6），否则硬刷新后
@@ -543,6 +605,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   window.removeEventListener("keydown", handleArticleAsideKeydown);
+  window.removeEventListener("scroll", clearSelectionAsk);
   // 定时器归 composable 管，页面只负责通知它该收尾了。
   disposeArticleDigg();
 });
@@ -756,6 +819,7 @@ useHead(() => {
                 :extra-style-hrefs="articleSupportStyleHrefs"
                 article-class="markdown-body"
                 @headings-change="handleArticleHeadingsChange"
+                @selection-change="handleArticleSelectionChange"
               />
             </div>
           </section>
@@ -989,5 +1053,17 @@ useHead(() => {
       :article-title="article?.title || '当前文章'"
       @updated="handleFavoriteUpdated"
     />
+
+    <button
+      v-if="selectionAskVisible"
+      type="button"
+      class="article-selection-ask"
+      :style="selectionAskStyle"
+      aria-label="带着选中内容向捏捏提问"
+      @mousedown.prevent
+      @click="handleAskJellyFromSelection"
+    >
+      问捏捏
+    </button>
   </div>
 </template>

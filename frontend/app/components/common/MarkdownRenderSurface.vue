@@ -5,6 +5,7 @@ import { useArticleMarkdown } from "~/composables/useArticleMarkdown";
 import type { ArticleHeadingAnchor } from "~/composables/useArticleMarkdown";
 import { themeRootClass } from "~/utils/themeClass";
 import type { MarkdownThemeMode } from "~/utils/markdownTheme";
+import type { ShadowSelectionSnapshot } from "~/utils/shadowSelection";
 import tokensCssSource from "~/assets/css/tokens.css?raw";
 
 const props = withDefaults(
@@ -33,11 +34,13 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   "headings-change": [value: ArticleHeadingAnchor[]];
+  "selection-change": [value: ShadowSelectionSnapshot | null];
 }>();
 
 const previewRef = ref<{
   scrollToHeading: (id: string) => boolean;
   getHeadingElement: (id: string) => HTMLElement | null;
+  getSelectionSnapshot: () => ShadowSelectionSnapshot | null;
 } | null>(null);
 
 const { renderedHtml, headings } = useArticleMarkdown(computed(() => props.source || ""));
@@ -79,9 +82,14 @@ function getHeadingElement(id: string) {
   return previewRef.value?.getHeadingElement(id) ?? null;
 }
 
+function getSelectionSnapshot() {
+  return previewRef.value?.getSelectionSnapshot() ?? null;
+}
+
 defineExpose({
   scrollToHeading,
   getHeadingElement,
+  getSelectionSnapshot,
 });
 </script>
 
@@ -93,5 +101,6 @@ defineExpose({
     :article-class="articleClass"
     :tokens-css="tokensCss"
     :theme-mode="mermaidThemeMode"
+    @selection-change="emit('selection-change', $event)"
   />
 </template>

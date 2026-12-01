@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import { effectScope, nextTick, ref } from "vue";
 
 import type { JellyAssistantApi } from "~/composables/useJellyAssistant";
+import { createJellyReaderContext } from "~/composables/useJellyReaderContext";
 import {
+  JELLY_ARTICLE_QUICK_ACTIONS,
   JELLY_PANEL_ERROR_TEXTS,
   JELLY_QUICK_QUESTIONS,
   classifyJellyPanelError,
@@ -168,6 +170,7 @@ interface HarnessOverrides {
   storage?: JellyStorageLike;
   syncTransport?: JellySyncTransport | null;
   agentApi?: JellyAgentRunApi;
+  readerContext?: ReturnType<typeof createJellyReaderContext> | null;
   tabId?: string;
   now?: () => number;
 }
@@ -199,6 +202,7 @@ function harness(overrides: HarnessOverrides = {}) {
   const panel = effect.run(() =>
     useJellyPanel({
       assistant: assistant as unknown as JellyAssistantApi,
+      readerContext: overrides.readerContext ?? null,
       agentApi: overrides.agentApi ?? defaultApi,
       storage,
       syncTransport: overrides.syncTransport ?? null,
@@ -686,5 +690,126 @@ describe("useJellyPanel · 错误分类与辅助解析", () => {
     await flushPromises();
     expect(ctrl.createCalls).toHaveLength(1);
     dispose();
+  });
+});
+
+describe("useJellyPanel：T3 阅读页上下文伴读、划词引用与文章分桶隔离", () => {
+  it("文章页作用域下点伴读快捷入口，发送 page_context(article_id) 与 intent_hint，绝不上传整篇正文", async () => {
+    const ctrl = controllableAgentApi();
+    const scopeRef = ref<JellyScopeInfo>({ scope: "article:375326834096607232", articleId: "375326834096607232" });
+    const { panel, dispose } = harness({
+      agentApi: ctrl.api,
+      scope: scopeRef,
+    });
+
+    expect(panel.isArticleScope.value).toBe(true);
+    const summaryAction = JELLY_ARTICLE_QUICK_ACTIONS[0]!;
+    const sendPromise = panel.sendQuickAction(summaryAction);
+    await flushPromises();
+
+    expect(ctrl.createCalls).toHaveLength(1);
+    const call = ctrl.createCalls[0]!;
+    expect(call.scope).toBe("article:375326834096607232");
+    expect(call.intent_hint).toBe("article_summary");
+    expect(call.page_context).toEqual({
+      kind: "article",
+      article_id: "375326834096607232",
+    });
+    expect("content" in (call.page_context ?? {})).toBe(false);
+
+    ctrl.emitDelta("30 秒总结结果");
+    ctrl.emitDone();
+    await sendPromise;
+    await flushPromises();
+    dispose();
+  });
+
+  it("从阅读页划词桥接「问捏捏」接收 selected_text，发送时随 page_context 提交并在发后清空", async () => {
+    const ctrl = controllableAgentApi();
+    const readerContext = createJellyReaderContext();
+    const scopeRef = ref<JellyScopeInfo>({ scope: "article:888", articleId: "888" });
+    const { panel, dispose } = harness({
+      agentApi: ctrl.api,
+      readerContext,
+      scope: scopeRef,
+    });
+
+    readerContext.setSelection("888", "select { case <-ctx.Done(): return }");
+    await nextTick();
+    expect(panel.selectedText.value).toBe("select { case <-ctx.Done(): return }");
+
+    const sendPromise = panel.send("这段代码为什么这样写？");
+    await flushPromises();
+
+    expect(ctrl.createCalls).toHaveLength(1);
+    expect(ctrl.createCalls[0]!.page_context).toEqual({
+      kind: "article",
+      article_id: "888",
+      selected_text: "select { case <-ctx.Done(): return }",
+    });
+    expect(panel.selectedText.value).toBe("");
+
+    ctrl.emitDone();
+    await sendPromise;
+    await flushPromises();
+    dispose();
+  });
+
+  it("从文章 A 切换到文章 B 时自动隔离本地会话分桶并清空残留划词", async () => {
+    const ctrl = controllableAgentApi();
+    const store = memoryStorage();
+    const readerContext = createJellyReaderContext();
+    const scopeRef = ref<JellyScopeInfo>({ scope: "article:A", articleId: "A" });
+    const { panel, dispose } = harness({
+      agentApi: ctrl.api,
+      storage: store,
+      readerContext,
+      scope: scopeRef,
+    });
+
+    readerContext.setSelection("A", "来自文章 A 的摘录");
+    await nextTick();
+    expect(panel.selectedText.value).toBe("来自文章 A 的摘录");
+
+    const sendA = panel.send("文章 A 的问题");
+    await flushPromises();
+    ctrl.emitDelta("文章 A 的回答");
+    ctrl.emitDone();
+    await sendA;
+    await flushPromises();
+
+    // 再次选中文章 A 的文字后直接切到文章 B
+    readerContext.setSelection("A", "尚未发送的文章 A 摘录");
+    await nextTick();
+    expect(panel.selectedText.value).toBe("尚未发送的文章 A 摘录");
+
+    scopeRef.value = { scope: "article:B", articleId: "B" };
+    await nextTick();
+
+    // 文章 B 应为干净的新分桶，且残留划词已清空
+    expect(panel.messages.value).toHaveLength(0);
+    expect(panel.selectedText.value).toBe("");
+
+    const sendB = panel.send("文章 B 的问题");
+    await flushPromises();
+    ctrl.emitDelta("文章 B 的回答");
+    ctrl.emitDone();
+    await sendB;
+    await flushPromises();
+
+    expect(readJellyChatBucket(store, "user-1", "article:A").messages.map((m) => m.content)).toEqual([
+      "文章 A 的问题",
+      "文章 A 的回答",
+    ]);
+    expect(readJellyChatBucket(store, "user-1", "article:B").messages.map((m) => m.content)).toEqual([
+      "文章 B 的问题",
+      "文章 B 的回答",
+    ]);
+    dispose();
+  });
+
+  it("未公开文章错误返回清晰伴读提示", () => {
+    const classified = classifyJellyPanelError(new Error("当前文章未公开发布或不可见，暂不支持伴读"));
+    expect(classified.text).toContain("暂不支持伴读");
   });
 });

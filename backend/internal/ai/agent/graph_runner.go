@@ -487,11 +487,15 @@ func (r *GraphRunner) runDirectBranch(ctx context.Context, st *graphState) (*gra
 // ── 底层模型调用（支持主/备降级 + 用量上报 + 不重复扣额度） ───────────────
 
 func (r *GraphRunner) streamAnswer(ctx context.Context, st *graphState, messages []*schema.Message) error {
-	route, err := ai.ResolveRoute(st.aiConf, ai.SceneAgentChat)
+	scene := ai.SceneAgentChat
+	if st.intent == IntentArticleCompanion {
+		scene = ai.SceneArticleCompanion
+	}
+	route, err := ai.ResolveRoute(st.aiConf, scene)
 	if err != nil {
 		return err
 	}
-	callCtx := withPromptVersion(ctx, st.promptVersion)
+	callCtx := ai.WithCallMeta(withPromptVersion(ctx, st.promptVersion), ai.CallMeta{Scene: scene})
 	usage, streamErr := r.streamWithFallback(callCtx, route, messages, st.emit)
 	ai.ReportCall(callCtx, usage, streamErr, true)
 	return streamErr

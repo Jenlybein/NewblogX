@@ -1,6 +1,8 @@
 import { computed, getCurrentScope, onScopeDispose, ref, watch } from "vue";
 
 import type { JellyAssistantApi } from "~/composables/useJellyAssistant";
+import { useJellyReaderContext, type JellyReaderContextApi } from "~/composables/useJellyReaderContext";
+import { SHADOW_SELECTION_MAX_CHARS } from "~/utils/shadowSelection";
 import {
   AgentRunStreamError,
   cancelAgentRun,
@@ -65,11 +67,30 @@ export const JELLY_QUICK_QUESTIONS = [
   "站内有哪些高赞的 Nuxt 笔记？",
 ] as const;
 
+export interface JellyArticleQuickAction {
+  label: string;
+  prompt: string;
+  intentHint: string;
+}
+
+/** 阅读页伴读专属快捷动作：点击后附带 intent_hint 直接发起当前文章伴读，后端短路直达。 */
+export const JELLY_ARTICLE_QUICK_ACTIONS: readonly JellyArticleQuickAction[] = [
+  { label: "30 秒看懂本文", prompt: "30 秒看懂本文", intentHint: "article_summary" },
+  { label: "梳理核心观点", prompt: "梳理核心观点", intentHint: "article_key_points" },
+  { label: "帮我出 3 道理解题", prompt: "帮我出 3 道理解题", intentHint: "article_quiz" },
+] as const;
+
+export interface JellySendOptions {
+  intentHint?: string;
+  selectedText?: string;
+}
+
 const TIMEOUT_HINTS = ["超时", "timeout", "timed out", "504", "deadline"] as const;
 const QUOTA_HINTS = ["配额", "quota", "次数", "限流", "429", "rate limit", "rate_limit", "exceeded"] as const;
 const DISABLED_HINTS = ["未启用", "未开启", "关闭了 ai", "ai 已关闭", "ai已关闭", "浮窗已关闭", "disabled", "not enabled"] as const;
 const AUTH_HINTS = ["请先登录", "未登录", "登录过期", "401", "403", "unauthorized", "session expired"] as const;
 const EXPIRED_HINTS = ["已过期", "不存在", "expired", "404"] as const;
+const ARTICLE_UNAVAILABLE_HINTS = ["未公开发布", "暂不支持伴读", "article_unavailable"] as const;
 
 /** 把后端/网络错误归到可行动文案之一（纯函数，便于单测独立验证）。 */
 export function classifyJellyPanelError(error: unknown): { kind: JellyPanelErrorKind; text: string } {
@@ -82,6 +103,9 @@ export function classifyJellyPanelError(error: unknown): { kind: JellyPanelError
   const normalized = raw.toLowerCase();
   const has = (hints: readonly string[]) => hints.some((hint) => normalized.includes(hint));
 
+  if (has(ARTICLE_UNAVAILABLE_HINTS)) {
+    return { kind: "generic", text: "当前文章未公开发布或不可见，暂不支持伴读。" };
+  }
   if (has(DISABLED_HINTS)) return { kind: "disabled", text: JELLY_PANEL_ERROR_TEXTS.disabled };
   if (has(AUTH_HINTS)) return { kind: "auth", text: JELLY_PANEL_ERROR_TEXTS.auth };
   if (has(EXPIRED_HINTS)) return { kind: "expired", text: JELLY_PANEL_ERROR_TEXTS.expired };
@@ -106,6 +130,8 @@ export interface JellyScopeInfo {
 export interface JellyPanelDeps {
   /** #9 的共享实例（应用根层 provide）；面板绝不自己 new。 */
   assistant: JellyAssistantApi;
+  /** 阅读页划词桥接上下文（应用根层 provide，单测可注入）。 */
+  readerContext?: JellyReaderContextApi | null;
   /** 智能体运行态三接口；缺省走 services/ai.ts。 */
   agentApi?: JellyAgentRunApi;
   /** 本地分桶存储；缺省走 window.localStorage。 */
@@ -170,6 +196,8 @@ function defaultMakeId(): string {
 
 export function useJellyPanel(deps: JellyPanelDeps) {
   const { assistant } = deps;
+  const readerContext: JellyReaderContextApi | null =
+    deps.readerContext !== undefined ? deps.readerContext : useJellyReaderContext();
   const agentApi: JellyAgentRunApi = deps.agentApi ?? {
     createRun: createAgentRun,
     streamRun: streamAgentRun,
@@ -196,6 +224,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
 
   const messages = ref<JellyChatMessage[]>([]);
   const draft = ref("");
+  const selectedText = ref("");
   const pending = ref(false);
   const remoteGenerating = ref(false);
   const activeRun = ref<JellyActiveRunState | null>(null);
@@ -225,6 +254,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       articleId: info.articleId,
     };
   });
+  const isArticleScope = computed(() => Boolean(currentScopeInfo.value.articleId));
 
   const canSend = computed(() => Boolean(draft.value.trim()) && !pending.value && !remoteGenerating.value);
   const showEmptyState = computed(() => messages.value.length === 0);
@@ -655,7 +685,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       .map((message) => ({ role: message.role, content: message.content }));
   }
 
-  async function send(explicitContent?: string) {
+  async function send(explicitContent?: string, options?: JellySendOptions) {
     const content = (explicitContent ?? draft.value).trim();
     if (!content || pending.value || remoteGenerating.value || sendInFlight) {
       return;
@@ -671,6 +701,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
           createMessage("assistant", JELLY_PANEL_ERROR_TEXTS.disabled, { errorKind: "disabled" }),
         ]);
         draft.value = "";
+        selectedText.value = "";
         persistNow(true);
         return;
       }
@@ -697,6 +728,11 @@ export function useJellyPanel(deps: JellyPanelDeps) {
         }
       }
 
+      const quotedSelection = (options?.selectedText ?? selectedText.value)
+        .trim()
+        .slice(0, SHADOW_SELECTION_MAX_CHARS);
+      const intentHint = options?.intentHint?.trim() || "";
+
       const history = conversationHistory();
       const userMessage = createMessage("user", content);
       const assistantMessage = createMessage("assistant", "", {
@@ -705,6 +741,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       });
       messages.value = trimMessagesToCap([...messages.value, userMessage, assistantMessage]);
       draft.value = "";
+      selectedText.value = "";
       pending.value = true;
 
       if (stopRequested) {
@@ -720,12 +757,18 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       const epoch = bucketEpoch;
       let runId = "";
       try {
+        const pageContext = scopeInfo.articleId
+          ? {
+              kind: "article",
+              article_id: scopeInfo.articleId,
+              ...(quotedSelection ? { selected_text: quotedSelection } : {}),
+            }
+          : { kind: "global" };
         const created = await agentApi.createRun({
           scope: loadedScope,
           messages: [...history, { role: "user", content }],
-          page_context: scopeInfo.articleId
-            ? { kind: "article", article_id: scopeInfo.articleId }
-            : { kind: "global" },
+          page_context: pageContext,
+          ...(intentHint ? { intent_hint: intentHint } : {}),
         });
         runId = created.run_id;
       } catch (error) {
@@ -833,6 +876,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     }
     messages.value = [];
     draft.value = "";
+    selectedText.value = "";
     activeRun.value = null;
     pending.value = false;
     remoteGenerating.value = false;
@@ -858,6 +902,14 @@ export function useJellyPanel(deps: JellyPanelDeps) {
 
   function fillDraft(question: string) {
     draft.value = question;
+  }
+
+  function clearSelectedText() {
+    selectedText.value = "";
+  }
+
+  async function sendQuickAction(action: JellyArticleQuickAction) {
+    await send(action.prompt, { intentHint: action.intentHint });
   }
 
   function openPanel() {
@@ -974,14 +1026,33 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     window.addEventListener("pagehide", handlePageHide);
   }
 
-  // 监听账号与页面作用域变化：立即切换隔离分桶并自动检测 5 分钟内断点续传。
+  // 监听账号与页面作用域变化：立即切换隔离分桶、清空跨篇残留划词，并自动检测 5 分钟内断点续传。
   watch(
     [currentUserId, () => currentScopeInfo.value.scope],
-    ([uid, scope]) => {
+    ([uid, scope], prev) => {
+      if (prev && prev[1] !== scope) {
+        selectedText.value = "";
+      }
       loadBucket(uid, scope);
     },
     { immediate: true },
   );
+
+  // 接收来自阅读页 ShadowRoot 划词浮标「问捏捏」的引用文本，仅绑定当前文章作用域。
+  if (readerContext) {
+    watch(
+      () => readerContext.pendingSelection.value,
+      (snippet) => {
+        if (!snippet || !snippet.text.trim()) return;
+        const activeArticleId = currentScopeInfo.value.articleId;
+        if (activeArticleId && snippet.articleId === activeArticleId) {
+          selectedText.value = snippet.text.trim().slice(0, SHADOW_SELECTION_MAX_CHARS);
+          readerContext.clearSelection();
+        }
+      },
+      { immediate: true },
+    );
+  }
 
   if (getCurrentScope()) {
     onScopeDispose(() => {
@@ -1002,16 +1073,21 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     // 状态
     isOpen,
     isAvailable,
+    isArticleScope,
     messages,
     draft,
+    selectedText,
     pending,
     remoteGenerating,
     activeRun,
     canSend,
     showEmptyState,
     quickQuestions: JELLY_QUICK_QUESTIONS,
+    articleQuickActions: JELLY_ARTICLE_QUICK_ACTIONS,
     // 动作
     send,
+    sendQuickAction,
+    clearSelectedText,
     stop,
     clear,
     retryExpired,

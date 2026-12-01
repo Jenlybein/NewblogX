@@ -16,6 +16,9 @@ import (
 	aiapp "myblogx/internal/ai/app"
 	"myblogx/internal/ai/domain"
 	"myblogx/internal/apperr"
+	articleapp "myblogx/internal/article/app"
+	articledomain "myblogx/internal/article/domain"
+	"myblogx/internal/kernel/ctype"
 	"myblogx/internal/platform/llm"
 	"myblogx/internal/platform/log/writer"
 	redis_service "myblogx/internal/platform/redis"
@@ -104,19 +107,36 @@ func WireAI(infra *Infra, lc *Lifecycle) *aihttp.Handler {
 	} else {
 		runStore = agent.NewMemoryRunStore()
 	}
+	onlyAdminFn := onlyAdminAuthors(infra.Effective)
+	articleLoader := agent.NewCachedArticleLoader(
+		&publicArticleReaderAdapter{
+			articles:         infra.ArticleService,
+			onlyAdminAuthors: onlyAdminFn,
+		},
+		agent.ArticleLoaderOptions{
+			TTL: agent.DefaultArticleCacheTTL,
+			ScopeKey: func() string {
+				if onlyAdminFn != nil && onlyAdminFn() {
+					return "admin-only"
+				}
+				return "all"
+			},
+		},
+	)
 
 	toolkit := tools.NewToolkit(buildAgentReadPorts(infra, searcher, catalog), 0)
 	var agentRunner agent.Runner
 	graphRunner, err := agent.NewGraphRunner(agent.GraphRunnerOptions{
-		ModelFactory: llm.SharedFactory(),
-		Toolkit:      toolkit,
-		SceneSkills:  skillReader,
+		ModelFactory:    llm.SharedFactory(),
+		Toolkit:         toolkit,
+		SceneSkills:     skillReader,
+		CompanionPrompt: agent.NewPromptBuilder(),
 	})
 	if err != nil {
 		if infra.Logger != nil {
 			infra.Logger.Errorf("初始化智能体 eino Graph 失败，回落直答执行器: %v", err)
 		}
-		agentRunner = agent.NewDirectRunner(skillReader)
+		agentRunner = agent.NewDirectRunner(skillReader).WithArticleReader(articleLoader)
 	} else {
 		agentRunner = graphRunner
 	}
@@ -124,6 +144,7 @@ func WireAI(infra *Infra, lc *Lifecycle) *aihttp.Handler {
 	runManager := agent.NewRunManager(agent.ManagerOptions{
 		Store:         runStore,
 		Runner:        agentRunner,
+		ArticleReader: articleLoader,
 		AIConfig:      aiConfLoader,
 		MaxConcurrent: infra.Effective.AIMaxConcurrentRunsFunc(),
 		Logger:        infra.Logger,
@@ -264,4 +285,57 @@ func referencedAIProfiles(profiles map[string]conf.AIProfile, providerID string)
 	}
 	sort.Strings(refs)
 	return refs
+}
+
+// publicArticleReaderAdapter 把 article 用例服务的匿名公开读面适配成 AI 智能体的伴读文章端口。
+//
+// 安全底线：
+//   - 固定传入 articledomain.Anonymous()，强制要求「已发布且公开可见」，绝不以当前登录者或管理员身份绕过；
+//   - 联动站点「仅显示管理员文章」开关（onlyAdminAuthors），保持与读者站公开页面同一可见性口径；
+//   - 对草稿、待审、隐藏、已删除或不存在的文章统一返回 CodeAIArticleUnavailable。
+type publicArticleReaderAdapter struct {
+	articles         *articleapp.Service
+	onlyAdminAuthors func() bool
+}
+
+var _ agent.PublicArticleReader = (*publicArticleReaderAdapter)(nil)
+
+func (a *publicArticleReaderAdapter) ReadPublicArticle(ctx context.Context, articleID ctype.ID) (*agent.PublicArticle, error) {
+	if a == nil || a.articles == nil || articleID.IsZero() {
+		return nil, apperr.New(apperr.CodeAIArticleUnavailable)
+	}
+	onlyAdmin := false
+	if a.onlyAdminAuthors != nil {
+		onlyAdmin = a.onlyAdminAuthors()
+	}
+	view, err := a.articles.Detail(ctx, articledomain.ArticleID(articleID), articledomain.Anonymous(), onlyAdmin)
+	if err != nil {
+		if apperr.IsCode(err, apperr.CodeArticleNotFound) {
+			return nil, apperr.New(apperr.CodeAIArticleUnavailable)
+		}
+		return nil, err
+	}
+	if view == nil || !view.Article.IsPubliclyVisible() {
+		return nil, apperr.New(apperr.CodeAIArticleUnavailable)
+	}
+
+	authorName := strings.TrimSpace(view.Author.Nickname)
+	if authorName == "" {
+		authorName = strings.TrimSpace(view.Author.Username)
+	}
+	tags := make([]string, 0, len(view.Tags))
+	for _, tag := range view.Tags {
+		if title := strings.TrimSpace(tag.Title); title != "" {
+			tags = append(tags, title)
+		}
+	}
+
+	return &agent.PublicArticle{
+		ID:       ctype.ID(view.Article.ID()),
+		Title:    view.Article.Title(),
+		Abstract: view.Article.Abstract(),
+		Content:  view.Article.Content(),
+		Author:   authorName,
+		Tags:     tags,
+	}, nil
 }

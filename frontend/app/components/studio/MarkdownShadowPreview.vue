@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from "vue";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 import {
   buildMarkdownThemeCss,
@@ -8,6 +8,7 @@ import {
 } from "~/utils/markdownTheme";
 import { MARKDOWN_THEME_CSS } from "~/utils/markdownThemeCss";
 import { prefersReducedMotionFrom } from "~/utils/motion";
+import { readShadowSelection, type ShadowSelectionSnapshot } from "~/utils/shadowSelection";
 import { REDUCED_MOTION_QUERY } from "~/composables/useMotionPreference";
 
 const props = withDefaults(
@@ -41,6 +42,10 @@ const props = withDefaults(
   },
 );
 
+const emit = defineEmits<{
+  "selection-change": [value: ShadowSelectionSnapshot | null];
+}>();
+
 // 主题 CSS 在模块级构建一次；shadow root 里注入的是字符串，不产生全局样式。
 const MARKDOWN_THEME_STYLE = buildMarkdownThemeCss(MARKDOWN_THEME_CSS);
 
@@ -55,6 +60,8 @@ type MermaidRuntime = {
 };
 
 let shadowRootRef: ShadowRoot | null = null;
+let shadowSelectionBound = false;
+let lastEmittedSelectionKey = "";
 let themeStyleRef: HTMLStyleElement | null = null;
 let articleRef: HTMLElement | null = null;
 let extraStyleLinks: HTMLLinkElement[] = [];
@@ -275,16 +282,74 @@ function getHeadingElement(id: string) {
   return shadowRootRef.getElementById(id) as HTMLElement | null;
 }
 
+function getSelectionSnapshot(): ShadowSelectionSnapshot | null {
+  return readShadowSelection(shadowRootRef, articleRef, hostRef.value);
+}
+
+function emitSelectionSnapshot() {
+  const snapshot = getSelectionSnapshot();
+  const nextKey = snapshot
+    ? `${snapshot.text}|${Math.round(snapshot.rect.top)}|${Math.round(snapshot.rect.left)}`
+    : "";
+  if (nextKey === lastEmittedSelectionKey) {
+    return;
+  }
+  lastEmittedSelectionKey = nextKey;
+  emit("selection-change", snapshot);
+}
+
+function handleShadowSelectionPointerEnd() {
+  emitSelectionSnapshot();
+}
+
+function handleDocumentSelectionChange() {
+  // 仅当选区已清空时同步消掉浮标；拖选过程中等 mouseup/keyup/touchend 落定再弹出，避免拖拽闪烁。
+  if (!getSelectionSnapshot() && lastEmittedSelectionKey !== "") {
+    lastEmittedSelectionKey = "";
+    emit("selection-change", null);
+  }
+}
+
+function bindShadowSelectionListeners() {
+  if (!shadowRootRef || shadowSelectionBound || typeof document === "undefined") {
+    return;
+  }
+  shadowRootRef.addEventListener("mouseup", handleShadowSelectionPointerEnd);
+  shadowRootRef.addEventListener("keyup", handleShadowSelectionPointerEnd);
+  shadowRootRef.addEventListener("touchend", handleShadowSelectionPointerEnd);
+  document.addEventListener("selectionchange", handleDocumentSelectionChange);
+  shadowSelectionBound = true;
+}
+
+function unbindShadowSelectionListeners() {
+  if (!shadowSelectionBound) {
+    return;
+  }
+  shadowRootRef?.removeEventListener("mouseup", handleShadowSelectionPointerEnd);
+  shadowRootRef?.removeEventListener("keyup", handleShadowSelectionPointerEnd);
+  shadowRootRef?.removeEventListener("touchend", handleShadowSelectionPointerEnd);
+  if (typeof document !== "undefined") {
+    document.removeEventListener("selectionchange", handleDocumentSelectionChange);
+  }
+  shadowSelectionBound = false;
+}
+
 defineExpose({
   scrollToHeading,
   getHeadingElement,
+  getSelectionSnapshot,
 });
 
 onMounted(() => {
   ensureShadowRoot();
+  bindShadowSelectionListeners();
   syncExtraStyleHrefs();
   syncArticleClass();
   void syncHtml();
+});
+
+onBeforeUnmount(() => {
+  unbindShadowSelectionListeners();
 });
 
 watch(

@@ -251,3 +251,125 @@ func TestUpdateAI_DeletingCustomProfileFallsBackSceneRoutesToDefault(t *testing.
 		}
 	}
 }
+
+func TestUpdateAI_AgentConfigRoundTripAndValidation(t *testing.T) {
+	env := newEnv()
+
+	got := env.Service.AdminAI()
+	if got.Agent.MaxToolSteps != sitecfg.DefaultAIAgentMaxToolSteps {
+		t.Fatalf("AdminAI 默认 MaxToolSteps = %d，期望 %d", got.Agent.MaxToolSteps, sitecfg.DefaultAIAgentMaxToolSteps)
+	}
+	if got.Agent.EnabledTools == nil {
+		t.Fatal("AdminAI 返回的 Agent.EnabledTools 不应为 nil")
+	}
+
+	valid := conf.AI{
+		Enable:           true,
+		AssistantEnabled: true,
+		Agent: conf.AIAgentConfig{
+			ExploreEnabled:       true,
+			CompanionEnabled:     false,
+			FAQEnabled:           true,
+			ClientActionsEnabled: false,
+			EnabledTools: []string{
+				conf.AIAgentToolSearchArticles,
+				conf.AIAgentToolListTags,
+				conf.AIAgentToolSearchArticles, // 重复项应自动去重
+			},
+			MaxToolSteps: 4,
+			SiteFAQ:      "投稿请在写作工作台提交，系统审核通过后即可公开展示。",
+		},
+	}
+	if err := env.Service.UpdateAI(valid); err != nil {
+		t.Fatalf("保存合法 ai.agent 配置失败: %v", err)
+	}
+	got = env.Service.AdminAI()
+	if !got.Agent.ExploreEnabled || got.Agent.CompanionEnabled || !got.Agent.FAQEnabled || got.Agent.ClientActionsEnabled {
+		t.Fatalf("能力开关未持久化: %+v", got.Agent)
+	}
+	if got.Agent.MaxToolSteps != 4 {
+		t.Fatalf("MaxToolSteps = %d，期望 4", got.Agent.MaxToolSteps)
+	}
+	if len(got.Agent.EnabledTools) != 2 || got.Agent.EnabledTools[0] != conf.AIAgentToolSearchArticles || got.Agent.EnabledTools[1] != conf.AIAgentToolListTags {
+		t.Fatalf("EnabledTools 未去重或未持久化: %+v", got.Agent.EnabledTools)
+	}
+	if got.Agent.SiteFAQ != valid.Agent.SiteFAQ {
+		t.Fatalf("SiteFAQ = %q，期望 %q", got.Agent.SiteFAQ, valid.Agent.SiteFAQ)
+	}
+
+	// 允许管理员显式关闭全部开关并清空全部工具（非 nil 空切片）
+	allOff := conf.AI{
+		Enable: true,
+		Agent: conf.AIAgentConfig{
+			ExploreEnabled:       false,
+			CompanionEnabled:     false,
+			FAQEnabled:           false,
+			ClientActionsEnabled: false,
+			EnabledTools:         []string{},
+			MaxToolSteps:         1,
+			SiteFAQ:              "",
+		},
+	}
+	if err := env.Service.UpdateAI(allOff); err != nil {
+		t.Fatalf("全关且清空工具应合法，得到 %v", err)
+	}
+	got = env.Service.AdminAI()
+	if got.Agent.ExploreEnabled || got.Agent.FAQEnabled || len(got.Agent.EnabledTools) != 0 || got.Agent.MaxToolSteps != 1 {
+		t.Fatalf("全关状态未正确落库: %+v", got.Agent)
+	}
+
+	// 非法配置必须被 CodeSiteAIAgentInvalid 拒绝
+	tooLongFAQ := make([]rune, sitecfg.MaxAIAgentSiteFAQLen+1)
+	for i := range tooLongFAQ {
+		tooLongFAQ[i] = '答'
+	}
+	badCases := []struct {
+		name  string
+		agent conf.AIAgentConfig
+	}{
+		{
+			name: "最大步数超过硬上限 5",
+			agent: conf.AIAgentConfig{
+				EnabledTools: []string{conf.AIAgentToolSearchArticles},
+				MaxToolSteps: 6,
+			},
+		},
+		{
+			name: "最大步数为负数",
+			agent: conf.AIAgentConfig{
+				EnabledTools: []string{conf.AIAgentToolSearchArticles},
+				MaxToolSteps: -1,
+			},
+		},
+		{
+			name: "显式提交 agent 但最大步数为 0",
+			agent: conf.AIAgentConfig{
+				EnabledTools: []string{},
+				MaxToolSteps: 0,
+			},
+		},
+		{
+			name: "未知工具名",
+			agent: conf.AIAgentConfig{
+				EnabledTools: []string{"delete_everything"},
+				MaxToolSteps: 3,
+			},
+		},
+		{
+			name: "FAQ 超出最大长度",
+			agent: conf.AIAgentConfig{
+				EnabledTools: []string{},
+				MaxToolSteps: 3,
+				SiteFAQ:      string(tooLongFAQ),
+			},
+		},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := env.Service.UpdateAI(conf.AI{Enable: true, Agent: tc.agent})
+			if !apperr.IsCode(err, apperr.CodeSiteAIAgentInvalid) {
+				t.Fatalf("期望 CodeSiteAIAgentInvalid，得到 %v", err)
+			}
+		})
+	}
+}

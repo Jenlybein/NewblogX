@@ -221,6 +221,23 @@ ai:
       effort: ""
   # 业务场景 → 模型档位路由表；未单独配置的场景自动回落 default。
   scene_routes: {}
+  # 全站智能体编排配置（#538）：能力开关、只读工具白名单、最大工具轮数与站点客服 FAQ。
+  agent:
+    explore_enabled: true
+    companion_enabled: true
+    faq_enabled: true
+    client_actions_enabled: true
+    enabled_tools:
+      - search_articles
+      - get_article_outline
+      - search_authors
+      - get_author_articles
+      - list_collections
+      - get_collection_outline
+      - list_tags
+      - get_hot_articles
+    max_tool_steps: 3
+    site_faq: ""
 
 # 邮件通道（腾讯云 SES）。
 # 后台「邮件」页填的就是这一段；默认凭据全空 + 模板 ID 为 0，

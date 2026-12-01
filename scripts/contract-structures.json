@@ -3,7 +3,7 @@
   "minimumEntries": {
     "paths": 182,
     "operations": 226,
-    "schemas": 434
+    "schemas": 435
   },
   "addedIn": [
     {
@@ -629,6 +629,13 @@
         "internal_ai_adapter_http.AgentRunCreateRequest",
         "internal_ai_adapter_http.AgentRunCreateResponse",
         "myblogx_internal_kernel.Envelope-internal_ai_adapter_http_AgentRunCreateResponse"
+      ]
+    },
+    {
+      "ticket": "538",
+      "reason": "eino Graph 意图分流、7 类只读工具箱与后台「智能体与工具」子页（#538）：运行时配置 ai 段新增 agent（conf.AIAgentConfig：4 项能力开关、只读工具白名单、最大工具轮数 1–5 与站点客服 FAQ 文本），零 DDL、零新增端点。产物实测 182/226/434 → 182/226/435（+1 schema：conf.AIAgentConfig，零删除），按实测抬高基线并追加 ticket 538。",
+      "schemas": [
+        "conf.AIAgentConfig"
       ]
     }
   ]

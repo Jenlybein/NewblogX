@@ -68,6 +68,9 @@ func (c RuntimeConfig) clone() RuntimeConfig {
 			out.AI.SceneRoutes[k] = v
 		}
 	}
+	if c.AI.Agent.EnabledTools != nil {
+		out.AI.Agent.EnabledTools = append([]string(nil), c.AI.Agent.EnabledTools...)
+	}
 	if c.AI.Providers != nil {
 		out.AI.Providers = make(map[string]*conf.AIProvider, len(c.AI.Providers))
 		for k, v := range c.AI.Providers {

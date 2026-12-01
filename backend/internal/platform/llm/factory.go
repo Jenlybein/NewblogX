@@ -46,6 +46,26 @@ func NewFactory() *Factory {
 	}
 }
 
+// NewTestFactory 构造注入自定义构造函数的测试工厂，供跨包单测隔离模型缓存而不污染全局单例。
+func NewTestFactory(buildFn func(context.Context, ProviderSpec) (model.BaseChatModel, error)) *Factory {
+	f := NewFactory()
+	f.buildFn = buildFn
+	return f
+}
+
+// ToolCallingChatModel 返回支持并发安全 WithTools 派生的模型客户端（复用底层模型缓存）。
+func (f *Factory) ToolCallingChatModel(ctx context.Context, spec ProviderSpec) (model.ToolCallingChatModel, error) {
+	base, err := f.ChatModel(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	tc, ok := base.(model.ToolCallingChatModel)
+	if !ok {
+		return nil, apperr.Wrap(apperr.CodeAIVendorUnsupported, fmt.Errorf("vendor=%s does not support tool calling", spec.vendor()))
+	}
+	return tc, nil
+}
+
 // ChatModel 返回（并缓存）一份模型客户端。
 func (f *Factory) ChatModel(ctx context.Context, spec ProviderSpec) (model.BaseChatModel, error) {
 	if err := spec.validate(); err != nil {

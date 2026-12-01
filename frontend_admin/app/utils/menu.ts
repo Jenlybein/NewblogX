@@ -283,6 +283,13 @@ export const ADMIN_NAV_TREE: AdminNavNode[] = [
             slices: ['ai.routing'],
           },
           {
+            label: '智能体与工具',
+            path: '/site/ai/agent',
+            icon: 'settings',
+            settingsComponent: 'SettingsAiAgent',
+            slices: ['ai.agent'],
+          },
+          {
             label: '额度与策略',
             path: '/site/ai/quotas',
             icon: 'settings',

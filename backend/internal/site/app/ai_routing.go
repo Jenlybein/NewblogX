@@ -36,10 +36,11 @@ func normalizeAdminAI(ai conf.AI) conf.AI {
 		ai.SceneRoutes = map[string]string{}
 	}
 	ai.MaxConcurrentRuns = config.NormalizeAIMaxConcurrentRuns(ai.MaxConcurrentRuns)
+	ai.Agent = config.NormalizeAIAgentConfig(ai.Agent)
 	return ai
 }
 
-// normalizeAndValidateAI 校验并归一化 AI 配置段（每日额度、并发上限、模型档位与场景路由）。
+// normalizeAndValidateAI 校验并归一化 AI 配置段（每日额度、并发上限、模型档位、场景路由与智能体配置）。
 func normalizeAndValidateAI(current, incoming conf.AI, providerExists func(string) bool) (conf.AI, error) {
 	if err := validateAIDailyLimits(incoming.DailyLimits); err != nil {
 		return conf.AI{}, err
@@ -59,11 +60,77 @@ func normalizeAndValidateAI(current, incoming conf.AI, providerExists func(strin
 		return conf.AI{}, err
 	}
 
+	agentCfg, err := normalizeAIAgent(current.Agent, incoming.Agent)
+	if err != nil {
+		return conf.AI{}, err
+	}
+
 	out := incoming
 	out.MaxConcurrentRuns = maxRuns
 	out.Profiles = profiles
 	out.SceneRoutes = routes
+	out.Agent = agentCfg
 	return out, nil
+}
+
+func isZeroAIAgent(cfg conf.AIAgentConfig) bool {
+	return !cfg.ExploreEnabled &&
+		!cfg.CompanionEnabled &&
+		!cfg.FAQEnabled &&
+		!cfg.ClientActionsEnabled &&
+		cfg.EnabledTools == nil &&
+		cfg.MaxToolSteps == 0 &&
+		cfg.SiteFAQ == ""
+}
+
+func normalizeAIAgent(current, incoming conf.AIAgentConfig) (conf.AIAgentConfig, error) {
+	// 与 profiles/max_concurrent_runs 保持同一兼容口径：旧调用方/单测若完全省略 Agent 字段，沿用现值并归一化。
+	if isZeroAIAgent(incoming) {
+		return config.NormalizeAIAgentConfig(current), nil
+	}
+
+	if incoming.MaxToolSteps < config.MinAIAgentMaxToolSteps || incoming.MaxToolSteps > config.MaxAIAgentMaxToolSteps {
+		return conf.AIAgentConfig{}, apperr.NewWithMessage(
+			apperr.CodeSiteAIAgentInvalid,
+			fmt.Sprintf("最大工具调用轮数必须在 %d–%d 之间，收到 %d",
+				config.MinAIAgentMaxToolSteps, config.MaxAIAgentMaxToolSteps, incoming.MaxToolSteps),
+		)
+	}
+
+	faq := strings.TrimSpace(incoming.SiteFAQ)
+	if len([]rune(faq)) > config.MaxAIAgentSiteFAQLen {
+		return conf.AIAgentConfig{}, apperr.NewWithMessage(
+			apperr.CodeSiteAIAgentInvalid,
+			fmt.Sprintf("站点客服 FAQ 文本不能超过 %d 字", config.MaxAIAgentSiteFAQLen),
+		)
+	}
+
+	seen := make(map[string]struct{}, len(incoming.EnabledTools))
+	tools := make([]string, 0, len(incoming.EnabledTools))
+	for _, raw := range incoming.EnabledTools {
+		name := strings.TrimSpace(raw)
+		if !conf.IsKnownAIAgentTool(name) {
+			return conf.AIAgentConfig{}, apperr.NewWithMessage(
+				apperr.CodeSiteAIAgentInvalid,
+				fmt.Sprintf("未知的智能体工具 %q，仅允许启用内置只读工具", raw),
+			)
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		tools = append(tools, name)
+	}
+
+	return conf.AIAgentConfig{
+		ExploreEnabled:       incoming.ExploreEnabled,
+		CompanionEnabled:     incoming.CompanionEnabled,
+		FAQEnabled:           incoming.FAQEnabled,
+		ClientActionsEnabled: incoming.ClientActionsEnabled,
+		EnabledTools:         tools,
+		MaxToolSteps:         incoming.MaxToolSteps,
+		SiteFAQ:              faq,
+	}, nil
 }
 
 func normalizeAIMaxConcurrentRuns(current, incoming int) (int, error) {

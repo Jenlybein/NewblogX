@@ -84,6 +84,15 @@ func resolveProfileKey(aiConf conf.AI, scene string) string {
 			}
 		}
 	}
+	// 意图分流场景（agent_router）在未显式绑定路由时，优先复用管理员已配置的 fast 轻量档位，
+	// 未配置或 fast 无有效模型时自动安全回落 default。
+	if sceneKey == SceneAgentRouter {
+		if fastProfile, ok := aiConf.Profiles[conf.AIProfileFastKey]; ok {
+			if lookupProvider(aiConf, fastProfile.ProviderID) != nil {
+				return conf.AIProfileFastKey
+			}
+		}
+	}
 	return conf.AIProfileDefaultKey
 }
 

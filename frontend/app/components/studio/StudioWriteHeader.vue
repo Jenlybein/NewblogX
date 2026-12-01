@@ -94,9 +94,14 @@ v-model:value="title" class="write-title-input" size="large" maxlength="120"
 placeholder="输入文章标题..." :bordered="false" />
 
 <div class="write-page__actions">
+<NButton quaternary @click="navigateTo('/')">返回首页</NButton>
+<NButton quaternary @click="navigateTo('/studio/profile')">草稿箱</NButton>
+<span class="write-actions-divider" aria-hidden="true" />
 <NTooltip trigger="hover" placement="bottom">
 <template #trigger>
-<NButton quaternary @click="emit('openScore')">质量评分</NButton>
+<span class="write-action-trigger">
+<NButton quaternary :disabled="!props.canOpenScore" @click="emit('openScore')">质量评分</NButton>
+</span>
 </template>
 {{ props.canOpenScore ? "查看当前文章的历史评分，并可重新获取最新评分" : "请先保存为草稿，再发起文章质量评分" }}
 </NTooltip>
@@ -104,8 +109,6 @@ placeholder="输入文章标题..." :bordered="false" />
 quaternary :loading="props.draftPending" :disabled="props.draftDisabled"
 :title="props.draftDisabled ? '站点当前不允许保存草稿（站点策略）' : undefined"
 @click="emit('saveDraft')">{{ props.draftLabel }}</NButton>
-<NButton quaternary @click="navigateTo('/')">返回首页</NButton>
-<NButton quaternary @click="navigateTo('/studio/profile')">草稿箱</NButton>
 <NButton
 type="primary" :disabled="props.publishDisabled"
 :title="props.publishDisabled ? '站点当前不允许发布文章（站点策略）' : undefined"
@@ -135,7 +138,7 @@ data-chrome="theme-toggle"
 <div class="write-page__toolbar">
 <div class="write-page__toolbar-group">
 <template v-for="tool in LEFT_TOOLS" :key="tool.key">
-<NPopover v-if="tool.options" trigger="hover" placement="bottom-start">
+<NPopover v-if="tool.options" trigger="click" placement="bottom-start">
 <template #trigger>
 <button type="button" class="write-tool-button" :aria-label="tool.label" :title="getToolTooltip(tool)">
 <component :is="tool.icon" class="write-tool-button__icon" :size="18" :stroke-width="1.9" />
@@ -157,7 +160,7 @@ v-for="option in tool.options" :key="option.key" type="button" class="write-tool
 <NTooltip v-else trigger="hover" placement="bottom">
 <template #trigger>
 <button
-type="button" class="write-tool-button" :aria-label="tool.label" :title="getToolTooltip(tool)"
+type="button" class="write-tool-button" :aria-label="tool.label"
 @click="handleToolClick(tool)">
 <component :is="tool.icon" class="write-tool-button__icon" :size="18" :stroke-width="1.9" />
 </button>
@@ -250,8 +253,18 @@ type="button" class="write-tool-button"
 .write-page__actions {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   white-space: nowrap;
+}
+
+.write-action-trigger {
+  display: inline-flex;
+}
+
+.write-actions-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--color-line);
 }
 
 .write-avatar-link {
@@ -259,7 +272,7 @@ type="button" class="write-tool-button"
 }
 
 /* 创作页不渲染站点页头，主题开关是这一页唯一的落点：放在顶栏最右端。
-   尺寸与工具栏按钮一致（34×34），配色全走语义 token。 */
+   尺寸与工具栏按钮一致（桌面 34×34、移动端 ≥40×40），配色全走语义 token。 */
 .write-theme-toggle {
   display: inline-flex;
   align-items: center;
@@ -273,16 +286,18 @@ type="button" class="write-tool-button"
   color: var(--color-ink);
   cursor: pointer;
   transition:
-    background var(--motion-fast) var(--motion-ease),
-    border-color var(--motion-fast) var(--motion-ease);
+    background-color var(--motion-fast) var(--motion-ease),
+    border-color var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
 }
 
-.write-theme-toggle:hover {
-  background: var(--color-line-faint);
-  border-color: var(--color-line);
+.write-theme-toggle:active {
+  transform: scale(0.95);
 }
 
-.write-theme-toggle:focus-visible {
+.write-theme-toggle:focus-visible,
+.write-tool-button:focus-visible,
+.write-tool-option:focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
 }
@@ -304,9 +319,14 @@ type="button" class="write-tool-button"
   color: var(--color-ink);
   cursor: pointer;
   transition:
-    background var(--motion-fast) var(--motion-ease),
+    background-color var(--motion-fast) var(--motion-ease),
     color var(--motion-fast) var(--motion-ease),
-    border-color var(--motion-fast) var(--motion-ease);
+    border-color var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
+}
+
+.write-tool-button:active {
+  transform: scale(0.95);
 }
 
 .write-tool-button__icon {
@@ -316,12 +336,6 @@ type="button" class="write-tool-button"
   min-width: 18px;
   font-size: 16px;
   line-height: 1;
-}
-
-.write-tool-button:hover {
-  background: var(--color-line-faint);
-  border-color: var(--color-line);
-  color: var(--color-ink);
 }
 
 .write-tool-button--active {
@@ -343,20 +357,62 @@ type="button" class="write-tool-button"
   display: flex;
   align-items: center;
   gap: 10px;
+  min-height: 40px;
   border: 0;
-  padding: 10px 14px;
+  padding: 8px 14px;
   text-align: left;
   background: transparent;
   color: var(--color-ink);
   cursor: pointer;
   transition:
-    background var(--motion-fast) var(--motion-ease),
-    color var(--motion-fast) var(--motion-ease);
+    background-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
 }
 
-.write-tool-option:hover {
-  background: var(--color-line-faint);
-  color: var(--color-ink);
+.write-tool-option:active {
+  background: var(--color-bg-subtle);
+  transform: scale(0.98);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .write-theme-toggle:hover,
+  .write-tool-button:hover {
+    background: var(--color-line-faint);
+    border-color: var(--color-line);
+    color: var(--color-ink);
+  }
+
+  .write-tool-option:hover {
+    background: var(--color-line-faint);
+    color: var(--color-ink);
+  }
+}
+
+@media (max-width: 768px) {
+  .write-theme-toggle,
+  .write-tool-button {
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  .write-actions-divider {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .write-theme-toggle,
+  .write-tool-button,
+  .write-tool-option {
+    transition: none;
+  }
+
+  .write-theme-toggle:active,
+  .write-tool-button:active,
+  .write-tool-option:active {
+    transform: none;
+  }
 }
 
 </style>

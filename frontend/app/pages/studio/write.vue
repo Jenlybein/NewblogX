@@ -327,7 +327,7 @@ const {
 
 useSeoMeta({
   title: "创作系统 - 写文章",
-  description: "对齐原型工作台结构的正式创作页面。",
+  description: "专注于内容本身的双栏 Markdown 创作工作台。",
 });
 useNoIndexPage();
 </script>
@@ -362,7 +362,21 @@ useNoIndexPage();
       <p v-for="notice in writePolicyNotices" :key="notice">{{ notice }}</p>
     </div>
 
-    <button type="button" class="write-toc-tab" :aria-expanded="showToc" @click="showToc = !showToc">目录</button>
+    <button
+      type="button"
+      class="write-toc-tab"
+      :class="{ 'is-hidden': showToc }"
+      :aria-expanded="showToc"
+      @click="showToc = !showToc"
+    >
+      目录
+    </button>
+    <div
+      v-if="showToc"
+      class="write-toc-scrim"
+      aria-hidden="true"
+      @click="showToc = false"
+    />
 
     <main class="write-page__body" :class="writeBodyClass">
       <!-- 窄屏：预览栏收成右侧抽屉（与目录抽屉同一套开合），用贴边「预览」窄标唤出。 -->
@@ -375,14 +389,17 @@ useNoIndexPage();
       <StudioWriteToc
         :visible="showToc"
         :items="tocItems"
-        @jump="handleTocJump" />
+        @jump="handleTocJump"
+        @close="showToc = false" />
 
       <section class="write-page__pane write-page__pane--editor">
         <textarea
-ref="editorTextareaRef" v-model="form.content" class="write-page__textarea"
+          ref="editorTextareaRef"
+          v-model="form.content"
+          class="write-page__textarea"
           :readonly="writeReadOnly"
           :aria-readonly="writeReadOnly"
-          placeholder="从这里开始写作，把 API 能力、页面结构和组件关系整理清楚。"
+          placeholder="从这里开始写作…"
           @keydown="handleEditorShortcuts"
           @keyup="handleEditorSelectionChange"
           @mouseup="handleEditorSelectionChange"
@@ -408,11 +425,15 @@ ref="editorTextareaRef" v-model="form.content" class="write-page__textarea"
     </main>
 
     <footer class="write-page__statusbar">
-      <span>字符数: {{ contentStats.raw }}</span>
-      <span>正文字符数: {{ contentStats.pure }}</span>
-      <span>行数: {{ contentStats.lines }}</span>
-      <span>目录项: {{ previewHeadings.length }}</span>
-      <span>视图: {{ viewMode === 'split' ? '双栏' : viewMode === 'editor' ? '仅编辑区' : '仅预览区' }}</span>
+      <div class="write-page__status-metrics">
+        <span>字符 {{ contentStats.raw }}</span>
+        <span>正文 {{ contentStats.pure }}</span>
+        <span>行数 {{ contentStats.lines }}</span>
+        <span>目录 {{ previewHeadings.length }}</span>
+      </div>
+      <span class="write-page__status-view">
+        {{ viewMode === 'split' ? '双栏视图' : viewMode === 'editor' ? '仅编辑区' : '仅预览区' }}
+      </span>
     </footer>
 
     <StudioSelectionAiToolbar

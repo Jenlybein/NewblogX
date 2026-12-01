@@ -24,21 +24,23 @@ const actions: Array<{ key: StudioAiAction; label: string }> = [
 </script>
 
 <template>
-  <div
-    v-show="show"
-    class="studio-selection-ai-toolbar glass-thin"
-    :style="{ top: `${top}px`, left: `${left}px` }"
-    @mousedown.prevent
-    @pointermove="handlePointerMove">
-    <button
-      v-for="item in actions"
-      :key="item.key"
-      type="button"
-      class="studio-selection-ai-toolbar__button"
-      @click="emit('action', item.key)">
-      {{ item.label }}
-    </button>
-  </div>
+  <Transition name="selection-ai-pop">
+    <div
+      v-if="show"
+      class="studio-selection-ai-toolbar glass-thin"
+      :style="{ top: `${top}px`, left: `${left}px` }"
+      @mousedown.prevent
+      @pointermove="handlePointerMove">
+      <button
+        v-for="item in actions"
+        :key="item.key"
+        type="button"
+        class="studio-selection-ai-toolbar__button"
+        @click="emit('action', item.key)">
+        {{ item.label }}
+      </button>
+    </div>
+  </Transition>
 </template>
 
 <style scoped>
@@ -51,29 +53,50 @@ const actions: Array<{ key: StudioAiAction; label: string }> = [
   align-items: center;
   gap: 8px;
   transform: translateX(-50%);
+  transform-origin: 50% 100%;
   padding: 8px;
   border-radius: var(--radius-md);
 }
 
+.selection-ai-pop-enter-active,
+.selection-ai-pop-leave-active {
+  transition:
+    opacity var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
+}
+
+.selection-ai-pop-enter-from,
+.selection-ai-pop-leave-to {
+  opacity: 0;
+  transform: translateX(-50%) translateY(4px) scale(0.96);
+}
+
 .studio-selection-ai-toolbar__button {
+  min-height: 36px;
   border: 0;
   border-radius: var(--radius-sm);
-  padding: 9px 12px;
+  padding: 8px 12px;
   background: var(--color-surface-raised);
   color: var(--color-ink-muted);
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   transition:
-    background var(--motion-fast) var(--motion-ease),
+    background-color var(--motion-fast) var(--motion-ease),
     color var(--motion-fast) var(--motion-ease),
     transform var(--motion-fast) var(--motion-ease);
 }
 
-.studio-selection-ai-toolbar__button:hover {
-  background: var(--color-line-faint);
-  color: var(--color-ink);
-  transform: translateY(-1px);
+.studio-selection-ai-toolbar__button:active {
+  transform: scale(0.96);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .studio-selection-ai-toolbar__button:hover {
+    background: var(--color-line-faint);
+    color: var(--color-ink);
+    transform: translateY(-1px);
+  }
 }
 
 .studio-selection-ai-toolbar__button:focus-visible {
@@ -86,6 +109,19 @@ const actions: Array<{ key: StudioAiAction; label: string }> = [
     max-width: calc(100vw - 20px);
     flex-wrap: wrap;
     justify-content: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .selection-ai-pop-enter-active,
+  .selection-ai-pop-leave-active,
+  .studio-selection-ai-toolbar__button {
+    transition: none;
+  }
+
+  .studio-selection-ai-toolbar__button:active,
+  .studio-selection-ai-toolbar__button:hover {
+    transform: none;
   }
 }
 </style>

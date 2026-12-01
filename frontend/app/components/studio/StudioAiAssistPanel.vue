@@ -90,7 +90,6 @@ function severityType(value: string): "error" | "warning" | "default" {
             标题：{{ selection.articleTitle }} · 选区 {{ selectedLength }} 字 · 上下文 {{ selection.prefixText.length }}/{{ selection.suffixText.length }}
           </p>
         </div>
-        <NTag size="small" type="info">{{ panelTitle }}</NTag>
       </div>
 
       <div v-if="action === 'style_transform'" class="studio-ai-panel__style">

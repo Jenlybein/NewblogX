@@ -38,8 +38,14 @@ vi.mock("naive-ui", async () => {
   const buttonStub = defineComponent({
     name: "NButton",
     inheritAttrs: false,
-    setup(_, { slots, attrs }) {
-      return () => h("button", { type: "button", ...attrs, "data-stub": "NButton" }, slots.default?.());
+    props: { type: { type: String, default: "default" } },
+    setup(props, { slots, attrs }) {
+      return () =>
+        h(
+          "button",
+          { type: "button", ...attrs, "data-stub": "NButton", "data-type": props.type },
+          slots.default?.(),
+        );
     },
   });
 
@@ -109,11 +115,24 @@ vi.mock("naive-ui", async () => {
       },
     });
 
+  const popoverStub = defineComponent({
+    name: "NPopover",
+    inheritAttrs: false,
+    setup(_, { slots, attrs }) {
+      return () =>
+        h("span", { ...attrs, "data-stub": "NPopover" }, [
+          slots.trigger ? slots.trigger() : null,
+          slots.default ? slots.default() : null,
+        ]);
+    },
+  });
+
   return {
     NAlert: passthrough("NAlert"),
     NButton: buttonStub,
     NCard: passthrough("NCard"),
     NInput: inputStub,
+    NPopover: popoverStub,
     NSelect: selectStub,
     NSpace: passthrough("NSpace"),
     NSwitch: switchStub,
@@ -453,5 +472,51 @@ describe("右栏卡片管理器：富文本卡的编辑与保存", () => {
         rowsOf(host)[3]!.querySelector<HTMLElement>('[data-role="rich-text-body"]')?.innerHTML,
       ).toContain("<h2>更新日志</h2>"),
     );
+  });
+});
+
+describe("右栏卡片管理器：减负重排、主次按钮与富文本卡单行头栏", () => {
+  it("移除静态 NAlert 改用圆圈 i；新增卡片为次按钮、保存为唯一主按钮；停用卡不用 opacity-60", async () => {
+    installFakeServer();
+    const host = await mountEditor();
+
+    expect(host.querySelectorAll('[data-stub="NAlert"]')).toHaveLength(0);
+    expect(host.querySelectorAll("button.admin-info-tip").length).toBeGreaterThanOrEqual(2);
+
+    const addBtn = host.querySelector<HTMLElement>('[data-role="add"]');
+    const saveBtn = host.querySelector<HTMLElement>('[data-role="save"]');
+    expect(addBtn?.dataset.type).not.toBe("primary");
+    expect(saveBtn?.dataset.type).toBe("primary");
+
+    const disabledRow = rowsOf(host)[1]!;
+    expect(disabledRow.classList.contains("opacity-60")).toBe(false);
+    const disabledHint = disabledRow.querySelector('[data-role="disabled-hint"]');
+    expect(disabledHint?.textContent).toContain("已停用");
+    expect(disabledHint?.textContent).toContain("读者侧不展示");
+  });
+
+  it("富文本卡的操作控件全部位于顶部单行头栏内，正文编辑区位于其下方", async () => {
+    installFakeServer();
+    const host = await mountEditor();
+
+    await changeSelect(host, "rich_text");
+    await click(host, '[data-role="add"]');
+
+    const richRow = rowsOf(host)[3]!;
+    const head = richRow.querySelector('[data-role="card-row-head"]');
+    const richField = richRow.querySelector('[data-role="rich-text-field"]');
+    expect(head).not.toBeNull();
+    expect(richField).not.toBeNull();
+
+    // 标题输入、启停开关、上移、下移、删除均在顶部单行头栏内
+    expect(head?.querySelector('[data-role="title"]')).not.toBeNull();
+    expect(head?.querySelector('[data-role="enabled"]')).not.toBeNull();
+    expect(head?.querySelector('[data-role="move-up"]')).not.toBeNull();
+    expect(head?.querySelector('[data-role="move-down"]')).not.toBeNull();
+    expect(head?.querySelector('[data-role="remove"]')).not.toBeNull();
+    // 顶部头栏位于正文编辑区之前
+    expect(
+      Boolean(head!.compareDocumentPosition(richField!) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
   });
 });

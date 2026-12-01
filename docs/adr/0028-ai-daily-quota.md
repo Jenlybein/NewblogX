@@ -1,76 +1,73 @@
-# ADR-0028：AI 每日额度按场景、按人、按自然日计数；额度耗尽不阻塞发布而是次日自动重审
+# ADR-0028：AI 每日额度按场景、按人、按自然日计数；多步动作预扣一次、合规耗尽次日自动重审
 
 - 状态：已交付
-- 日期：2026-11-10
-- 来源：[#336](https://github.com/Jenlybein/NewblogX/issues/336)（AI 每日额度 + 后台菜单拆分）· 决定过程见上一轮 grill 记录（未单独归档）
+- 日期：2026-12-01
+- 来源：[#336](https://github.com/Jenlybein/NewblogX/issues/336)（AI 每日额度）· [#534](https://github.com/Jenlybein/NewblogX/issues/534) / [#536](https://github.com/Jenlybein/NewblogX/issues/536)（全站智能体 `agent_chat` 日额度与多步运行态动作级预扣）
 
 ## 背景与问题
 
-后台「AI 助手」页从上线起就摆着「每日配额（0 不限）」输入框，而**后端没有任何一处读取它**——这个开关从来没有生效过。与此同时全站有 9 个功能级模型调用点、7 个场景，每一个都能被无限次触发：一个账号可以反复调改写、反复重评、反复让合规判定跑模型；站长既看不到「今天谁用掉了多少」，也没有任何手段把成本关在门外。
+站内 AI 包含写作辅助、发布评分、合规判定、AI 搜索与全站智能体等多类功能，不同场景的单次模型成本差异悬殊：一次长文评分或一次多轮工具调用的智能体问答，与一次两行选区改写相差一到两个数量级。如果不分场景设限，站长既无法按成本维度管控预算，也看不到当日各场景被拦截的真实情况。
 
-三件事让「加一个总次数」不够用：
+三个现实约束让「在底层出站口简单记一个站点总次数」不够用：
 
-1. **一次动作会吃掉多次调用**。投稿评分对长文按段落分块，一次投稿内部顺序调 2..N 次模型；AI 搜索一次请求先改写再作答。若只按「每次底层调用」计数，长文作者会在远早于投稿配额的地方撞墙，而且撞到的是另一个错误码。
-2. **异步链路没有归属**。合规判定与补评分都由发件箱异步触发，调用元数据里的用户是空的：日志看不出是谁消耗的，也无法按作者计量。
-3. **额度耗尽没有落点**。合规判定拿不到结论时，现有实现会把文章改回审核中并给管理员建一条待处理任务；如果原因只是「作者今天额度用完了」，这条任务纯属噪音，作者则完全不知道自己被挡了。
+1. **一次用户动作会触发多次底层模型调用**：投稿评分对长文按段落分块顺序调 2..N 次模型；全站智能体一次提问内部可能先后经历意图分流（`agent_router`）、多轮只读工具推理与最终流式作答。若按每次底层调用重复计费，长文作者与多步导览用户会在远低于预期的位置撞上限。
+2. **异步链路需要补齐用户归属**：合规判定与补评分由发件箱异步触发，需回查文章作者与角色，确保额度记在正确的人头上。
+3. **合规判定额度耗尽需要合理落点**：若因作者当日额度耗尽就建人工审核任务，会把「明天自动能过」的噪音塞进管理员队列；若直接放行则会把限额变成绕过合规的口子。
 
 ## 决策
 
-1. **七个场景各一个「每人每自然日」上限**，具名结构 `ai.daily_limits`（`scoring` / `metainfo` / `overwrite` / `diagnose` / `search_rewrite` / `search_answer` / `moderation`）。`0` 合法，表示不限。默认：评分 20、合规判定 20、诊断 20，其余四个 50。
-2. **收费点是唯一出口**：`ai.Chat` / `ai.ChatStream` 两个函数。业务侧看不到计数，新增调用点自动被覆盖；归属信息来自 ctx 上的 `CallMeta`（场景 + 用户）。
-3. **计量单位默认是「一次出站调用」**，唯一例外是评分：**一次评分动作只算一次**（闸门与作者主动重评的入口先预占，并给 ctx 打「已预扣」标记，内部分块子调用不再重复扣）。
-4. **三条跳过规则**：管理员（`CallMeta.IsAdmin`）、无用户归属（`UserID` 为零）、已预扣 / 只记日志（`Billing`）。管理员豁免是固定规则，不随站点开关变化。
-5. **归属补齐**：发布闸门的同步评分写入作者并带上 `AuthorIsAdmin`；异步合规判定回查文章作者与角色；异步补评分只补日志归属、**不计费**（它与闸门评分存在竞态，重复计量没有意义）。
-6. **计数落在 Redis 日桶**：键 `ai:daily:<scene>:<yyyymmdd>:<userID>`，26 小时 TTL，一个 Lua 内完成「读—判—自增 + 设 TTL」；释放是独立幂等脚本。跨零点靠键自然过期，不依赖定时任务。`limit <= 0` 直接放行且不写键。
-7. **失败语义**：预占之后因系统性失败（模型失败 / 断流）归还，**失败不占额度**；Redis 不可用或脚本报错时**失败关闭**（与投稿配额、私信限流同一条口径）。
-8. **错误码分开**：额度用尽是 `ai.daily_limit_exceeded`（明天再来），额度服务故障是 `ai.quota_unavailable`（稍后再试）；与「整站 AI 不可用」「没有启用的模型配置」「评分不可用」各自独立。
-9. **被额度拒绝的调用也写一条 `ai_call_logs`**（失败原因即错误码）：否则后台只能听用户说"我用不了"，看不出今天有多少人被挡、挡在哪个场景。
-10. **额度耗尽的合规判定**：不内联重试；文章从「已发布 + 待可见」改回 **「审核中」且不建人工任务**；同一条事件按发件箱的 `available_at` 改到次日零点后（带 0–10 分钟抖动）重投；给作者发一条系统通知说明"明日自动重审、期间读者看不到"。
-11. **兜底扫描**：每日扫「审核中 + 无待处理任务 + 超过 24 小时」的文章转人工，防止延迟事件丢失导致永久悬挂。
-12. **保存期校验**：负数与 `> 9999` 一律 400 拒绝（`site.ai_daily_limit_invalid`）；`0` 不拒绝。读取侧另有一道归一化防线，把库里被手改坏的旧值回落到默认值。
-13. **零 DDL**：不加表、不加列。延迟重投复用发件箱已有的 `available_at` 列，通过新增的 `RescheduleError` 在中继记账阶段完成（订阅者直接改行会被 `markDone` 覆盖）。
+1. **八项场景每日额度（每人每自然日）**：具名结构 `ai.daily_limits` 包含 `scoring` / `metainfo` / `overwrite` / `diagnose` / `search_rewrite` / `search_answer` / `moderation` / `agent_chat`。`0` 合法，表示不限。默认值：评分 20、合规判定 20、诊断 20，其余五项（含 `agent_chat`）均为 50。其中 `agent_chat` 限额同时覆盖全站智能体对话（`SceneAgentChat`）与阅读页伴读（`SceneArticleCompanion`）；意图分流（`SceneAgentRouter`）运行在已预扣的智能体上下文内，不单独占第二份额度。
+2. **出站唯一收费点 + 入口动作级预扣**：
+   - `ai.Chat`（`ChatWithLimit`）/ `ai.ChatStream` 是默认出站收费点，归属与计费档位来自 ctx 上的 `CallMeta`；
+   - 两类「一次动作触发多次模型调用」的场景在动作入口调用 `ai.BuyActionQuota` 预扣 **1 次**，并给 ctx 打上 `BillingPrecharged`，内部所有子调用看到该标记后不再重复扣费：
+     - **文章评分（`scoring`）**：提交闸门评分与作者主动重评入口预扣 1 次，长文分块子调用不再重复扣；
+     - **全站智能体运行态（`agent_chat` / `article_companion`）**：`RunManager.CreateRun` 在启动后台 `eino` Graph 前预扣 1 次（计入 `agent_chat` 桶），并为运行态 `runCtx` 注入 `BillingPrecharged`，使意图分流、多轮工具调用与最终流式作答全链路只消耗 1 次额度。
+3. **三条跳过规则**：管理员（`CallMeta.IsAdmin`）、无用户归属（`UserID` 为零）、已预扣或只记日志（`BillingPrecharged` / `BillingUnmetered`）。管理员豁免为固定规则，不随站点开关变化。
+4. **归属补齐**：发布闸门的同步评分写入作者并带上 `AuthorIsAdmin`；异步合规判定回查文章作者与角色；异步补评分只补日志归属、标 `BillingUnmetered` 不计费（避免与闸门评分竞态重复计量）。
+5. **计数落在 Redis 日桶**：键 `ai:daily:<scene>:<yyyymmdd>:<userID>`，26 小时 TTL，单个 Lua 脚本原子完成「读—判—自增 + 设 TTL」；释放为独立幂等 Lua 脚本。跨零点靠自然过期，不依赖定时任务。`limit <= 0` 直接放行且不写键。
+6. **失败与取消语义**：
+   - 预占后因**系统性失败**（上游模型错误、超时、断流、panic、服务优雅停机）终止时，幂等归还预占，**失败不占额度**；
+   - 智能体运行态被用户主动点击「停止生成」（`canceled`）时**不归还**已消耗额度（运行态已实际发起上游推理）；
+   - Redis 不可用或脚本报错时**失败关闭**（拒绝请求，与投稿配额、私信限流同口径）。
+7. **错误码分开**：额度用尽返回 `ai.daily_limit_exceeded`（明天恢复），额度服务故障返回 `ai.quota_unavailable`（稍后再试）；与总闸关闭、缺少模型配置各自独立。
+8. **被拒调用照写 `ai_call_logs`**：出站口被额度拒绝的调用仍写一条调用日志（失败原因即错误码），便于后台观测当日被拦截分布。
+9. **额度耗尽的合规判定**：不内联重试；文章从「已发布 + 待可见」改回**「审核中」且不建人工任务**；同一条发件箱事件借 `available_at` 推迟至次日零点后（带 0–10 分钟抖动）重投，并通知作者「明日自动重审」。
+10. **兜底扫描**：每日扫「审核中 + 无待处理任务 + 超过 24 小时」的文章转人工，防止延迟事件丢失导致永久悬挂。
+11. **保存期校验与零 DDL**：负数与 `> 9999` 保存时一律 400 拒绝（`site.ai_daily_limit_invalid`），`0` 合法；读取侧另有一道归一化防线。不新增表与列，延迟重投复用发件箱既有 `available_at` 列（通过 `RescheduleError` 在中继记账阶段完成）。
 
 ## 理由与已否决方案
 
-- **否决「只留一个站点级总次数」**：一次 30 秒的评分与一次两行的改写成本差两个数量级，共用一个预算只会让运营在对成本无感的地方先撞墙；而且"所有调用点都要有限制"在单一数字下只能靠"总数用完全停"间接满足。
-- **否决「按用户动作计量（全部场景）」**：收费点若落在 7 个用例入口，新增场景忘了打点就静默漏掉，也没有门禁能拦；出口收费才是"漏不了"的那个位置。评分是唯一有"一次动作多次调用"事实的场景，因此只对它做动作级去重。
-- **否决「新建账本表」**：语义最干净，但零 DDL 下要多一条 ADR 指名与 `schema.sql` / testkit 两处登记，而它解决的问题和 Redis 日桶完全重合（ADR-0022 已经为投稿配额定过这个调子）。
-- **否决「从 ClickHouse `ai_call_logs` 事后统计」**：日志可丢、异步落地，不能当准入闸门（它只适合回答"昨天花了多少"）。
-- **否决「额度耗尽就跳过机审直接 visible」**：等于"把额度用完即可跳过审核"，当场把限制变成绕过口子。
-- **否决「额度耗尽落死信、次日重投」**：死信语义是"改之前必然失败"，而这里只是"今天没额度"，重投是必然成功的；复用死信会污染它的判据。
-- **否决「额度耗尽仍建人工任务」**：管理员队列会多出一批"其实等到明天就自动过"的行，把真正需要人判的文章淹掉。
-- **否决「匿名调用按 IP 计数」**：匿名 LLM 调用实际上不存在（`scoring/article` 的 type=3 在 service 层要求登录），为一条不存在的路径新增 IP 桶不划算。
+- **否决「只留一个站点级总次数」**：高成本评分/智能体与低成本选区改写混用预算，运营无法精细控制成本。
+- **否决「智能体每步工具调用都各扣 1 次额度」**：一次普通站内导览可能经历意图分类 + 2 次工具 + 1 次流式回答（4 次模型调用），按步扣费会让用户 12 轮对话就撞 50 次上限且心智不可预测；动作级 `BillingPrecharged` 保证「问一次只算一次」。
+- **否决「新建账本表或用 ClickHouse 事后统计」**：零 DDL 下新建表与 Redis 日桶能力重合；ClickHouse 日志异步可丢，不能当准入闸门。
+- **否决「合规额度耗尽直接放行或落死信/建人工任务」**：直接放行会变成绕过审核的漏洞；落死信污染死信语义；建人工任务制造大量次日可自动通过的噪音。
 
 ## 代价 / 不做什么
 
-- **Redis 计数不是绝对 durable**：`flushdb`、换实例、误删目录会清空当日计数；与投稿配额同一个前提，不额外引入分布式协调。
-- **`scoring` 的口径与全局不同**：它的"一次"是评分动作而不是模型调用。这是一处刻意的不一致，读代码时必须知道（本 ADR 与词条都写了）。
-- **一次 AI 搜索消耗两个场景各一次**：改写与作答各扣一次，"50 次问答"的前提是两个数字相同。
-- **不做**：按 token / 费用计预算、分钟级窗口、按信任等级分档、剩余次数暴露给前端、额度告警。
-- **延迟重投的抖动是 0–10 分钟**，不做精确排期；同一批次涌入由抖动摊开。
-- **兜底扫描只在装配了 AI 的进程里生效**（`api` / `all`）；`river` / `worker` / `cron` 角色不跑。
+- **Redis 计数非绝对 durable**：清空 Redis 实例会重置当日计数，与投稿配额同一前提。
+- **`scoring` 与 `agent_chat` 按动作计量，其余场景按出站调用计量**：这是刻意区分（多步编排与分块场景按动作计，单步场景由出站口兜底防漏）。
+- **旧版 AI 搜索（`search/llm`）仍按两步计**：`search_rewrite` 与 `search_answer` 各扣一次；全站捏捏主入口已统一走 `agent_chat` 动作级预扣。
+- **不做**：按 token / 金额计费预算、分钟级滑动窗口、按用户等级分档、向前端透出剩余次数。
+- **兜底扫描只在装配了 AI 的进程角色里生效**（`api` / `all`）。
 
 ## 当前生效约束
 
-1. `ai.daily_limits` 是唯一定义处：`site_default_settings.yaml` 写字面量，`conf.AI` 承载类型，`platform/config` 的生效值模块负责归一化；默认值只在 `effective.go` 声明一次。
-2. 任何新增会真的调用模型的路径，必须经过 `ai.Chat` / `ai.ChatStream`（否则它不受额度约束）；为此新增场景要同步在 `CallMeta` 的 `Scene*` 常量与 `SceneDailyLimit` 映射里登记。
-3. 计费档位只在动作入口设置（`BillingPrecharged` / `BillingUnmetered`）；出站口不得改写档位。
-4. 额度拒绝必须是 `ai.daily_limit_exceeded`，不得改写成通用 `ai.request_failed`。
-5. 预占后的系统性失败必须释放；释放必须幂等。
-6. 键格式 `ai:daily:<scene>:<yyyymmdd>:<userID>` + 26 小时 TTL 是口径的一部分：改键名等于让当日计数清零，改 TTL 必须仍然跨过零点。
-7. 合规判定因额度被拒时，**不建人工任务**；兜底扫描是唯一的人工兜底入口。
-8. 零 DDL 口径不变：不加表、不加列；延迟重投只能借 `available_at`。
+1. `ai.daily_limits` 是八项场景上限的唯一定义处：`site_default_settings.yaml` 写字面量，`conf.DailyLimits` 承载类型，`internal/platform/config/effective.go` 负责读取归一化，`internal/site/app/ai_routing.go` 负责保存校验。
+2. 任何新增会真实调用模型的路径必须经 `ai.Chat` / `ai.ChatStream` 或在动作入口调用 `ai.BuyActionQuota` 并传递 `BillingPrecharged`；新增场景必须在 `internal/ai/callmeta.go` 的 `Scene*` 常量与 `internal/ai/quota.go` 的 `SceneDailyLimit` 映射里同步登记。
+3. `BillingPrecharged` / `BillingUnmetered` 只允许在动作入口或系统链路入口写入 `ctx`，出站口不得覆盖或回退为 `BillingNormal`。
+4. 额度用尽错误码固定为 `ai.daily_limit_exceeded`，额度服务故障固定为 `ai.quota_unavailable`，不得混成通用 `ai.request_failed`。
+5. 预占后的系统性失败必须幂等释放；用户主动取消智能体运行态不释放预占。
+6. Redis 键格式 `ai:daily:<scene>:<yyyymmdd>:<userID>` 与 26 小时 TTL 不得随意改动，改 TTL 必须保证跨自然日零点。
+7. 合规判定因额度被拒时**不建人工任务**，只走发件箱次日重投 + 每日兜底扫描。
+8. 零 DDL 口径不变：不加表、不加列。
 
 ## 相关代码与文档
 
 - 概念：[GLOSSARY · AI 每日额度](../../GLOSSARY.md) · [GLOSSARY · 额度延迟重审](../../GLOSSARY.md)
-- 收费点：`backend/internal/ai/{quota.go,llm.go,quota_test.go}`
-- 调用元数据：`backend/internal/ai/callmeta.go`（`IsAdmin` / `Billing`）
-- 计数：`backend/internal/platform/redis/redis_ai_quota/` · 适配器 `backend/internal/ai/adapter/redis/`
-- 用例层预扣：`backend/internal/ai/app/{service.go,quota.go}`
-- 归属与延迟重投：`backend/app/{outbox_wiring.go,cron_wiring.go,rows.go}`
-- 转态：`backend/internal/article/app/{compliance_transition.go,compliance_sweep.go}`
-- 中继：`backend/internal/platform/cdc/outboxrelay/reschedule.go`
-- 配置：`backend/conf/conf_ai.go` · `backend/config/site_default_settings.yaml` · `backend/internal/platform/config/effective.go` · `backend/internal/site/app/service.go`
-- 错误码：`backend/internal/apperr/apperr.go`
-- 文档：[AI 接入](../architecture/ai-integration.md) §五
+- 收费点与场景映射：[backend/internal/ai/quota.go](../../backend/internal/ai/quota.go) · [backend/internal/ai/llm.go](../../backend/internal/ai/llm.go) · [backend/internal/ai/callmeta.go](../../backend/internal/ai/callmeta.go)
+- 智能体入口预扣：[backend/internal/ai/agent/manager.go](../../backend/internal/ai/agent/manager.go)（`CreateRun` / `executeRun`）
+- Redis 计数：[backend/internal/platform/redis/redis_ai_quota/](../../backend/internal/platform/redis/redis_ai_quota/) · [backend/internal/ai/adapter/redis/](../../backend/internal/ai/adapter/redis/)
+- 评分用例层预扣：[backend/internal/ai/app/quota.go](../../backend/internal/ai/app/quota.go)
+- 归属、转态与延迟重投：[backend/app/outbox_wiring.go](../../backend/app/outbox_wiring.go) · [backend/app/cron_wiring.go](../../backend/app/cron_wiring.go) · [backend/internal/article/app/compliance_transition.go](../../backend/internal/article/app/compliance_transition.go) · [backend/internal/article/app/compliance_sweep.go](../../backend/internal/article/app/compliance_sweep.go) · [backend/internal/platform/cdc/outboxrelay/reschedule.go](../../backend/internal/platform/cdc/outboxrelay/reschedule.go)
+- 配置与后台页面：[backend/conf/conf_ai.go](../../backend/conf/conf_ai.go) · [backend/config/site_default_settings.yaml](../../backend/config/site_default_settings.yaml) · [backend/internal/platform/config/effective.go](../../backend/internal/platform/config/effective.go) · [frontend_admin/app/components/settings/SettingsAiQuotas.vue](../../frontend_admin/app/components/settings/SettingsAiQuotas.vue)
+- 文档：[AI 接入](../architecture/ai-integration.md) §五 · [ADR-0038](./0038-ai-agent-multi-model-routing-and-resumable-runs.md)

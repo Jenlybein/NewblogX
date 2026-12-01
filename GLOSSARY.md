@@ -301,42 +301,67 @@ _Avoid_: 在业务包里自己拼 `Authorization: Bearer` 加 SSE 扫描（v1 �
 位置：`backend/internal/ai/llm.go`。
 
 **ProviderSpec**：
-从 `conf.AI.Active` 投影出来的供应商强类型入参（vendor / model / api_key / base_url / region / max_tokens …），是"配置字段 → 供应商字段"的翻译结果。
-位置：`internal/platform/llm/spec.go`；构造函数 `specFromConfig` 在 `internal/ai/llm.go`。
+从模型路由结果投影出来的供应商强类型入参（vendor / model / api_key / base_url / region / max_tokens / temperature / effort …），是"配置字段 → 供应商字段"的翻译结果。
+位置：`internal/platform/llm/spec.go`；路由解析与投影在 `internal/ai/routing.go`（`ResolveRoute` / `specFromProvider`）。
 
 **供应商（vendor）**：
 八个可选后端：openai / claude / gemini / ark / deepseek / qwen / qianfan / openrouter；每家要哪些字段、哪些是 secret，由元数据描述。
-位置：`internal/ai/app/vendors.go`、`GET /ai/vendors`。
+位置：`internal/ai/app/vendors.go`、`GET /ai/providers/vendors`。
 易混：vendor 是"哪家协议"，model 是"哪个模型"；ark 的 model 填的是推理接入点 ID（`ep-xxx`），不是模型名。
 
-**ai_provider_models**：
-模型配置表：`name` / `vendor` / `model` / `enabled` 列化，其余字段进 `config` JSON（各家字段不同 + 零 DDL 无 ALTER 通道）；`enabled` 全局唯一靠服务层事务。
-位置：表 `ai_provider_models`、`internal/ai/adapter/mysql/provider.go`。
+**模型配置池（Provider / `ai_provider_models`）**：
+可并存的多条底层模型配置实例集合，存放在既有 `ai_provider_models` 表（`name` / `vendor` / `model` / `enabled` 列化，各家差异字段进 `config` JSON，零 DDL）。被任意模型档位（主或备）引用的实例不允许删除（返回 `ai.provider_in_use`）；`enabled=1` 保留作 `default` 档位未显式绑定时的兼容兜底。
+位置：表 `ai_provider_models`、`internal/ai/adapter/mysql/provider.go`、`internal/ai/app/provider.go`、`conf.AI.Providers`；决定见 [ADR-0038](./docs/adr/0038-ai-agent-multi-model-routing-and-resumable-runs.md)。
+易混：它是底层的"模型配置实例"，不是按业务能力抽象的「模型档位（Profile）」，也不是「供应商（vendor）」协议名。
+_Avoid_: 说全站同一时刻只能启用一条模型配置（旧单模型口径，已升级为多实例池）；把「模型配置池」叫成「模型档位」或直接叫「vendor」。
+
+**模型档位（Profile）**：
+位于场景与模型配置池之间的逻辑能力层，存储在运行时配置 `ai.profiles`（零 DDL）。内置不可删除的 `default`（默认主力）档位，管理员可按需新增 `fast`（轻量高速）、`strong`（深度推理）等自定义档位；每个档位绑定主 `provider_id`、可选备用 `fallback_provider_id`、温度 `temperature` 与思考深度 `effort`。
+位置：`backend/conf/conf_ai.go`（`AIProfile`）、`backend/internal/ai/routing.go`、`backend/internal/site/app/ai_routing.go`、后台「站点配置 → AI 助手 → 模型与路由」（`/site/ai/models`）；决定见 [ADR-0038](./docs/adr/0038-ai-agent-multi-model-routing-and-resumable-runs.md)。
+易混：它不是 `frontend/env/` 里的前端 env profile，也不是具体一条 `ai_provider_models` 行。
+_Avoid_: 把模型档位叫成「模型配置」或「渠道」；在业务代码里硬编码 `provider_id` 跳过档位层。
+
+**场景路由（Scene Route）**：
+「业务场景 → 模型档位」的映射表，存储在运行时配置 `ai.scene_routes`（零 DDL）。每个业务场景（见 `CallMeta` 的 10 个场景常量）声明自己绑定的档位；未配置或指向不存在档位时自动回落 `default`（`agent_router` 优先复用有效 `fast` 档位，再回落 `default`）。
+位置：`backend/conf/conf_ai.go`（`AI.SceneRoutes`）、`backend/internal/ai/routing.go`（`ResolveRoute`）、后台「模型与路由」子页；决定见 [ADR-0038](./docs/adr/0038-ai-agent-multi-model-routing-and-resumable-runs.md)。
+_Avoid_: 把场景直接绑死在某个 `provider_id` 上（换模型要改多处）；把场景路由和 HTTP 路由混为一谈。
+
+**运行态续传 / RunHub（Agent Run Resume / RunHub）**：
+全站智能体的单次异步生成与断线续播机制：生成任务经 `safego.Go` 脱离 HTTP 生命周期运行（120s 硬超时），流式 `delta` 经微批合并写入带 5 分钟 TTL 的 Redis Stream（`blogx:ai:run:<id>:events`）与元数据 Hash（`blogx:ai:run:<id>:meta`），并由进程内内存扇出中心 **`RunHub`** 实时推给在线 SSE 订阅者；刷新或断线重连仅用非阻塞 `XRANGE` 按游标补齐遗漏事件后再挂入 `RunHub`，全程零占用 Redis 阻塞连接。
+位置：`backend/internal/ai/agent/{manager.go,hub.go,types.go}`、`backend/internal/platform/redis/redis_ai_run/store.go`、`POST /api/ai/agent/runs`、`GET /api/ai/agent/runs/:id/stream`、`POST /api/ai/agent/runs/:id/cancel`；决定见 [ADR-0038](./docs/adr/0038-ai-agent-multi-model-routing-and-resumable-runs.md)。
+易混：它只负责**单次进行中任务的 5 分钟短期续传**，不是服务端聊天记录存储（历史对话只存在用户浏览器 `localStorage`）。
+_Avoid_: 把 Redis 运行态叫成「服务端聊天记录」或「会话持久化」；在 SSE 订阅路径使用 `XREAD BLOCK` 占住 Redis 连接；把「关闭面板」等同于「取消运行态」。
+
+**前端动作（Client Action）**：
+智能体经 SSE `ui_action` 事件下发、由读者站 `useJellyActions` 受控执行的站内交互白名单，严格分两档安全边界：第 2 档无副作用动作（`navigate_page` / `scroll_to_heading` / `set_theme` / `open_modal`）前后端双重校验白名单后幂等自动执行；第 3 档有副作用写操作（`like_article` / `bookmark_article` / `follow_author` / `create_draft_with_outline`）前后端双重强制 `confirm: true`，只渲染操作确认卡片，由用户点击确认后才调用真实业务接口。每条动作凭唯一 `action_id` 落盘防重，刷新补流不重复执行。
+位置：`backend/internal/ai/agent/client_actions.go`、`frontend/app/composables/useJellyActions.ts`、`frontend/app/components/jelly/JellyAiPanel.vue`；决定见 [ADR-0038](./docs/adr/0038-ai-agent-multi-model-routing-and-resumable-runs.md)。
+易混：它与服务端第 1 档「只读数据工具（Toolkit）」不同——数据工具在后端 Graph 查库/查 ES，前端动作经 SSE 下发到浏览器执行。
+_Avoid_: 叫它「DOM 自动化」「模拟点击」「Computer Use」；允许模型不经确认卡片静默触发写接口；把外链或 `/admin` 路由放进 `navigate_page`。
 
 **两层开关**：
-AI 真正可调用要同时满足两层：站点总闸 `ai.enable`（runtime_config 的 ai 段）与条目级 `enabled`（表里启用的那一条）。
-位置：`docs/architecture/ai-integration.md` §五。
-易混：关总闸 vs 关条目是两件事，报错文案也不同（"整站 AI 不可用" vs "还没有启用的模型配置"）。
+AI 真正可调用要同时满足站点总闸 `ai.enable`（runtime_config 的 `ai` 段，位于「站点配置 → AI 助手 → 基础与外观」）与目标场景路由能解析出有效模型配置（`default` 档位绑定或兼容兜底 `enabled=1`）；读者站右下角浮窗显隐由独立的 `ai.assistant_enabled` 控制，关掉浮窗不影响后端评分与合规能力。
+位置：`docs/architecture/ai-integration.md` §五、`backend/internal/ai/routing.go`、`frontend_admin/app/components/settings/SettingsAi.vue`。
+易混：关总闸（`ai.enable`）、关浮窗（`ai.assistant_enabled`）与缺少可用模型配置是三件事，报错文案与影响范围各自独立。
 
 **Active（conf.AI.Active）**：
-派生的"当前启用的模型配置"字段，`yaml:"-" json:"-"`，由装配层从 ProviderService 的内存快照填入，所以子包仍只收 `conf.AI` 一个参数。
-位置：`backend/conf/`；读取点是 `internal/ai/llm.go` 的 `specFromConfig`。
+派生的"当前启用的模型配置"字段，`yaml:"-" json:"-"`，由装配层从 ProviderService 的内存快照填入（同时填充 `conf.AI.Providers` 全量池快照），供未显式绑定 `default.provider_id` 时平滑兼容兜底。
+位置：`backend/conf/conf_ai.go`；读取点是 `internal/ai/routing.go` 的 `ResolveRoute`。
 
 **CallMeta（scene）**：
-挂在 ctx 上的调用元数据（scene / user_id / request_id / trace_id），给 token 用量日志用；固定 7 个场景 `scoring / metainfo / overwrite / diagnose / search_rewrite / search_answer / moderation`（`moderation` 是投稿合规判定，ADR-0024）。
+挂在 ctx 上的调用元数据（scene / user_id / request_id / trace_id / is_admin / billing / prompt_version），给 token 用量日志与每日额度用；固定 10 个场景：`scoring / metainfo / overwrite / diagnose / search_rewrite / search_answer / moderation / agent_chat / article_companion / agent_router`。
 位置：`internal/ai/callmeta.go`；`WithCallMeta`、`callCtx(c)`。
 
 **KindAICall / ai_call_logs**：
-AI 调用日志（场景、模型、token、耗时、失败原因），第 6 类平台日志；TTL 400 天、`ORDER BY` 以 ts 打头，**不记 prompt 与回复正文**。
+AI 调用日志（场景、模型、token、cached_tokens、耗时、失败原因），第 6 类平台日志；TTL 400 天、`ORDER BY` 以 ts 打头，**不记 prompt 与回复正文**。
 位置：`internal/platform/log/event.go`、ClickHouse 表 `ai_call_logs`、`GET /logs/ai`、`GET /data/ai-usage`。
 
 **AI 每日额度（ai daily quota）**：
-七个 AI 场景各自的「每人每自然日」调用上限，配置在 `ai.daily_limits`（七个具名字段，`0` 表示不限；负数与超过 9999 保存时被拒绝）。
-计量单位是**一次出站模型调用**（`ai.Chat` / `ChatStream` 出口是唯一收费点），唯一例外是**评分**：一次评分动作只算一次（长文分块不重复扣）。
-三类调用不计数：管理员、没有用户归属（`user_id=0` 的异步链路）、已预扣或只记日志的调用（`CallMeta.Billing`）。
+八项 AI 场景各自的「每人每自然日」调用上限，配置在 `ai.daily_limits`（含 `agent_chat`，`0` 表示不限；负数与超过 9999 保存时被拒绝）。
+计量单位默认是**一次出站模型调用**（`ai.Chat` / `ChatStream` 出口是默认收费点），两类多步场景按**动作级预扣（`BillingPrecharged`）**计量：一次评分动作（`scoring`）只算一次（长文分块不重复扣）；一次智能体提问（`agent_chat` 与 `article_companion` 共用 `agent_chat` 桶，`agent_router` 随同次预扣）在 `RunManager.CreateRun` 入口只扣一次。
+三条跳过规则：管理员、没有用户归属（`user_id=0` 的异步链路）、已预扣或只记日志的调用（`CallMeta.Billing`）。
 额度用尽返回 `ai.daily_limit_exceeded`，额度服务故障返回 `ai.quota_unavailable`（失败关闭、不放行）。
-位置：`backend/internal/ai/quota.go`（收费点与场景映射）、`backend/internal/ai/callmeta.go`（`IsAdmin` / `Billing`）、`backend/internal/platform/redis/redis_ai_quota`（日桶 + Lua 预占）、`backend/config/site_default_settings.yaml`；决定见 [ADR-0028](./docs/adr/0028-ai-daily-quota.md)。
-_Avoid_: 用「每日配额」指那个**单一站点级数字**（该字段 `daily_quota` 已删除）；把额度单位当成"点击次数"；说"评分每天能评 20 次模型调用"（单位是评分动作）。
+位置：`backend/internal/ai/quota.go`、`backend/internal/ai/callmeta.go`、`backend/internal/ai/agent/manager.go`、`backend/internal/platform/redis/redis_ai_quota`、`backend/config/site_default_settings.yaml`；决定见 [ADR-0028](./docs/adr/0028-ai-daily-quota.md)。
+_Avoid_: 用「每日配额」指那个**单一站点级数字**（该字段 `daily_quota` 已删除）；说智能体每调用一次工具就再扣一次日额度（动作级预扣一次提问只扣 1 次）；说"评分每天能评 20 次模型调用"（单位是评分动作）。
 
 **额度延迟重审（quota-deferred review）**：
 作者当日合规判定额度用尽时的收尾：文章从「已发布 + 待可见」改回**「审核中」但不建待处理任务**，同一条合规事件推迟到次日零点后（带抖动）重投，作者收到系统通知；每日兜底扫描把「审核中 + 无待处理任务 + 超过 24 小时」的文章转人工，防止投递丢失导致永久悬挂。
@@ -396,18 +421,18 @@ _Avoid_: 让前端读 `.env`（不读；且每份 env 只能写本应用前缀�
 ## 八、前端呈现与品牌
 
 **Jelly（捏捏）**：
-读者站右下角常驻的果冻方块软体角色，同时是读者站 **AI 的唯一入口**：点它打开 AI 面板，面板从它所在的位置生长出来、打开期间它被压成面板右下角的把手（非遮罩，可边读边问）；创作区 `/studio/**` 不渲染它，后台也没有它。位置**纯 CSS 固定右下角、不可拖拽**（`position: fixed` + `right`/`bottom` 吃安全区，不持久化坐标）。它也能**收进窗口右边缘**：收起后只留一个贴右边缘**垂直中部**的薄玻璃把手（可见 16px、命中区 ≥44×44、`z-index: 50`），避开底部进度条 / 页脚 / 移动端底栏；收起状态存 `jelly:drawer-collapsed`（脏值 / 读不到存储时一律按展开）。
-位置：读者站 `frontend/app/` 下的角色组件（只负责外观与指针交互）与状态 composable（唯一状态真相源，六态 `idle` / `hover` / `press` / `open` / `collapsed` / `disabled`，在 `composables/`）；AI 面板复用既有 `frontend/app/services/ai.ts` 流式服务层。取舍见 [ADR-0010](./docs/adr/0010-jelly-replaces-traditional-ai-entry.md)。
-_Avoid_: 叫它"AI 对话框""聊天机器人"（它是入口角色，不是对话组件）；旧入口"首页右栏 AI 卡片 + 居中模态框"也不指代它。
+读者站右下角常驻的果冻方块软体角色，同时是读者站 **AI 的唯一对话入口**：挂载在根壳层 `frontend/app/app.vue`（覆盖含 `/studio/**` 在内的全部读者站页面，跳页不销毁面板；管理后台没有它）。点它打开从角色生长出来的非遮罩软面板，接入全站智能体运行态三接口（支持阅读页上下文伴读、多标签页实时同步、5 分钟断点续传与白名单前端动作）；关闭或收起面板不中断后台生成，仅显式点击「停止生成」触发取消。位置**纯 CSS 固定右下角、不可拖拽**（`position: fixed` + `right`/`bottom` 吃安全区，不持久化坐标），也能**收进窗口右边缘**：收起后只留贴右边缘**垂直中部**的薄玻璃把手（可见 16px、命中区 ≥44×44、`z-index: 50`），收起状态存 `jelly:drawer-collapsed`（脏值 / 读不到存储时一律按展开）。
+位置：根壳层 `frontend/app/app.vue`、组件 `frontend/app/components/jelly/{JellyLauncher,JellyAiPanel}.vue`、状态与同步 `frontend/app/composables/{useJellyAssistant,useJellyPanel,useJellyReaderContext,useJellyActions}.ts` 与 `frontend/app/utils/jellyChatSync.ts`（六态 `idle` / `hover` / `press` / `open` / `collapsed` / `disabled`）。取舍见 [ADR-0010](./docs/adr/0010-jelly-replaces-traditional-ai-entry.md) 与 [ADR-0038](./docs/adr/0038-ai-agent-multi-model-routing-and-resumable-runs.md)。
+_Avoid_: 叫它"AI 对话框""聊天机器人"（它是入口角色，不是对话组件）；旧入口"首页右栏 AI 卡片 + 居中模态框"也不指代它；说「创作区 `/studio/**` 隐藏捏捏」或「关面板就中断生成」（均已升级）。
 
 **JellyBin（果冻盒）**：
 读者站与后台的**用户可见品牌名**（英文 JellyBin、中文副标「果冻盒」）；旧展示名 `BlogX` 不再使用。
 位置：两端各一份品牌模块（读者站 `frontend/app/`、后台 `frontend_admin/app/`），集中导出英文名、中文名、字标结构、助手显示名、站点一句话介绍与版权行；改造前这些品牌串仍是散落硬编码。
 _Avoid_: 把内部标识当展示名——仓库名 `blogx`、Go module `myblogx`、`BLOGX_*` 环境变量前缀、compose 服务名 `blogx_web` / `blogx_admin` / `blogx_server`、`blogx-theme` cookie 与 `blogx_access_token` / `blogx_profile_snapshot` 存储键都不改名。
 
-**后台三级菜单（three-level admin nav）**：
-后台侧栏支持「分组 → 分组 → 页面」三层；分组 key 是**层级链**（`group:站点配置 / 站点`），不是标签名，否则两层同名前缀会共用一份展开态。
-唯一使用处是「站点配置 → 站点 → 站点基础 / 登录与发码 / 发布与审核 / 私信」（[ADR-0029](./docs/adr/0029-admin-nav-three-levels-and-site-split.md)）；不进菜单的旧地址跳转页登记在 `ADMIN_REDIRECT_PAGES`。
+**后台三级菜单（three-level / multi-level admin nav）**：
+后台侧栏支持「分组 → 分组 → 页面」多级树（含「文章审核设置」四级）；分组 key 是**层级链**（`group:站点配置 / AI 助手`），不是标签名，否则两层同名前缀会共用一份展开态。
+主要分组包括「站点配置」下的「站点 / 用户操作 / 验证码与通知 / 内容修改与发布 / 站点界面 / AI 助手」（[ADR-0029](./docs/adr/0029-admin-nav-three-levels-and-site-split.md)）；其中「AI 助手」下辖 4 个单组件互斥切片子页（基础与外观 `/site/ai`、模型与路由 `/site/ai/models`、智能体与工具 `/site/ai/agent`、额度与策略 `/site/ai/quotas`）；不进菜单的旧地址跳转页登记在 `ADMIN_REDIRECTS`。
 位置：`frontend_admin/app/utils/menu.ts`（树、拍平、`navGroupKey`、对账）、`components/admin/AdminNavTree.vue`、`assets/css/admin.css` 的 `data-depth='2'`。
 _Avoid_: 用标签名当分组 key；把 `/media` 当成菜单项（它是跳转页）；说"菜单项级权限门控"（`AdminNavNode` 没有权限字段，不做按项门控）。
 

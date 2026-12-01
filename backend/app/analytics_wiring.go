@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"myblogx/internal/analytics/adapter/clickhouse"
@@ -156,8 +157,14 @@ var _ domain.DeadLetterReader = (*analyticsDeadLetters)(nil)
 func (d *analyticsDeadLetters) Query(ctx context.Context, q domain.DeadLetterQuery) ([]domain.DeadLetter, error) {
 	_ = ctx
 	list, err := deadletter.Query(d.db, deadletter.QueryOption{
+		Key:            q.Key,
 		Stream:         q.Stream,
 		Status:         q.Status,
+		SourceTable:    q.SourceTable,
+		Action:         q.Action,
+		ErrorCode:      q.ErrorCode,
+		StartAt:        q.StartAt,
+		EndAt:          q.EndAt,
 		CdcJobID:       q.CdcJobID,
 		CdcJobIDPrefix: q.CdcJobIDPrefix,
 		CdcJobIDs:      q.CdcJobIDs,
@@ -191,12 +198,45 @@ func (d *analyticsDeadLetters) Query(ctx context.Context, q domain.DeadLetterQue
 func (d *analyticsDeadLetters) Count(ctx context.Context, q domain.DeadLetterQuery) (int64, error) {
 	_ = ctx
 	return deadletter.Count(d.db, deadletter.QueryOption{
+		Key:            q.Key,
 		Stream:         q.Stream,
 		Status:         q.Status,
+		SourceTable:    q.SourceTable,
+		Action:         q.Action,
+		ErrorCode:      q.ErrorCode,
+		StartAt:        q.StartAt,
+		EndAt:          q.EndAt,
 		CdcJobID:       q.CdcJobID,
 		CdcJobIDPrefix: q.CdcJobIDPrefix,
 		CdcJobIDs:      q.CdcJobIDs,
 	})
+}
+
+// Get 实现 domain.DeadLetterReader：按主键读取单条死信详情（含 payload_json）。
+func (d *analyticsDeadLetters) Get(ctx context.Context, id ctype.ID) (*domain.DeadLetter, error) {
+	_ = ctx
+	item, err := deadletter.GetByID(d.db, id)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, domain.ErrDeadLetterNotFound
+		}
+		return nil, err
+	}
+	return &domain.DeadLetter{
+		ID:          item.ID,
+		Stream:      item.Stream,
+		CdcJobID:    item.CdcJobID,
+		SourceTable: item.SourceTable,
+		Action:      item.Action,
+		TargetKey:   item.TargetKey,
+		PayloadJSON: item.PayloadJSON,
+		RetryCount:  item.RetryCount,
+		Status:      item.Status,
+		ErrorCode:   item.ErrorCode,
+		ErrorMsg:    item.ErrorMsg,
+		CreatedAt:   item.CreatedAt,
+		UpdatedAt:   item.UpdatedAt,
+	}, nil
 }
 
 // Delete 实现 domain.DeadLetterReader：按主键物理删除死信。

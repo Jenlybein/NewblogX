@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"myblogx/internal/apperr"
 	"myblogx/internal/kernel/ctype"
 	"myblogx/internal/kernel/page"
 )
@@ -107,6 +108,10 @@ type RuntimeLogQuery struct {
 	Host            string
 	Method          string
 	Path            string
+	IP              string
+	StatusCode      int
+	StatusClass     string
+	MinLatencyMS    int
 	UserID          ctype.ID
 	Key             string
 	RequestID       string
@@ -123,8 +128,11 @@ type RuntimeLogQuery struct {
 type LoginEventQuery struct {
 	page.PageInfo
 	LogTimeRange
+	Key             string
+	Level           string
 	UserID          ctype.ID
 	IP              string
+	Addr            string
 	Username        string
 	LoginType       string
 	EventName       string
@@ -143,9 +151,13 @@ type LoginEventQuery struct {
 type ActionAuditQuery struct {
 	page.PageInfo
 	LogTimeRange
+	Key             string
+	Level           string
+	Method          string
 	UserID          ctype.ID
 	IP              string
 	ActionName      string
+	ActionNameLike  string
 	TargetType      string
 	TargetID        string
 	Success         *bool
@@ -450,6 +462,18 @@ func buildRuntimeWhere(query RuntimeLogQuery) (string, []any, error) {
 	appendEqual(&where, &args, "level", query.Level)
 	appendEqual(&where, &args, "host", query.Host)
 	appendEqual(&where, &args, "method", query.Method)
+	appendEqual(&where, &args, "ip", query.IP)
+	if query.StatusCode > 0 {
+		where = append(where, "AND status_code = ?")
+		args = append(args, query.StatusCode)
+	}
+	if err := appendStatusClass(&where, &args, query.StatusClass); err != nil {
+		return "", nil, err
+	}
+	if query.MinLatencyMS > 0 {
+		where = append(where, "AND latency_ms >= ?")
+		args = append(args, query.MinLatencyMS)
+	}
 	appendExactOrPrefix(&where, &args, "request_id", query.RequestID, query.RequestIDPrefix)
 	appendExactOrPrefix(&where, &args, "trace_id", query.TraceID, query.TraceIDPrefix)
 	appendEqual(&where, &args, "error_code", query.ErrorCode)
@@ -469,7 +493,7 @@ func buildRuntimeWhere(query RuntimeLogQuery) (string, []any, error) {
 func buildLoginWhere(query LoginEventQuery) (string, []any, error) {
 	where := []string{"WHERE 1 = 1"}
 	args := make([]any, 0)
-	if err := ensureFuzzyTimeRange(query.LogTimeRange, query.Username, query.EventNameLike, query.ErrorMessage, query.Module); err != nil {
+	if err := ensureFuzzyTimeRange(query.LogTimeRange, query.Key, query.Username, query.Addr, query.EventNameLike, query.ErrorMessage, query.Module); err != nil {
 		return "", nil, err
 	}
 	if err := appendTimeRange(&where, &args, query.LogTimeRange); err != nil {
@@ -479,7 +503,9 @@ func buildLoginWhere(query LoginEventQuery) (string, []any, error) {
 		where = append(where, "AND user_id = ?")
 		args = append(args, query.UserID.Uint64())
 	}
+	appendEqual(&where, &args, "level", query.Level)
 	appendEqual(&where, &args, "ip", query.IP)
+	appendLike(&where, &args, "addr", query.Addr)
 	appendLike(&where, &args, "username", query.Username)
 	appendEqual(&where, &args, "login_type", query.LoginType)
 	appendEqual(&where, &args, "event_name", query.EventName)
@@ -493,6 +519,7 @@ func buildLoginWhere(query LoginEventQuery) (string, []any, error) {
 		where = append(where, "AND success = ?")
 		args = append(args, boolToUInt8(*query.Success))
 	}
+	appendKeyword(&where, &args, query.Key, "username", "ip", "addr", "reason", "message", "error_message", "ua", "request_id", "trace_id")
 	return strings.Join(where, " "), args, nil
 }
 
@@ -500,7 +527,7 @@ func buildLoginWhere(query LoginEventQuery) (string, []any, error) {
 func buildActionWhere(query ActionAuditQuery) (string, []any, error) {
 	where := []string{"WHERE 1 = 1"}
 	args := make([]any, 0)
-	if err := ensureFuzzyTimeRange(query.LogTimeRange, query.TargetID, query.Path, query.EventNameLike, query.ErrorMessage, query.Module); err != nil {
+	if err := ensureFuzzyTimeRange(query.LogTimeRange, query.Key, query.ActionNameLike, query.TargetID, query.Path, query.EventNameLike, query.ErrorMessage, query.Module); err != nil {
 		return "", nil, err
 	}
 	if err := appendTimeRange(&where, &args, query.LogTimeRange); err != nil {
@@ -510,8 +537,11 @@ func buildActionWhere(query ActionAuditQuery) (string, []any, error) {
 		where = append(where, "AND user_id = ?")
 		args = append(args, query.UserID.Uint64())
 	}
+	appendEqual(&where, &args, "level", query.Level)
+	appendEqual(&where, &args, "method", query.Method)
 	appendEqual(&where, &args, "ip", query.IP)
 	appendEqual(&where, &args, "action_name", query.ActionName)
+	appendLike(&where, &args, "action_name", query.ActionNameLike)
 	appendEqual(&where, &args, "target_type", query.TargetType)
 	appendLike(&where, &args, "path", query.Path)
 	appendLike(&where, &args, "event_name", query.EventNameLike)
@@ -525,27 +555,55 @@ func buildActionWhere(query ActionAuditQuery) (string, []any, error) {
 		where = append(where, "AND success = ?")
 		args = append(args, boolToUInt8(*query.Success))
 	}
+	appendKeyword(&where, &args, query.Key, "message", "action_name", "target_type", "target_id", "path", "error_message", "request_id", "trace_id")
 	return strings.Join(where, " "), args, nil
+}
+
+// appendStatusClass 将 HTTP 状态段（2xx/3xx/4xx/5xx）转为区间过滤条件。
+func appendStatusClass(where *[]string, args *[]any, statusClass string) error {
+	trimmed := strings.ToLower(strings.TrimSpace(statusClass))
+	if trimmed == "" {
+		return nil
+	}
+	switch trimmed {
+	case "2xx":
+		*where = append(*where, "AND status_code >= ? AND status_code < ?")
+		*args = append(*args, 200, 300)
+	case "3xx":
+		*where = append(*where, "AND status_code >= ? AND status_code < ?")
+		*args = append(*args, 300, 400)
+	case "4xx":
+		*where = append(*where, "AND status_code >= ? AND status_code < ?")
+		*args = append(*args, 400, 500)
+	case "5xx":
+		*where = append(*where, "AND status_code >= ? AND status_code < ?")
+		*args = append(*args, 500, 600)
+	default:
+		return apperr.NewWithMessage(apperr.CodeCommonInvalidArgument, "status_class 仅支持 2xx、3xx、4xx、5xx")
+	}
+	return nil
 }
 
 // appendTimeRange 将时间范围条件追加到 WHERE 子句，未传值时默认查询最近 7 天。
 func appendTimeRange(where *[]string, args *[]any, rng LogTimeRange) error {
-	if rng.StartAt == "" && rng.EndAt == "" {
+	startRaw := strings.TrimSpace(rng.StartAt)
+	endRaw := strings.TrimSpace(rng.EndAt)
+	if startRaw == "" && endRaw == "" {
 		now := time.Now()
 		*where = append(*where, "AND ts >= ?")
 		*args = append(*args, now.Add(-7*24*time.Hour).Format(clickhouseTimeLayout))
 		return nil
 	}
-	if rng.StartAt != "" {
-		startAt, err := parseLogTime(rng.StartAt)
+	if startRaw != "" {
+		startAt, err := parseLogTime(startRaw)
 		if err != nil {
 			return err
 		}
 		*where = append(*where, "AND ts >= ?")
 		*args = append(*args, startAt.Format(clickhouseTimeLayout))
 	}
-	if rng.EndAt != "" {
-		endAt, err := parseLogTime(rng.EndAt)
+	if endRaw != "" {
+		endAt, err := parseLogTime(endRaw)
 		if err != nil {
 			return err
 		}
@@ -609,7 +667,8 @@ func appendKeyword(where *[]string, args *[]any, key string, columns ...string) 
 	*where = append(*where, "AND ("+strings.Join(parts, " OR ")+")")
 }
 
-// ensureFuzzyTimeRange 对模糊搜索做重查询保护：必须显式时间范围，且范围不超过 7 天。
+// ensureFuzzyTimeRange 对模糊搜索做重查询保护：开始与结束时间同时为空时沿用默认近 7 天窗口；
+// 仅传单边边界或显式跨度超过 7 天时返回参数校验错误。
 func ensureFuzzyTimeRange(rng LogTimeRange, fuzzyValues ...string) error {
 	hasFuzzy := false
 	for _, value := range fuzzyValues {
@@ -621,31 +680,37 @@ func ensureFuzzyTimeRange(rng LogTimeRange, fuzzyValues ...string) error {
 	if !hasFuzzy {
 		return nil
 	}
-	if strings.TrimSpace(rng.StartAt) == "" || strings.TrimSpace(rng.EndAt) == "" {
-		return fmt.Errorf("模糊搜索必须同时传 start_at 和 end_at")
+	startRaw := strings.TrimSpace(rng.StartAt)
+	endRaw := strings.TrimSpace(rng.EndAt)
+	if startRaw == "" && endRaw == "" {
+		// 默认回落 [now - 7d, now]，与 appendTimeRange 的默认近 7 天窗口一致。
+		return nil
 	}
-	startAt, err := parseLogTime(rng.StartAt)
+	if startRaw == "" || endRaw == "" {
+		return apperr.NewWithMessage(apperr.CodeCommonInvalidArgument, "模糊搜索需同时提供 start_at 和 end_at，或留空以默认检索近 7 天")
+	}
+	startAt, err := parseLogTime(startRaw)
 	if err != nil {
 		return err
 	}
-	endAt, err := parseLogTime(rng.EndAt)
+	endAt, err := parseLogTime(endRaw)
 	if err != nil {
 		return err
 	}
 	if endAt.Before(startAt) {
-		return fmt.Errorf("end_at 不能早于 start_at")
+		return apperr.NewWithMessage(apperr.CodeCommonInvalidArgument, "end_at 不能早于 start_at")
 	}
 	if endAt.Sub(startAt) > 7*24*time.Hour {
-		return fmt.Errorf("模糊搜索时间范围不能超过 7 天")
+		return apperr.NewWithMessage(apperr.CodeCommonInvalidArgument, "模糊搜索时间范围不能超过 7 天")
 	}
 	return nil
 }
 
 // parseLogTime 解析后台日志查询使用的时间字符串。
 func parseLogTime(value string) (time.Time, error) {
-	parsed, err := time.ParseInLocation("2006-01-02 15:04:05", value, time.Local)
+	parsed, err := time.ParseInLocation("2006-01-02 15:04:05", strings.TrimSpace(value), time.Local)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("时间格式错误，应为 2006-01-02 15:04:05")
+		return time.Time{}, apperr.NewWithMessage(apperr.CodeCommonInvalidArgument, "时间格式错误，应为 2006-01-02 15:04:05")
 	}
 	return parsed, nil
 }

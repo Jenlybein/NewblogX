@@ -4384,16 +4384,24 @@ export interface paths {
                     limit?: number;
                     /** @description 页码 */
                     page?: number;
+                    /** @description 关键词 */
+                    key?: string;
                     /** @description 开始时间 */
                     start_at?: string;
                     /** @description 结束时间 */
                     end_at?: string;
+                    /** @description 日志级别 */
+                    level?: string;
+                    /** @description HTTP 方法 */
+                    method?: string;
                     /** @description 用户 ID */
                     user_id?: string;
                     /** @description IP 地址 */
                     ip?: string;
-                    /** @description 操作名 */
+                    /** @description 操作名（精确匹配） */
                     action_name?: string;
+                    /** @description 操作名（模糊匹配） */
+                    action_name_like?: string;
                     /** @description 目标类型 */
                     target_type?: string;
                     /** @description 目标 ID */
@@ -4500,22 +4508,40 @@ export interface paths {
                     limit?: number;
                     /** @description 页码 */
                     page?: number;
+                    /** @description 关键词 */
+                    key?: string;
                     /** @description 开始时间 */
                     start_at?: string;
                     /** @description 结束时间 */
                     end_at?: string;
                     /** @description 用户 ID */
                     user_id?: string;
-                    /** @description 场景：scoring / metainfo / overwrite / diagnose / search_rewrite / search_answer */
+                    /** @description 场景：scoring / metainfo / overwrite / diagnose / search_rewrite / search_answer / moderation / agent_chat / article_companion / agent_router */
                     scene?: string;
                     /** @description 供应商 */
                     vendor?: string;
-                    /** @description 模型 */
+                    /** @description 模型（精确匹配） */
                     model?: string;
+                    /** @description 模型（子串模糊匹配） */
+                    model_like?: string;
+                    /** @description 请求 ID */
+                    request_id?: string;
+                    /** @description 请求 ID 前缀匹配 */
+                    request_id_prefix?: boolean;
+                    /** @description 链路 ID */
+                    trace_id?: string;
+                    /** @description 链路 ID 前缀匹配 */
+                    trace_id_prefix?: boolean;
+                    /** @description 是否流式调用 */
+                    stream?: boolean;
+                    /** @description 最小耗时（毫秒） */
+                    min_latency_ms?: number;
                     /** @description 是否成功 */
                     success?: boolean;
                     /** @description 错误码 */
                     error_code?: string;
+                    /** @description 错误信息（模糊匹配） */
+                    error_message?: string;
                 };
                 header?: never;
                 path?: never;
@@ -4596,6 +4622,8 @@ export interface paths {
                     limit?: number;
                     /** @description 页码 */
                     page?: number;
+                    /** @description 关键词 */
+                    key?: string;
                     /** @description 开始时间 */
                     start_at?: string;
                     /** @description 结束时间 */
@@ -4610,6 +4638,8 @@ export interface paths {
                     source_table?: string;
                     /** @description 操作类型 */
                     action?: string;
+                    /** @description 目标键（模糊匹配） */
+                    target_key?: string;
                     /** @description 执行结果 */
                     result?: string;
                     /** @description 重试次数 */
@@ -4773,10 +4803,22 @@ export interface paths {
                     page?: number;
                     /** @description 每页条数 */
                     limit?: number;
+                    /** @description 关键词（匹配任务 ID / 源表 / 目标键 / 错误码 / 错误信息） */
+                    key?: string;
                     /** @description Stream 名称 */
                     stream?: string;
                     /** @description 状态：pending 待处理 / resolved 已解决 */
                     status?: string;
+                    /** @description 源表 */
+                    source_table?: string;
+                    /** @description 动作类型 */
+                    action?: string;
+                    /** @description 错误码 */
+                    error_code?: string;
+                    /** @description 开始时间（2006-01-02 15:04:05） */
+                    start_at?: string;
+                    /** @description 结束时间（2006-01-02 15:04:05） */
+                    end_at?: string;
                     /** @description CDC 任务 ID（前缀匹配） */
                     cdc_job_id?: string;
                 };
@@ -4871,6 +4913,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/logs/dead-letter/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 死信详情 */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description 死信 ID */
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["myblogx_internal_kernel.Envelope-internal_analytics_adapter_http_DeadLetterDetailResponse"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/logs/login": {
         parameters: {
             query?: never;
@@ -4886,14 +4967,20 @@ export interface paths {
                     limit?: number;
                     /** @description 页码 */
                     page?: number;
+                    /** @description 关键词 */
+                    key?: string;
                     /** @description 开始时间 */
                     start_at?: string;
                     /** @description 结束时间 */
                     end_at?: string;
+                    /** @description 日志级别 */
+                    level?: string;
                     /** @description 用户 ID */
                     user_id?: string;
                     /** @description IP 地址 */
                     ip?: string;
+                    /** @description 归属地（模糊匹配） */
+                    addr?: string;
                     /** @description 用户名 */
                     username?: string;
                     /** @description 登录方式 */
@@ -4998,6 +5085,8 @@ export interface paths {
                     limit?: number;
                     /** @description 页码 */
                     page?: number;
+                    /** @description 关键词 */
+                    key?: string;
                     /** @description 开始时间 */
                     start_at?: string;
                     /** @description 结束时间 */
@@ -5012,6 +5101,8 @@ export interface paths {
                     source_table?: string;
                     /** @description 操作类型 */
                     action?: string;
+                    /** @description 目标键（模糊匹配） */
+                    target_key?: string;
                     /** @description 执行结果 */
                     result?: string;
                     /** @description 重试次数 */
@@ -5134,6 +5225,14 @@ export interface paths {
                     method?: string;
                     /** @description 请求路径 */
                     path?: string;
+                    /** @description 来源 IP */
+                    ip?: string;
+                    /** @description HTTP 状态码 */
+                    status_code?: number;
+                    /** @description HTTP 状态段：2xx / 3xx / 4xx / 5xx */
+                    status_class?: string;
+                    /** @description 最小耗时（毫秒） */
+                    min_latency_ms?: number;
                     /** @description 用户 ID */
                     user_id?: string;
                     /** @description 请求 ID */
@@ -8960,6 +9059,21 @@ export interface components {
         "internal_analytics_adapter_http.DeadLetterDeleteResultResponse": {
             deleted?: number;
         };
+        "internal_analytics_adapter_http.DeadLetterDetailResponse": {
+            action?: string;
+            cdc_job_id?: string;
+            created_at?: string;
+            error_code?: string;
+            error_msg?: string;
+            id?: string;
+            payload_json?: string;
+            retry_count?: number;
+            source_table?: string;
+            status?: string;
+            stream?: string;
+            target_key?: string;
+            updated_at?: string;
+        };
         "internal_analytics_adapter_http.DeadLetterItemResponse": {
             action?: string;
             cdc_job_id?: string;
@@ -11807,6 +11921,11 @@ export interface components {
         "myblogx_internal_kernel.Envelope-internal_analytics_adapter_http_DeadLetterDeleteResultResponse": {
             code?: number;
             data?: components["schemas"]["internal_analytics_adapter_http.DeadLetterDeleteResultResponse"];
+            msg?: string;
+        };
+        "myblogx_internal_kernel.Envelope-internal_analytics_adapter_http_DeadLetterDetailResponse": {
+            code?: number;
+            data?: components["schemas"]["internal_analytics_adapter_http.DeadLetterDetailResponse"];
             msg?: string;
         };
         "myblogx_internal_kernel.Envelope-internal_analytics_adapter_http_GrowthDataResponse": {

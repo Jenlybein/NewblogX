@@ -53,12 +53,21 @@ type AICallRecord struct {
 type AICallQuery struct {
 	page.PageInfo
 	LogTimeRange
-	UserID    ctype.ID
-	Scene     string
-	Vendor    string
-	Model     string
-	Success   *bool
-	ErrorCode string
+	Key             string
+	UserID          ctype.ID
+	Scene           string
+	Vendor          string
+	Model           string
+	ModelLike       string
+	RequestID       string
+	RequestIDPrefix bool
+	TraceID         string
+	TraceIDPrefix   bool
+	Stream          *bool
+	MinLatencyMS    int
+	Success         *bool
+	ErrorCode       string
+	ErrorMessage    string
 }
 
 // aiCallColumns 是列表与详情共用的列顺序，改这里必须同步改两处 Scan。
@@ -68,9 +77,6 @@ prompt_tokens, completion_tokens, total_tokens, cached_tokens, reasoning_tokens,
 usage_available, latency_ms, error_code, error_message, extra_json`
 
 // ListAICalls 按条件分页查询 AI 调用日志列表。
-//
-// 刻意不加关键词模糊搜索：与其它日志页一致，关键字由前端在当前页内过滤
-// （后端 key 搜索会触发"必须同时给 7 天内时间范围"的保护，用户一点搜索就报错）。
 func ListAICalls(opts Options, query AICallQuery) ([]AICallRecord, int64, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -137,6 +143,9 @@ SELECT %s FROM %s WHERE event_id = ? LIMIT 1`, aiCallColumns, AICallLogTableName
 func buildAIWhere(query AICallQuery) (string, []any, error) {
 	where := []string{"WHERE 1 = 1"}
 	args := make([]any, 0)
+	if err := ensureFuzzyTimeRange(query.LogTimeRange, query.Key, query.ModelLike, query.ErrorMessage); err != nil {
+		return "", nil, err
+	}
 	if err := appendTimeRange(&where, &args, query.LogTimeRange); err != nil {
 		return "", nil, err
 	}
@@ -147,10 +156,23 @@ func buildAIWhere(query AICallQuery) (string, []any, error) {
 	appendEqual(&where, &args, "scene", query.Scene)
 	appendEqual(&where, &args, "vendor", query.Vendor)
 	appendEqual(&where, &args, "model", query.Model)
+	appendLike(&where, &args, "model", query.ModelLike)
+	appendExactOrPrefix(&where, &args, "request_id", query.RequestID, query.RequestIDPrefix)
+	appendExactOrPrefix(&where, &args, "trace_id", query.TraceID, query.TraceIDPrefix)
 	appendEqual(&where, &args, "error_code", query.ErrorCode)
+	appendLike(&where, &args, "error_message", query.ErrorMessage)
+	if query.Stream != nil {
+		where = append(where, "AND stream = ?")
+		args = append(args, boolToUInt8(*query.Stream))
+	}
+	if query.MinLatencyMS > 0 {
+		where = append(where, "AND latency_ms >= ?")
+		args = append(args, query.MinLatencyMS)
+	}
 	if query.Success != nil {
 		where = append(where, "AND success = ?")
 		args = append(args, boolToUInt8(*query.Success))
 	}
+	appendKeyword(&where, &args, query.Key, "message", "scene", "vendor", "model", "error_code", "error_message", "request_id", "trace_id")
 	return strings.Join(where, " "), args, nil
 }

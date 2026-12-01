@@ -1,16 +1,31 @@
 <script setup lang="ts">
 /**
- * 审核 → 关键词风险（`/review/content-filter`）：命中记录与处置（ADR-0032 决策 7 / 票 396、398、399）。
+ * 审核 → 关键词风险（`/review/content-filter`）：单卡精简布局 + 6 列零溢出 + 抽屉闭环处置。
  *
- * 能看、能按文本面 / 状态 / 用户筛、能分页；也能处置四类动作：
- * **删除命中的内容**、**忽略误报**、**封禁账号**（账号禁用）、**禁言账号**（带时长，默认 7 天）。
- *
- * 内容动作按文本面换文案（见 utils/contentFilterRisk.ts 的
- * CONTENT_FILTER_SURFACE_ACTIONS）：昵称 / 简介上是「重置资料」，私信面禁用删除。
- * 账号动作不删内容：内容早已被替换成 `*` 并发布，处罚对象是账号（封禁 / 禁言）。
+ * 内容动作按文本面换文案（见 utils/contentFilterRisk.ts 的 CONTENT_FILTER_SURFACE_ACTIONS）：
+ * 昵称 / 简介为「重置资料」，私信禁用删除；账号动作（禁言 / 封禁）处罚落在账号上。
  */
-import { h, onBeforeUnmount } from 'vue'
-import { NButton, NCard, NDataTable, NDatePicker, NDescriptions, NDescriptionsItem, NDrawer, NDrawerContent, NEmpty, NInput, NInputNumber, NPopconfirm, NSelect, NSpace, NTag, useDialog, useMessage } from 'naive-ui'
+import { computed, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  NButton,
+  NCard,
+  NDataTable,
+  NDatePicker,
+  NDescriptions,
+  NDescriptionsItem,
+  NDrawer,
+  NDrawerContent,
+  NEmpty,
+  NInput,
+  NInputNumber,
+  NPopconfirm,
+  NSelect,
+  NSpace,
+  NTag,
+  useDialog,
+  useMessage,
+} from 'naive-ui'
+import AdminInfoTip from '~/components/admin/AdminInfoTip.vue'
 import { getContentFilterHits, handleContentFilterHit, handleContentFilterHits } from '~/services/admin'
 import type { ContentFilterHitItem, ContentFilterHitSnippet, ContentFilterTopUser } from '~/types/api'
 import {
@@ -33,43 +48,40 @@ import { formatDateTime, shortId } from '~/utils/format'
 const message = useMessage()
 const dialog = useDialog()
 
-// 初始为 true：首屏还没请求时不要先闪一下空态。
 const loading = ref(true)
 const page = ref(1)
 const limit = ref(10)
 const total = ref(0)
 const surface = ref<string | null>(null)
-// 默认只看待处理：风险页的第一用途是"把没看过的看一遍"。
 const status = ref<string | null>('pending')
 const userId = ref('')
-// 命中词（子串）与命中时间范围：排查"某个词打到了谁""那几天发生过什么"。
 const word = ref('')
 const dateRange = ref<[number, number] | null>(null)
 
-/** 毫秒时间戳 → 后端要的 `YYYY-MM-DD`（右边界含当天，由后端 +1 天处理）。 */
 function toDay(ms: number): string {
   const d = new Date(ms)
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
+
 const rows = ref<ContentFilterHitItem[]>([])
-// 详情抽屉：一行命中的全部信息（命中词明细、上下文、处置痕迹、关联内容入口）。
-// 列表里只放得下摘要，处置时最需要的是"这条到底打在哪、上下文长什么样"。
 const detailRow = ref<ContentFilterHitItem | null>(null)
 const detailOpen = ref(false)
+const topUsers = ref<ContentFilterTopUser[]>([])
+const checkedKeys = ref<string[]>([])
+const handling = ref(false)
+const note = ref('')
+const muteDays = ref(CONTENT_FILTER_MUTE_DAYS_DEFAULT)
+
+const surfaceOptions = CONTENT_FILTER_SURFACE_OPTIONS.map(option => ({ ...option }))
+const statusOptions = CONTENT_FILTER_STATUS_OPTIONS.map(option => ({ ...option }))
 
 function openDetail(row: ContentFilterHitItem) {
   detailRow.value = row
   detailOpen.value = true
 }
 
-/**
- * 关联内容入口：按文本面拼到读者站的具体页面。
- *
- * 只给**确有其页**的面：文章 / 合集 / 用户名下的用户主页。评论与私信没有独立
- * 页面，硬拼一个只会 404，所以返回 null（抽屉里仍然显示内容 ID）。
- */
-function contentLink(row: ContentFilterHitItem): { label: string, href: string } | null {
+function contentLink(row: ContentFilterHitItem): { label: string; href: string } | null {
   const id = String(row.content_id || '')
   if (!id) return null
   switch (row.surface) {
@@ -85,27 +97,23 @@ function contentLink(row: ContentFilterHitItem): { label: string, href: string }
       return null
   }
 }
-const topUsers = ref<ContentFilterTopUser[]>([])
-// 批量处置要的选中集合：naive-ui 的 NDataTable 用 checkedRowKeys 回传。
-const checkedKeys = ref<string[]>([])
-const handling = ref(false)
-// 处置备注：同一批共用一个备注（逐条备注只会让审计表更难读）。
-const note = ref('')
-// 禁言天数（票 399）：单条「禁言」用它，后端再做 1–365 的最终校验（缺省 7 天）。
-const muteDays = ref(CONTENT_FILTER_MUTE_DAYS_DEFAULT)
 
-// as const 的选项表要复制成可变数组：NSelect 的 options 是 SelectOption[]，
-// 只读元组直接传会因 readonly 而编译不过。
-const surfaceOptions = CONTENT_FILTER_SURFACE_OPTIONS.map(option => ({ ...option }))
-const statusOptions = CONTENT_FILTER_STATUS_OPTIONS.map(option => ({ ...option }))
+function actionMeta(row: ContentFilterHitItem) {
+  return CONTENT_FILTER_SURFACE_ACTIONS[row.surface] ?? { deleteLabel: '删除内容', deletable: true }
+}
 
-/** 一段上下文：命中词按档位高亮（拦截红底、观察黄底）。 */
+const detailActionMeta = computed(() => (detailRow.value ? actionMeta(detailRow.value) : null))
+
+function hitMarkClass(tier?: string | null) {
+  return tier === 'block' ? 'risk-hit risk-hit--block' : 'risk-hit risk-hit--watch'
+}
+
+/** 列表上下文预览：只取前两条片段，按档位保留拦截红 / 观察黄高亮。 */
 function renderSnippet(tier: string, snippet: ContentFilterHitSnippet) {
-  const meta = contentFilterTierMeta(tier)
   const { before, hit, after } = splitContentFilterSnippet(snippet.text, snippet.start, snippet.end)
-  return h('div', { class: 'text-xs leading-relaxed break-all' }, [
+  return h('div', { class: 'risk-snippet-line' }, [
     before,
-    h('mark', { class: `${meta.highlightClass} rounded px-0.5` }, hit),
+    h('mark', { class: hitMarkClass(tier) }, hit),
     after,
   ])
 }
@@ -113,175 +121,109 @@ function renderSnippet(tier: string, snippet: ContentFilterHitSnippet) {
 const columns = [
   {
     type: 'selection' as const,
+    width: 40,
     disabled: (row: ContentFilterHitItem) => row.status !== 'pending',
   },
   {
-    title: '时间',
-    key: 'created_at',
-    width: 165,
-    render: (row: ContentFilterHitItem) => formatDateTime(row.created_at),
-  },
-  {
-    title: '文本面',
-    key: 'surface',
-    width: 90,
-    render: (row: ContentFilterHitItem) =>
-      h(NTag, { size: 'small', bordered: false, type: 'info' }, {
-        default: () => contentFilterSurfaceLabel(row.surface),
-      }),
-  },
-  {
-    title: '内容',
+    title: '对象与用户',
     key: 'content_id',
-    width: 170,
+    width: 165,
     render: (row: ContentFilterHitItem) =>
-      h('div', null, [
-        h('div', null, `#${shortId(row.content_id)}`),
-        h('div', { class: 'muted text-xs' }, `用户 ${row.user_nickname || shortId(row.user_id)}`),
+      h('div', { class: 'risk-cell-stack' }, [
+        h('div', { class: 'risk-cell-inline' }, [
+          h(NTag, { size: 'tiny', bordered: false, type: 'info' }, {
+            default: () => contentFilterSurfaceLabel(row.surface),
+          }),
+          h('span', { class: 'font-mono text-xs' }, `#${shortId(row.content_id)}`),
+        ]),
+        h('div', { class: 'risk-cell-sub', title: row.user_id }, row.user_nickname || shortId(row.user_id)),
       ]),
   },
   {
-    title: '命中词',
+    title: '命中词与上下文',
     key: 'words',
-    minWidth: 170,
-    render: (row: ContentFilterHitItem) =>
-      h(NSpace, { size: 4, wrap: true }, {
-        default: () =>
-          row.words.map((word) => {
-            const meta = contentFilterTierMeta(word.tier)
-            return h(NTag, { size: 'small', bordered: false, type: meta.type }, {
-              default: () => `${word.word}（${meta.label}·${contentFilterCategoryLabel(word.category)}）`,
-            })
-          }),
-      }),
-  },
-  {
-    title: '上下文（命中词前后 20 字）',
-    key: 'snippets',
-    minWidth: 320,
-    render: (row: ContentFilterHitItem) =>
-      h('div', { class: 'space-y-1' },
-        row.words.flatMap(word => word.snippets.map(snippet => renderSnippet(word.tier, snippet)))),
+    minWidth: 260,
+    render: (row: ContentFilterHitItem) => {
+      const snippets = (row.words || [])
+        .flatMap(w => (w.snippets || []).map(snippet => ({ tier: w.tier, snippet })))
+        .slice(0, 2)
+      return h('div', { class: 'risk-cell-stack' }, [
+        h(NSpace, { size: 4, wrap: true }, {
+          default: () =>
+            (row.words || []).map((w) => {
+              const meta = contentFilterTierMeta(w.tier)
+              return h(NTag, { size: 'tiny', bordered: false, type: meta.type }, {
+                default: () => `${w.word} · ${contentFilterCategoryLabel(w.category)}`,
+              })
+            }),
+        }),
+        ...snippets.map(item => renderSnippet(item.tier, item.snippet)),
+      ])
+    },
   },
   {
     title: '状态',
     key: 'status',
-    width: 110,
+    width: 120,
     render: (row: ContentFilterHitItem) =>
-      h(NTag, { size: 'small', bordered: false, type: contentFilterStatusTagType(row.status) }, {
-        default: () => contentFilterStatusLabel(row.status),
-      }),
-  },
-  { title: '命中处数', key: 'hit_count', width: 95 },
-  {
-    // 处置结果：昵称与用户名是**命中即拒绝**（补丁六），写都没写进去，所以这里
-    // 显示"已拒绝"；其余面是"打星后照存"，显示"已替换"。两句话的差别正是运营
-    // 判断"要不要找这个人"的依据 —— 拒绝说明他在试探，替换说明内容已经在库里了。
-    title: '处置结果',
-    key: 'disposal',
-    width: 130,
-    render: (row: ContentFilterHitItem) =>
-      h(
-        NTag,
-        {
-          size: 'small',
-          bordered: false,
-          type: row.surface === 'nickname' || row.surface === 'username' ? 'error' : 'default',
-        },
-        {
-          default: () => (row.surface === 'nickname' || row.surface === 'username' ? '已拒绝写入' : '已替换'),
-        },
-      ),
+      h('div', { class: 'risk-cell-stack' }, [
+        h(NTag, { size: 'small', bordered: false, type: contentFilterStatusTagType(row.status) }, {
+          default: () => contentFilterStatusLabel(row.status),
+        }),
+        h(
+          'span',
+          { class: 'risk-cell-sub tabular-nums' },
+          `${row.surface === 'nickname' || row.surface === 'username' ? '已拒写入' : '已替换'} · ${row.hit_count} 处`,
+        ),
+      ]),
   },
   {
-    // 处置动作（票 398 / 399）：待处理的行才给按钮；已处置的行显示处理痕迹。
-    // 二次确认放在按钮里（NPopconfirm）—— 删除不可逆、封禁/禁言是账号级处罚。
-    title: '处置',
+    title: '时间',
+    key: 'created_at',
+    width: 145,
+    render: (row: ContentFilterHitItem) =>
+      h('span', { class: 'text-xs tabular-nums' }, formatDateTime(row.created_at)),
+  },
+  {
+    title: '操作',
     key: 'actions',
-    width: 380,
+    width: 130,
     render: (row: ContentFilterHitItem) => {
       if (row.status !== 'pending') {
-        // 处理痕迹：谁、什么备注。已处置的行不给按钮，重复点只会是空操作。
-        const who = row.handler_id ? `管理员 ${shortId(row.handler_id)}` : '已处置'
-        return h('div', { class: 'text-xs muted' }, row.note ? `${who}：${row.note}` : who)
+        return h(
+          NButton,
+          { size: 'tiny', quaternary: true, onClick: () => openDetail(row) },
+          { default: () => '查看' },
+        )
       }
-      const meta = actionMeta(row)
-      return h(NSpace, { size: 6, wrap: true }, {
+      return h(NSpace, { size: 6, wrap: false }, {
         default: () => [
-          h(NPopconfirm, {
-            onPositiveClick: () => handleOne(row, 'delete'),
-          }, {
-            trigger: () => h(NButton, {
-              size: 'tiny',
-              type: 'error',
-              secondary: true,
-              disabled: !meta.deletable || handling.value,
-            }, { default: () => meta.deleteLabel }),
-            default: () =>
-              meta.deletable
-                ? `确认「${meta.deleteLabel}」？原文已被替换成 *，不可恢复。`
-                : '私信没有可删除的内容，请改用「忽略」。',
-          }),
-          h(NPopconfirm, {
-            onPositiveClick: () => handleOne(row, 'ignore'),
-          }, {
-            trigger: () => h(NButton, {
-              size: 'tiny',
-              secondary: true,
-              disabled: handling.value,
-            }, { default: () => '忽略' }),
-            default: () => '确认把这条标记为误报？内容保持原样。',
-          }),
-          // 账号动作：内容保留，处罚落在内容作者账号上。
-          h(NPopconfirm, {
-            onPositiveClick: () => handleOne(row, 'ban'),
-          }, {
-            trigger: () => h(NButton, {
-              size: 'tiny',
-              secondary: true,
-              type: 'error',
-              disabled: handling.value,
-            }, { default: () => '封禁' }),
-            default: () => `确认封禁该用户「${row.user_nickname || shortId(row.user_id)}」？封禁后登录与发布都被拦，且不会自动恢复。`,
-          }),
-          h(NPopconfirm, {
-            onPositiveClick: () => handleOne(row, 'mute'),
-          }, {
-            trigger: () => h(NButton, {
-              size: 'tiny',
-              secondary: true,
-              type: 'warning',
-              disabled: handling.value,
-            }, { default: () => `禁言 ${muteDays.value} 天` }),
-            default: () => `确认禁言该用户「${row.user_nickname || shortId(row.user_id)}」${muteDays.value} 天？账号仍可登录/浏览，发布类动作会被拒，到期自动恢复。`,
-          }),
+          h(
+            NButton,
+            { size: 'tiny', type: 'primary', tertiary: true, onClick: () => openDetail(row) },
+            { default: () => '处置' },
+          ),
+          h(
+            NPopconfirm,
+            { onPositiveClick: () => handleOne(row, 'ignore') },
+            {
+              trigger: () => h(NButton, { size: 'tiny', quaternary: true, disabled: handling.value }, { default: () => '放行' }),
+              default: () => '确认把这条标记为误报并放行？内容将保持原样。',
+            },
+          ),
         ],
       })
     },
   },
-  {
-    // 详情独立成列而不是"点行打开"：这一页有勾选框（批量处置），点行会与勾选冲突。
-    title: '详情',
-    key: 'detail',
-    width: 90,
-    render: (row: ContentFilterHitItem) =>
-      h(
-        NButton,
-        { size: 'tiny', quaternary: true, onClick: () => openDetail(row) },
-        { default: () => '查看' },
-      ),
-  },
 ]
 
+function actionSuccessText(action: 'delete' | 'ignore' | 'ban' | 'mute'): string {
+  if (action === 'delete') return '已删除命中的内容'
+  if (action === 'ignore') return '已放行（标记为误报）'
+  if (action === 'ban') return '账号已封禁（登录与发布都被拦）'
+  return `账号已禁言 ${muteDays.value} 天（到期自动恢复）`
+}
 
-/**
- * 处置一条记录（票 398 / 399）。
- *
- * 二次确认不能省：删除是不可逆的（原文已被替换成 `*`，没有"恢复原文"这条路），
- * 误点一次就把一篇正常文章删了；封禁 / 禁言是账号级处罚，同样先确认。
- * 账号动作的错误文案来自后端（例如天数越界的 user.mute_days_invalid），
- * 这里原样展示，不自己翻译。
- */
 async function handleOne(row: ContentFilterHitItem, action: 'delete' | 'ignore' | 'ban' | 'mute') {
   handling.value = true
   try {
@@ -295,6 +237,10 @@ async function handleOne(row: ContentFilterHitItem, action: 'delete' | 'ignore' 
     } else {
       message.success(actionSuccessText(action))
     }
+    if (detailRow.value?.id === row.id) {
+      detailOpen.value = false
+      detailRow.value = null
+    }
     await refresh()
   } catch (error) {
     message.error(error instanceof Error
@@ -305,20 +251,6 @@ async function handleOne(row: ContentFilterHitItem, action: 'delete' | 'ignore' 
   }
 }
 
-/** 单条处置成功后的提示（账号动作要说清处罚落在账号上、内容保留）。 */
-function actionSuccessText(action: 'delete' | 'ignore' | 'ban' | 'mute'): string {
-  if (action === 'delete') return '已删除命中的内容'
-  if (action === 'ignore') return '已忽略'
-  if (action === 'ban') return '账号已封禁（登录与发布都被拦）'
-  return `账号已禁言 ${muteDays.value} 天（到期自动恢复）`
-}
-
-/**
- * 批量处置：后端返回**逐条结果**，这里按 ok 汇总提示。
- *
- * 不把失败弹成一串错误框：一批里混着私信面（没有可删内容）是常态，
- * 给一句"N 条成功、M 条失败（原因见下）"比连弹三次更好用。
- */
 function handleSelected(action: 'delete' | 'ignore') {
   if (checkedKeys.value.length === 0) {
     message.warning('先勾选要处置的记录')
@@ -327,12 +259,12 @@ function handleSelected(action: 'delete' | 'ignore') {
   const count = checkedKeys.value.length
   const ids = [...checkedKeys.value]
   dialog.warning({
-    title: action === 'delete' ? '确认批量删除内容' : '确认批量忽略',
+    title: action === 'delete' ? '确认批量删除内容' : '确认批量放行',
     content:
       action === 'delete'
         ? `确认删除已选的 ${count} 条命中内容？原文已被替换成 *，删除不可恢复。`
-        : `确认把已选的 ${count} 条记录标记为误报？内容将保持原样。`,
-    positiveText: action === 'delete' ? '确认删除' : '确认忽略',
+        : `确认把已选的 ${count} 条记录标记为误报并放行？内容将保持原样。`,
+    positiveText: action === 'delete' ? '确认删除' : '确认放行',
     negativeText: '取消',
     async onPositiveClick() {
       handling.value = true
@@ -359,11 +291,6 @@ function handleSelected(action: 'delete' | 'ignore') {
   })
 }
 
-/** 某个面的删除按钮文案与是否可用（昵称 / 简介是"重置资料"，私信禁删）。 */
-function actionMeta(row: ContentFilterHitItem) {
-  return CONTENT_FILTER_SURFACE_ACTIONS[row.surface] ?? { deleteLabel: '删除内容', deletable: true }
-}
-
 let refreshSeq = 0
 let filterTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -374,7 +301,6 @@ async function refresh() {
     const data = await getContentFilterHits({
       page: page.value,
       limit: limit.value,
-      // 空串 / null 一律不传：后端把"不筛"与"筛一个空值"当成两件事。
       surface: surface.value || undefined,
       status: status.value || undefined,
       user_id: userId.value.trim() || undefined,
@@ -393,7 +319,6 @@ async function refresh() {
   }
 }
 
-/** 点 Top 榜里的某个用户 = 按该用户筛选；再点一次同一人取消筛选。 */
 function filterByUser(user: ContentFilterTopUser) {
   userId.value = userId.value === user.user_id ? '' : user.user_id
 }
@@ -409,7 +334,11 @@ function resetFilters() {
   word.value = ''
   dateRange.value = null
   checkedKeys.value = []
-  page.value = 1
+  if (page.value !== 1) {
+    page.value = 1
+    return
+  }
+  void refresh()
 }
 
 function applyFilterChange() {
@@ -421,7 +350,6 @@ function applyFilterChange() {
   void refresh()
 }
 
-// 翻页只重取；改筛选回到第一页（否则会停在一个空页上）。
 watch([page, limit], () => {
   checkedKeys.value = []
   void refresh()
@@ -443,123 +371,137 @@ onMounted(refresh)
 </script>
 
 <template>
-  <NSpace vertical :size="20">
-    <NCard class="admin-card" title="命中用户 Top">
-      <p class="muted m-0 mb-3">最近 90 天命中处数最多的用户。点一下按该用户筛选，再点一次取消。</p>
-      <NEmpty v-if="topUsers.length === 0" description="最近 90 天没有命中记录" />
-      <NSpace v-else :size="8">
+  <NCard class="admin-card">
+    <template #header>
+      <div class="risk-head">
+        <div class="risk-head__title-line">
+          <span class="risk-head__title">关键词风险</span>
+          <AdminInfoTip
+            label="关键词风险处置规则"
+            :max-width="340"
+            text="删除不可逆（原文已被替换为 *）；昵称/简介的「重置资料」会重置昵称并清空简介；私信无删除入口只能放行。封禁立即禁用账号且不自动恢复；禁言仅拦发布动作，到期自动恢复。命中词与上下文不外泄到公开端点。"
+          />
+          <NTag size="small" :bordered="false" class="tabular-nums">共 {{ total }} 条</NTag>
+        </div>
+        <NButton size="small" secondary :loading="loading" @click="refresh">刷新</NButton>
+      </div>
+    </template>
+
+    <!-- 近 90 天高频命中用户轻芯片条 -->
+    <div v-if="topUsers.length > 0" class="risk-top-users" data-role="risk-top-users">
+      <span class="risk-top-users__label">高频用户</span>
+      <div class="risk-top-users__chips">
         <NButton
           v-for="user in topUsers"
           :key="user.user_id"
-          size="small"
+          size="tiny"
           secondary
+          round
           :type="userId === user.user_id ? 'primary' : 'default'"
-          @click="filterByUser(user)">
+          @click="filterByUser(user)"
+        >
           {{ user.user_nickname || shortId(user.user_id) }} · {{ user.hit_count }} 处
         </NButton>
-      </NSpace>
-    </NCard>
-
-    <NCard class="admin-card">
-      <div class="admin-toolbar">
-        <NSelect
-          v-model:value="surface"
-          :options="surfaceOptions"
-          clearable
-          placeholder="全部文本面"
-          class="w-full md:w-48" />
-        <NSelect
-          v-model:value="status"
-          :options="statusOptions"
-          clearable
-          placeholder="全部状态"
-          class="w-full md:w-48" />
-        <NInput v-model:value="userId" placeholder="按用户 ID 筛选" clearable class="w-full md:w-44" />
-        <NInput v-model:value="word" placeholder="按命中词筛选" clearable class="w-full md:w-40" data-role="risk-word" />
-        <NDatePicker v-model:value="dateRange" type="daterange" clearable data-role="risk-date-range" />
-        <NButton secondary @click="resetFilters">重置筛选</NButton>
-        <NButton secondary :loading="loading" @click="refresh">刷新</NButton>
       </div>
-    </NCard>
+    </div>
 
-    <NCard class="admin-card" title="批量处置">
-      <p class="muted m-0 mb-3">
-        勾选上方「待处理」的行后选择动作。备注会写到每条命中记录上（最多 200 字），
-        用于事后追溯。
-      </p>
-      <div class="admin-toolbar">
-        <NInput
-          v-model:value="note"
-          placeholder="处置备注（可选）"
-          maxlength="200"
-          show-count
-          class="w-full md:w-72" />
-        <!-- 禁言天数（票 399）：单条「禁言」按钮用它；缺省 7 天，范围 1–365。 -->
-        <span class="muted text-xs">禁言天数</span>
-        <NInputNumber
-          v-model:value="muteDays"
-          :min="CONTENT_FILTER_MUTE_DAYS_MIN"
-          :max="CONTENT_FILTER_MUTE_DAYS_MAX"
-          :step="1"
-          class="w-28" />
-        <span class="muted text-xs tabular-nums">已选 {{ checkedKeys.length }} 条</span>
-        <NButton
-          type="error"
-          secondary
-          :disabled="checkedKeys.length === 0 || handling"
-          :loading="handling"
-          @click="handleSelected('delete')">
+    <!-- 紧凑筛选栏 -->
+    <div class="risk-filters">
+      <NSelect
+        v-model:value="status"
+        :options="statusOptions"
+        size="small"
+        clearable
+        placeholder="全部状态"
+        class="risk-filter-select"
+      />
+      <NSelect
+        v-model:value="surface"
+        :options="surfaceOptions"
+        size="small"
+        clearable
+        placeholder="全部文本面"
+        class="risk-filter-select"
+      />
+      <NInput
+        v-model:value="word"
+        size="small"
+        placeholder="按命中词筛选"
+        clearable
+        class="risk-filter-input"
+        data-role="risk-word"
+      />
+      <NInput
+        v-model:value="userId"
+        size="small"
+        placeholder="按用户 ID 筛选"
+        clearable
+        class="risk-filter-input"
+      />
+      <NDatePicker
+        v-model:value="dateRange"
+        size="small"
+        type="daterange"
+        clearable
+        class="risk-date-picker"
+        data-role="risk-date-range"
+      />
+      <NButton size="small" quaternary @click="resetFilters">重置</NButton>
+    </div>
+
+    <!-- 上下文批量处置条：仅在勾选待处理行时出现 -->
+    <div v-if="checkedKeys.length > 0" class="risk-batch-bar" data-role="risk-batch-bar">
+      <span class="risk-batch-bar__count tabular-nums">已选 {{ checkedKeys.length }} 条</span>
+      <NInput
+        v-model:value="note"
+        size="small"
+        placeholder="批量处置备注（可选，最多 200 字）"
+        maxlength="200"
+        class="risk-batch-bar__note"
+      />
+      <NSpace :size="8">
+        <NButton size="small" type="error" secondary :loading="handling" @click="handleSelected('delete')">
           删除内容
         </NButton>
-        <NButton
-          secondary
-          :disabled="checkedKeys.length === 0 || handling"
-          :loading="handling"
-          @click="handleSelected('ignore')">
-          忽略
+        <NButton size="small" secondary :loading="handling" @click="handleSelected('ignore')">
+          放行
         </NButton>
-      </div>
-    </NCard>
+        <NButton size="small" quaternary :disabled="handling" @click="checkedKeys = []">取消选择</NButton>
+      </NSpace>
+    </div>
 
-    <NCard class="admin-card" title="命中记录">
-      <!-- 空列表是正常读面，不是错误：给空态，不弹"加载失败"。 -->
-      <NEmpty
-        v-if="!loading && rows.length === 0"
-        class="py-10"
-        description="没有符合条件的命中记录" />
-      <NDataTable
-        v-else
-        v-model:checked-row-keys="checkedKeys"
-        :row-key="(row: ContentFilterHitItem) => row.id"
-        :columns="columns"
-        :data="rows"
-        :loading="loading"
-        :scroll-x="1400"
-        :pagination="{
-          page,
-          pageSize: limit,
-          itemCount: total,
-          showSizePicker: true,
-          pageSizes: [10, 20, 50],
-          onUpdatePage: (next: number) => (page = next),
-          onUpdatePageSize: (size: number) => {
-            limit = size
-            page = 1
-          },
-        }"
-        :bordered="false" />
-    </NCard>
+    <NEmpty
+      v-if="!loading && rows.length === 0"
+      class="py-10"
+      description="没有符合条件的命中记录"
+    />
+    <NDataTable
+      v-else
+      v-model:checked-row-keys="checkedKeys"
+      :row-key="(row: ContentFilterHitItem) => row.id"
+      :columns="columns"
+      :data="rows"
+      :loading="loading"
+      :scroll-x="860"
+      :pagination="{
+        page,
+        pageSize: limit,
+        itemCount: total,
+        showSizePicker: true,
+        pageSizes: [10, 20, 50],
+        onUpdatePage: (next: number) => (page = next),
+        onUpdatePageSize: (size: number) => {
+          limit = size
+          page = 1
+        },
+      }"
+      :bordered="false"
+    />
+  </NCard>
 
-    <p class="muted m-0 text-xs">
-      删除不可逆：原文已被替换成等长 <code>*</code>，没有「恢复原文」这条路。昵称 / 简介上的「重置资料」会把昵称改成
-      「问题昵称 + 用户 ID 末 4 位」并清空简介；私信没有可删内容，只能用「忽略」。封禁 = 账号禁用（登录与发布都被拦，
-      不会自动恢复）；禁言只拦发布类动作，到期自动恢复，也可在账号管理页提前解除。命中词与上下文不外泄到任何公开端点。
-    </p>
-  </NSpace>
-
-  <!-- 详情抽屉：把"这条命中到底打在什么上下文、后来怎么处置的"一次说清。 -->
-  <NDrawer v-model:show="detailOpen" placement="right" style="width: min(520px, 100vw)">
-    <NDrawerContent v-if="detailRow" title="命中详情" closable>
+  <!-- 右侧详情与闭环处置抽屉 -->
+  <NDrawer v-model:show="detailOpen" placement="right" style="width: min(560px, 100vw)">
+    <NDrawerContent v-if="detailRow" title="命中详情与处置" closable>
       <NDescriptions :column="1" label-placement="left" bordered size="small">
         <NDescriptionsItem label="时间">
           {{ formatDateTime(String(detailRow.created_at || '')) }}
@@ -568,73 +510,344 @@ onMounted(refresh)
           {{ contentFilterSurfaceLabel(detailRow.surface) }}
         </NDescriptionsItem>
         <NDescriptionsItem label="用户">
-          {{ detailRow.user_nickname || '（无昵称）' }} · {{ detailRow.user_id }}
+          {{ detailRow.user_nickname || '（无昵称）' }} · <span class="font-mono text-xs">{{ detailRow.user_id }}</span>
         </NDescriptionsItem>
         <NDescriptionsItem label="内容 ID">
-          {{ detailRow.content_id || '-' }}
+          <span class="font-mono text-xs">{{ detailRow.content_id || '-' }}</span>
         </NDescriptionsItem>
         <NDescriptionsItem label="命中处数">
           {{ detailRow.hit_count }}
         </NDescriptionsItem>
         <NDescriptionsItem label="状态">
-          {{ contentFilterStatusLabel(detailRow.status) }}
+          <NTag size="small" :bordered="false" :type="contentFilterStatusTagType(detailRow.status)">
+            {{ contentFilterStatusLabel(detailRow.status) }}
+          </NTag>
         </NDescriptionsItem>
-        <NDescriptionsItem label="处置结果">
+        <NDescriptionsItem label="落库结果">
           {{ detailRow.surface === 'nickname' || detailRow.surface === 'username' ? '改名被拒（未写入）' : '文本已打星入库' }}
         </NDescriptionsItem>
         <NDescriptionsItem label="处置痕迹">
           <template v-if="detailRow.handled_at">
             {{ detailRow.handler_id ? `管理员 ${shortId(detailRow.handler_id)}` : '已处置' }}
             · {{ formatDateTime(String(detailRow.handled_at)) }}
-            <template v-if="detailRow.note">
-              ：{{ detailRow.note }}
-            </template>
+            <template v-if="detailRow.note">：{{ detailRow.note }}</template>
           </template>
-          <template v-else>
-            未处置
-          </template>
+          <template v-else>未处置</template>
         </NDescriptionsItem>
       </NDescriptions>
 
-      <NSpace class="mt-4" :size="8" align="center">
+      <div class="mt-3">
         <a
           v-if="contentLink(detailRow)"
           :href="contentLink(detailRow)!.href"
           target="_blank"
           rel="noopener noreferrer"
-          class="text-sm">
+          class="risk-drawer__link"
+        >
           {{ contentLink(detailRow)!.label }} ↗
         </a>
         <span v-else class="text-xs muted">该文本面没有独立页面（评论 / 私信）</span>
-      </NSpace>
+      </div>
 
-      <h4 class="mt-4 mb-2">
-        命中词（{{ (detailRow.words || []).length }}）
+      <h4 class="risk-drawer__section-title">
+        命中词明细（{{ (detailRow.words || []).length }}）
       </h4>
-      <div v-for="hitWord in detailRow.words || []" :key="hitWord.word" class="mb-3">
+      <div v-for="hitWord in detailRow.words || []" :key="hitWord.word" class="risk-drawer__word-block">
         <NSpace :size="6" align="center">
-          <NTag size="small" :type="hitWord.tier === 'block' ? 'error' : 'warning'">
+          <NTag size="small" :type="contentFilterTierMeta(hitWord.tier).type">
             {{ hitWord.word }}
           </NTag>
-          <span class="text-xs muted">{{ hitWord.tier === 'block' ? '拦截词' : '观察词' }} · {{ contentFilterCategoryLabel(hitWord.category) }}</span>
+          <span class="text-xs muted">
+            {{ contentFilterTierMeta(hitWord.tier).label }} · {{ contentFilterCategoryLabel(hitWord.category) }}
+          </span>
         </NSpace>
-        <div v-for="(snippet, i) in hitWord.snippets || []" :key="i" class="mt-1 text-xs muted break-all">
-          <template v-for="(parts, partIdx) in [splitContentFilterSnippet(snippet.text || '', snippet.start ?? 0, snippet.end ?? 0)]" :key="partIdx">
-            …{{ parts.before }}<mark class="risk-hit">{{ parts.hit }}</mark>{{ parts.after }}…
+        <div
+          v-for="(snippet, i) in hitWord.snippets || []"
+          :key="i"
+          class="risk-drawer__snippet"
+        >
+          <template
+            v-for="(parts, partIdx) in [splitContentFilterSnippet(snippet.text || '', snippet.start ?? 0, snippet.end ?? 0)]"
+            :key="partIdx"
+          >
+            …{{ parts.before }}<mark :class="hitMarkClass(hitWord.tier)">{{ parts.hit }}</mark>{{ parts.after }}…
           </template>
         </div>
       </div>
+
+      <!-- 待处理记录：在抽屉内直接填写备注与禁言天数 -->
+      <div v-if="detailRow.status === 'pending'" class="risk-drawer__disposal">
+        <h4 class="risk-drawer__section-title">处置参数</h4>
+        <div class="risk-drawer__inputs">
+          <NInput
+            v-model:value="note"
+            size="small"
+            placeholder="处置备注（可选，最多 200 字，用于事后追溯）"
+            maxlength="200"
+            show-count
+          />
+          <div class="risk-drawer__mute-row">
+            <span class="text-xs muted">禁言天数（1–365 天）</span>
+            <NInputNumber
+              v-model:value="muteDays"
+              size="small"
+              :min="CONTENT_FILTER_MUTE_DAYS_MIN"
+              :max="CONTENT_FILTER_MUTE_DAYS_MAX"
+              :step="1"
+              class="w-28"
+            />
+          </div>
+        </div>
+      </div>
+
+      <template v-if="detailRow.status === 'pending' && detailActionMeta" #footer>
+        <div class="risk-drawer__footer">
+          <NPopconfirm @positive-click="handleOne(detailRow, 'ignore')">
+            <template #trigger>
+              <NButton size="small" secondary :disabled="handling">放行</NButton>
+            </template>
+            确认把这条标记为误报并放行？内容将保持原样。
+          </NPopconfirm>
+
+          <NPopconfirm @positive-click="handleOne(detailRow, 'delete')">
+            <template #trigger>
+              <NButton
+                size="small"
+                type="error"
+                secondary
+                :disabled="!detailActionMeta.deletable || handling"
+              >
+                {{ detailActionMeta.deleteLabel }}
+              </NButton>
+            </template>
+            {{
+              detailActionMeta.deletable
+                ? `确认「${detailActionMeta.deleteLabel}」？原文已被替换成 *，不可恢复。`
+                : '私信没有可删除的内容，请改用「放行」。'
+            }}
+          </NPopconfirm>
+
+          <NPopconfirm @positive-click="handleOne(detailRow, 'mute')">
+            <template #trigger>
+              <NButton size="small" type="warning" secondary :disabled="handling">
+                禁言 {{ muteDays }} 天
+              </NButton>
+            </template>
+            确认禁言该用户「{{ detailRow.user_nickname || shortId(detailRow.user_id) }}」{{ muteDays }} 天？到期自动恢复。
+          </NPopconfirm>
+
+          <NPopconfirm @positive-click="handleOne(detailRow, 'ban')">
+            <template #trigger>
+              <NButton size="small" type="error" :disabled="handling">封禁</NButton>
+            </template>
+            确认封禁该用户「{{ detailRow.user_nickname || shortId(detailRow.user_id) }}」？封禁后登录与发布都被拦且不自动恢复。
+          </NPopconfirm>
+        </div>
+      </template>
     </NDrawerContent>
   </NDrawer>
 </template>
 
 <style scoped>
-/* 命中词在上下文里高亮：一眼看到打的是哪几个字，而不是自己数位置。 */
+.risk-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.risk-head__title-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.risk-head__title {
+  color: var(--color-ink);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.risk-top-users {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.875rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--color-line-faint);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-subtle);
+}
+
+.risk-top-users__label {
+  color: var(--color-ink-muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.risk-top-users__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.risk-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.875rem;
+}
+
+.risk-filter-select {
+  width: 132px;
+  max-width: 100%;
+}
+
+.risk-filter-input {
+  width: 148px;
+  max-width: 100%;
+}
+
+.risk-date-picker {
+  width: 240px;
+  max-width: 100%;
+}
+
+.risk-batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.625rem;
+  margin-bottom: 0.875rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-subtle);
+}
+
+.risk-batch-bar__count {
+  color: var(--color-ink);
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+
+.risk-batch-bar__note {
+  width: 260px;
+  max-width: 100%;
+}
+
+.risk-cell-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.risk-cell-inline {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.risk-cell-sub {
+  color: var(--color-ink-muted);
+  font-size: 0.75rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.risk-snippet-line {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--color-ink-muted);
+  font-size: 0.75rem;
+  line-height: 1.45;
+  word-break: break-all;
+}
+
+/* 保留拦截词(红)与观察词(黄)双档区分。 */
 .risk-hit {
+  padding: 0 2px;
+  border-radius: 3px;
+}
+
+.risk-hit--block {
   background: var(--color-danger-soft);
-  color: inherit;
-  padding: 0 1px;
+  color: var(--color-danger-ink);
+}
+
+.risk-hit--watch {
+  background: var(--color-highlight);
+  color: var(--color-ink);
+}
+
+.risk-drawer__link {
+  color: var(--color-link);
+  font-size: 0.8125rem;
+  text-decoration: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .risk-drawer__link:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}
+
+.risk-drawer__section-title {
+  margin: 1rem 0 0.5rem;
+  color: var(--color-ink);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.risk-drawer__word-block {
+  margin-bottom: 0.75rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--color-line-faint);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-subtle);
+}
+
+.risk-drawer__snippet {
+  margin-top: 0.375rem;
+  color: var(--color-ink-muted);
+  font-size: 0.75rem;
+  line-height: 1.55;
+  word-break: break-all;
+}
+
+.risk-drawer__disposal {
+  margin-top: 1rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--color-line-faint);
+}
+
+.risk-drawer__inputs {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+
+.risk-drawer__mute-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.risk-drawer__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
 }
 </style>
-
-

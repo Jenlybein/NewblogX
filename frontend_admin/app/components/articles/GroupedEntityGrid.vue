@@ -27,7 +27,7 @@ import { MOTION_EXPRESSIVE_MS } from '~/utils/motion'
  */
 import { computed, ref, watch } from 'vue'
 import { NButton, NSwitch } from 'naive-ui'
-import { IconChevronDown, IconChevronRight, IconGripVertical, IconPencil, IconTrash } from '@tabler/icons-vue'
+import { IconChevronDown, IconGripVertical, IconPencil, IconTrash } from '@tabler/icons-vue'
 import { VueDraggable } from 'vue-draggable-plus'
 import { resolveCollectionCover } from '~/utils/collectionAdmin'
 
@@ -167,8 +167,11 @@ function onDrop() {
           :data-role="`${kind}-group-collapse-ungrouped`"
           @mousedown.stop
           @click.stop="toggleCollapsed(UNGROUPED_KEY)">
-          <IconChevronDown v-if="!isCollapsed(UNGROUPED_KEY)" :size="14" aria-hidden="true" />
-          <IconChevronRight v-else :size="14" aria-hidden="true" />
+          <IconChevronDown
+            :size="14"
+            class="grouped-grid__chevron"
+            :class="{ 'grouped-grid__chevron--collapsed': isCollapsed(UNGROUPED_KEY) }"
+            aria-hidden="true" />
         </button>
         <span class="grouped-grid__title">未分组</span>
         <span class="grouped-grid__count">{{ localUngrouped.length }} 个</span>
@@ -177,16 +180,17 @@ function onDrop() {
 
       <!-- 未分组也要跟着收起：拖动分组标题时如果它还铺着，
            屏幕上一半是卡片，"拖到哪儿了"又看不出来了。 -->
-      <VueDraggable
-        v-show="!draggingGroup && !isCollapsed(UNGROUPED_KEY)"
-        :id="cardsPanelId(UNGROUPED_KEY)"
-        v-model="localUngrouped"
-        class="entity-tile-grid"
-        :animation="MOTION_EXPRESSIVE_MS.dragSettle"
-        group="grouped-cards"
-        ghost-class="entity-tile--ghost"
-        :data-role="`${kind}-ungrouped-cards`"
-        @end="onDrop">
+      <Transition name="grouped-collapse">
+        <VueDraggable
+          v-show="!draggingGroup && !isCollapsed(UNGROUPED_KEY)"
+          :id="cardsPanelId(UNGROUPED_KEY)"
+          v-model="localUngrouped"
+          class="entity-tile-grid"
+          :animation="MOTION_EXPRESSIVE_MS.dragSettle"
+          group="grouped-cards"
+          ghost-class="entity-tile--ghost"
+          :data-role="`${kind}-ungrouped-cards`"
+          @end="onDrop">
         <article
           v-for="item in localUngrouped"
           :key="item.id"
@@ -234,6 +238,7 @@ function onDrop() {
           </div>
         </article>
       </VueDraggable>
+      </Transition>
     </section>
 
     <!-- 分组标题之间可拖动换序：整条标题栏都是把手（grip 只是视觉提示）。 -->
@@ -263,8 +268,11 @@ function onDrop() {
             :data-role="`group-collapse-${group.id}`"
             @mousedown.stop
             @click.stop="toggleCollapsed(group.id)">
-            <IconChevronDown v-if="!isCollapsed(group.id)" :size="14" aria-hidden="true" />
-            <IconChevronRight v-else :size="14" aria-hidden="true" />
+            <IconChevronDown
+              :size="14"
+              class="grouped-grid__chevron"
+              :class="{ 'grouped-grid__chevron--collapsed': isCollapsed(group.id) }"
+              aria-hidden="true" />
           </button>
           <span class="grouped-grid__grip" aria-hidden="true"><IconGripVertical :size="16" /></span>
           <h3 class="grouped-grid__title">{{ group.title }}</h3>
@@ -285,16 +293,18 @@ function onDrop() {
         </header>
 
         <!-- 拖动分组标题时收起内容：只留一条标题，拖动目标一目了然。 -->
-        <VueDraggable
-          v-show="!draggingGroup && !isCollapsed(group.id)"
-          :id="cardsPanelId(group.id)"
-          v-model="group.items"
-          class="entity-tile-grid"
-          :animation="MOTION_EXPRESSIVE_MS.dragSettle"
-          group="grouped-cards"
-          ghost-class="entity-tile--ghost"
-          :data-role="`${kind}-group-cards-${group.id}`"
-          @end="onDrop">
+        <Transition name="grouped-collapse">
+          <VueDraggable
+            v-show="!draggingGroup && !isCollapsed(group.id)"
+            :id="cardsPanelId(group.id)"
+            v-model="group.items"
+            class="entity-tile-grid"
+            :class="{ 'entity-tile-grid--empty': !group.items.length }"
+            :animation="MOTION_EXPRESSIVE_MS.dragSettle"
+            group="grouped-cards"
+            ghost-class="entity-tile--ghost"
+            :data-role="`${kind}-group-cards-${group.id}`"
+            @end="onDrop">
           <article
             v-for="item in group.items"
             :key="item.id"
@@ -342,6 +352,7 @@ function onDrop() {
             </div>
           </article>
         </VueDraggable>
+        </Transition>
 
         <p v-if="!group.items.length && !draggingGroup && !isCollapsed(group.id)" class="admin-hint grouped-grid__empty" :data-role="`group-empty-${group.id}`">
           把{{ label }}拖到这条标题上，就能放进这个分组。
@@ -355,3 +366,46 @@ function onDrop() {
     </div>
   </div>
 </template>
+
+<style scoped>
+.grouped-grid__chevron {
+  transition: transform var(--motion-fast) var(--motion-ease);
+}
+
+.grouped-grid__chevron--collapsed {
+  transform: rotate(-90deg);
+}
+
+.entity-tile-grid--empty {
+  min-height: 72px;
+  border: 1px dashed var(--color-line);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-subtle);
+}
+
+.grouped-collapse-enter-active,
+.grouped-collapse-leave-active {
+  transition:
+    opacity var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
+}
+
+.grouped-collapse-enter-from,
+.grouped-collapse-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .grouped-grid__chevron,
+  .grouped-collapse-enter-active,
+  .grouped-collapse-leave-active {
+    transition-duration: 0ms;
+  }
+
+  .grouped-collapse-enter-from,
+  .grouped-collapse-leave-to {
+    transform: none;
+  }
+}
+</style>

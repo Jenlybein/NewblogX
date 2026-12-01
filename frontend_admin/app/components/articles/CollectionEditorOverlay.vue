@@ -12,9 +12,9 @@
  */
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { NButton, NForm, NFormItem, NInput, NSpace, NSwitch, NTag, useMessage } from "naive-ui";
+import AdminInfoTip from "~/components/admin/AdminInfoTip.vue";
 import ImageCropDialog from "~/components/media/ImageCropDialog.vue";
 import OutlineTreeEditor from "~/components/articles/OutlineTreeEditor.vue";
-import type { CollectionCardItem } from "~/components/articles/CollectionCardGrid.vue";
 import { useImageCropUpload } from "~/composables/useImageCropUpload";
 import {
   composeAdminEntity,
@@ -38,6 +38,7 @@ import {
   buildCollectionUpdatePayload,
   resolveCollectionCover,
   validateCollectionForm,
+  type CollectionCardItem,
 } from "~/utils/collectionAdmin";
 
 const props = defineProps<{
@@ -330,121 +331,197 @@ async function save() {
 </script>
 
 <template>
-  <div v-if="props.show" class="collection-overlay" :data-role="`${kind}-editor`">
-    <button type="button" class="collection-overlay__scrim" tabindex="-1" aria-label="关闭" @click="close" />
+  <Transition name="collection-overlay-fade">
+    <div v-if="props.show" class="collection-overlay" :data-role="`${kind}-editor`">
+      <button type="button" class="collection-overlay__scrim" tabindex="-1" aria-label="关闭" @click="close" />
 
-    <div class="collection-overlay__pair" :class="{ 'collection-overlay__pair--tree': outlineOpen }">
-      <section class="collection-overlay__card" role="dialog" aria-modal="true" :aria-label="`${entityId ? '编辑' : '新建'}${label}`">
-        <header class="collection-overlay__head">
-          <div class="collection-overlay__heading">
-            <h2 class="collection-overlay__title">{{ entityId ? `编辑${label}` : `新建${label}` }}</h2>
-            <p class="collection-overlay__subtitle">
-              标题、描述与封面决定读者在列表里看到的样子；<template v-if="outlineOpen">右侧目录树决定点进去读什么。</template><template v-else>点「编排目录树」再安排点进去读什么。</template>
-            </p>
-          </div>
-          <div class="collection-overlay__head-actions">
-            <NButton
-              size="small"
-              secondary
-              data-role="collection-editor-outline-toggle"
-              :aria-expanded="outlineOpen"
-              :disabled="!entityId"
-              @click="outlineOpen = !outlineOpen">
-              {{ outlineOpen ? "收起目录树" : "编排目录树" }}
-            </NButton>
-            <NTag v-if="entityId" size="small" data-role="collection-editor-id">{{ entityId }}</NTag>
-          </div>
-        </header>
-
-        <NForm label-placement="top" :disabled="saving" class="collection-overlay__form">
-          <div class="collection-overlay__split">
-            <div class="collection-overlay__cover">
-              <div class="collection-overlay__cover-preview">
-                <img v-if="coverPreview" :src="coverPreview" alt="" >
-                <span v-else class="admin-hint">未上传时读者侧回退到首篇封面</span>
+      <div class="collection-overlay__pair" :class="{ 'collection-overlay__pair--tree': outlineOpen }">
+        <section class="collection-overlay__card" role="dialog" aria-modal="true" :aria-label="`${entityId ? '编辑' : '新建'}${label}`">
+          <header class="collection-overlay__head">
+            <div class="collection-overlay__heading">
+              <div class="collection-overlay__title-row">
+                <h2 class="collection-overlay__title">{{ entityId ? `编辑${label}` : `新建${label}` }}</h2>
+                <AdminInfoTip
+                  text="标题、描述与封面决定读者列表呈现；目录树决定点进去阅读的章节与文章顺序。保存会把左侧字段与右侧目录树一次提交。"
+                  :label="`${label}编辑说明`" />
               </div>
-              <NSpace :size="8">
-                <NButton size="small" :disabled="coverUploading" @click="openCoverPicker">
-                  {{ coverPreview ? "换一张" : "选择图片" }}
-                </NButton>
-                <NButton v-if="form.cover" size="small" tertiary type="error" @click="removeCover">移除</NButton>
-              </NSpace>
-              <p class="admin-hint collection-overlay__cover-hint">{{ coverStage || "固定 16:9，上传时会按比例定形。" }}</p>
             </div>
-
-            <div class="collection-overlay__fields">
-              <NFormItem label="标题" :feedback="errors.title ?? undefined" :validation-status="errors.title ? 'error' : undefined">
-                <NInput v-model:value="form.title" :maxlength="TITLE_MAX" show-count />
-              </NFormItem>
-              <NFormItem label="描述" :feedback="errors.description ?? undefined" :validation-status="errors.description ? 'error' : undefined">
-                <NInput
-                  v-model:value="form.description"
-                  type="textarea"
-                  :autosize="{ minRows: 4, maxRows: 7 }"
-                  :maxlength="DESCRIPTION_MAX"
-                  show-count />
-              </NFormItem>
+            <div class="collection-overlay__head-actions">
+              <NButton
+                size="small"
+                secondary
+                data-role="collection-editor-outline-toggle"
+                :aria-expanded="outlineOpen"
+                :disabled="!entityId"
+                @click="outlineOpen = !outlineOpen">
+                {{ outlineOpen ? "收起目录树" : "编排目录树" }}
+              </NButton>
+              <NTag v-if="entityId" size="small" data-role="collection-editor-id">{{ entityId }}</NTag>
             </div>
-          </div>
-
-          <div class="collection-overlay__switch-row">
-            <div class="collection-overlay__switch-copy">
-              <p class="collection-overlay__switch-title">展示给读者</p>
-              <p class="admin-hint">关闭后读者侧不再可见，内容与目录树都会保留。</p>
-            </div>
-            <NSwitch v-model:value="form.displayed" />
-          </div>
-        </NForm>
-
-        <footer class="collection-overlay__foot">
-          <p class="admin-hint collection-overlay__foot-hint">保存会把左侧字段与右侧目录树一次提交。</p>
-          <NSpace>
-            <NButton @click="close">关闭</NButton>
-            <NButton type="primary" :loading="saving" data-role="collection-editor-save" @click="save">
-              {{ entityId ? "保存修改" : `创建${label}` }}
-            </NButton>
-          </NSpace>
-        </footer>
-
-        <input
-          ref="coverFileInput"
-          type="file"
-          accept="image/*"
-          class="collection-overlay__file"
-          @change="onCoverFileChange" >
-      </section>
-
-      <!-- 右栏：目录树（默认收起，由头部「编排目录树」展开）。
-           树本身没有保存按钮（embedded），改名 / 拖动 / 删除 / 清理失效 / 批量收录
-           都在这里做，最后由「保存修改」一次提交。
-           v-show 而非 v-if：收起时组件必须仍挂载，否则保存会误判成空树（见 outlineOpen 注释）。 -->
-      <aside v-show="outlineOpen" class="collection-overlay__drawer" :data-role="`${kind}-editor-drawer`">
-        <div class="collection-overlay__drawer-inner">
-          <header class="collection-overlay__drawer-head">
-            <div>
-              <h2 class="collection-overlay__title">目录树</h2>
-            </div>
-            <p class="admin-hint collection-overlay__drawer-hint">拖动 / 改名 / 删除 / 清理失效 / 批量收录</p>
           </header>
-          <OutlineTreeEditor
-            ref="treeEditor"
-            :kind="kind"
-            :entity-id="entityId"
-            embedded
-            @saved="emit('saved')" />
-        </div>
-      </aside>
-    </div>
 
-    <ImageCropDialog
-      :show="coverCropRequest !== null"
-      :src="coverCropPreviewUrl"
-      :image-width="coverCropRequest?.width ?? 0"
-      :image-height="coverCropRequest?.height ?? 0"
-      :target="COVER_SHAPE_TARGET"
-      :ratio-text="COVER_SHAPE_RATIO_TEXT"
-      :title="`裁剪${label}封面（固定 ${COVER_SHAPE_RATIO_TEXT}）`"
-      @confirm="confirmCoverCrop"
-      @cancel="cancelCoverCrop" />
-  </div>
+          <NForm label-placement="top" :disabled="saving" class="collection-overlay__form">
+            <div class="collection-overlay__split">
+              <div class="collection-overlay__cover">
+                <div class="collection-overlay__cover-preview">
+                  <img v-if="coverPreview" :src="coverPreview" alt="" >
+                  <span v-else class="admin-hint">未上传时回退首篇封面</span>
+                </div>
+                <NSpace :size="8" align="center">
+                  <NButton size="small" :disabled="coverUploading" @click="openCoverPicker">
+                    {{ coverPreview ? "换一张" : "选择图片" }}
+                  </NButton>
+                  <NButton v-if="form.cover" size="small" tertiary type="error" @click="removeCover">移除</NButton>
+                  <AdminInfoTip text="封面固定 16:9，上传时自动按比例定形；未上传则回退至首篇收录文章封面。" label="封面规格说明" />
+                </NSpace>
+                <p v-if="coverStage" class="admin-hint collection-overlay__cover-hint">{{ coverStage }}</p>
+              </div>
+
+              <div class="collection-overlay__fields">
+                <NFormItem label="标题" :feedback="errors.title ?? undefined" :validation-status="errors.title ? 'error' : undefined">
+                  <NInput v-model:value="form.title" :maxlength="TITLE_MAX" show-count />
+                </NFormItem>
+                <NFormItem label="描述" :feedback="errors.description ?? undefined" :validation-status="errors.description ? 'error' : undefined">
+                  <NInput
+                    v-model:value="form.description"
+                    type="textarea"
+                    :autosize="{ minRows: 4, maxRows: 7 }"
+                    :maxlength="DESCRIPTION_MAX"
+                    show-count />
+                </NFormItem>
+              </div>
+            </div>
+
+            <div class="collection-overlay__switch-row">
+              <div class="collection-overlay__switch-copy">
+                <p class="collection-overlay__switch-title">展示给读者</p>
+                <p class="admin-hint">关闭后读者侧不再可见，内容与目录树都会保留。</p>
+              </div>
+              <NSwitch v-model:value="form.displayed" />
+            </div>
+          </NForm>
+
+          <footer class="collection-overlay__foot">
+            <span />
+            <NSpace>
+              <NButton @click="close">关闭</NButton>
+              <NButton type="primary" :loading="saving" data-role="collection-editor-save" @click="save">
+                {{ entityId ? "保存修改" : `创建${label}` }}
+              </NButton>
+            </NSpace>
+          </footer>
+
+          <input
+            ref="coverFileInput"
+            type="file"
+            accept="image/*"
+            class="collection-overlay__file"
+            @change="onCoverFileChange" >
+        </section>
+
+        <!-- 右栏：目录树（默认收起，v-show 保留组件实例防止误判空树）。 -->
+        <Transition name="collection-drawer-fade">
+          <aside v-show="outlineOpen" class="collection-overlay__drawer" :data-role="`${kind}-editor-drawer`">
+            <div class="collection-overlay__drawer-inner">
+              <header class="collection-overlay__drawer-head">
+                <div class="collection-overlay__title-row">
+                  <h2 class="collection-overlay__title">目录树</h2>
+                  <AdminInfoTip
+                    text="支持拖拽排序、文件夹嵌套、改名、移除、清理失效与批量收录；改动随「保存修改」一次提交。"
+                    label="目录树说明" />
+                </div>
+              </header>
+              <OutlineTreeEditor
+                ref="treeEditor"
+                :kind="kind"
+                :entity-id="entityId"
+                embedded
+                @saved="emit('saved')" />
+            </div>
+          </aside>
+        </Transition>
+      </div>
+
+      <ImageCropDialog
+        :show="coverCropRequest !== null"
+        :src="coverCropPreviewUrl"
+        :image-width="coverCropRequest?.width ?? 0"
+        :image-height="coverCropRequest?.height ?? 0"
+        :target="COVER_SHAPE_TARGET"
+        :ratio-text="COVER_SHAPE_RATIO_TEXT"
+        :title="`裁剪${label}封面（固定 ${COVER_SHAPE_RATIO_TEXT}）`"
+        @confirm="confirmCoverCrop"
+        @cancel="cancelCoverCrop" />
+    </div>
+  </Transition>
 </template>
+
+<style scoped>
+.collection-overlay__title-row {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.collection-overlay-fade-enter-active {
+  transition: opacity var(--motion-base) var(--motion-ease);
+}
+
+.collection-overlay-fade-leave-active {
+  transition: opacity var(--motion-fast) var(--motion-ease);
+}
+
+.collection-overlay-fade-enter-from,
+.collection-overlay-fade-leave-to {
+  opacity: 0;
+}
+
+.collection-overlay-fade-enter-active .collection-overlay__pair {
+  transition: transform var(--motion-base) var(--motion-ease);
+}
+
+.collection-overlay-fade-leave-active .collection-overlay__pair {
+  transition: transform var(--motion-fast) var(--motion-ease);
+}
+
+.collection-overlay-fade-enter-from .collection-overlay__pair,
+.collection-overlay-fade-leave-to .collection-overlay__pair {
+  transform: scale(0.96);
+}
+
+.collection-drawer-fade-enter-active {
+  transition:
+    opacity var(--motion-base) var(--motion-ease),
+    transform var(--motion-base) var(--motion-ease);
+}
+
+.collection-drawer-fade-leave-active {
+  transition:
+    opacity var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
+}
+
+.collection-drawer-fade-enter-from,
+.collection-drawer-fade-leave-to {
+  opacity: 0;
+  transform: translateX(8px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .collection-overlay-fade-enter-active,
+  .collection-overlay-fade-leave-active,
+  .collection-overlay-fade-enter-active .collection-overlay__pair,
+  .collection-overlay-fade-leave-active .collection-overlay__pair,
+  .collection-drawer-fade-enter-active,
+  .collection-drawer-fade-leave-active {
+    transition-duration: 0ms;
+  }
+
+  .collection-overlay-fade-enter-from .collection-overlay__pair,
+  .collection-overlay-fade-leave-to .collection-overlay__pair,
+  .collection-drawer-fade-enter-from,
+  .collection-drawer-fade-leave-to {
+    transform: none;
+  }
+}
+</style>

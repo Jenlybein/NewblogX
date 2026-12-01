@@ -373,3 +373,126 @@ func TestUpdateAI_AgentConfigRoundTripAndValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateAI_DOMAgentConfigRoundTripAndValidation(t *testing.T) {
+	env := newEnv()
+
+	got := env.Service.AdminAI()
+	if got.Agent.DOMAgentScope != sitecfg.DefaultDOMAgentScope {
+		t.Fatalf("默认 DOMAgentScope = %q，期望 %q", got.Agent.DOMAgentScope, sitecfg.DefaultDOMAgentScope)
+	}
+	if got.Agent.DOMMaxConcurrentRuns != sitecfg.DefaultDOMMaxConcurrentRuns ||
+		got.Agent.DOMAdminMaxSteps != sitecfg.DefaultDOMAdminMaxSteps ||
+		got.Agent.DOMUserMaxSteps != sitecfg.DefaultDOMUserMaxSteps ||
+		got.Agent.DOMDailyUserLimit != sitecfg.DefaultDOMDailyUserLimit {
+		t.Fatalf("默认 DOM 参数异常: %+v", got.Agent)
+	}
+
+	// 合法更新：切换到 authenticated_users，并将普通用户每日额度设为 0（不限）。
+	in := conf.AI{
+		Enable:           true,
+		AssistantEnabled: true,
+		Agent: conf.AIAgentConfig{
+			ExploreEnabled:       true,
+			CompanionEnabled:     true,
+			FAQEnabled:           true,
+			ClientActionsEnabled: true,
+			EnabledTools:         []string{conf.AIAgentToolSearchArticles},
+			EnabledClientActions: []string{conf.AIAgentActionNavigatePage},
+			MaxToolSteps:         3,
+			DOMAgentScope:        conf.DOMAgentScopeAuthenticatedUsers,
+			DOMMaxConcurrentRuns: 12,
+			DOMAdminMaxSteps:     10,
+			DOMUserMaxSteps:      5,
+			DOMDailyUserLimit:    0,
+		},
+	}
+	if err := env.Service.UpdateAI(in); err != nil {
+		t.Fatalf("保存合法 DOM 配置失败: %v", err)
+	}
+	got = env.Service.AdminAI()
+	if got.Agent.DOMAgentScope != conf.DOMAgentScopeAuthenticatedUsers ||
+		got.Agent.DOMMaxConcurrentRuns != 12 ||
+		got.Agent.DOMAdminMaxSteps != 10 ||
+		got.Agent.DOMUserMaxSteps != 5 ||
+		got.Agent.DOMDailyUserLimit != 0 {
+		t.Fatalf("DOM 配置未正确持久化: %+v", got.Agent)
+	}
+
+	// 旧调用方仅改其它字段时（省略 dom_* 零值）应保留现值而非清空。
+	legacy := conf.AI{
+		Enable:           true,
+		AssistantEnabled: true,
+		Agent: conf.AIAgentConfig{
+			ExploreEnabled: true,
+			EnabledTools:   []string{conf.AIAgentToolSearchArticles},
+			MaxToolSteps:   4,
+		},
+	}
+	if err := env.Service.UpdateAI(legacy); err != nil {
+		t.Fatalf("旧格式更新失败: %v", err)
+	}
+	got = env.Service.AdminAI()
+	if got.Agent.DOMAgentScope != conf.DOMAgentScopeAuthenticatedUsers || got.Agent.DOMMaxConcurrentRuns != 12 {
+		t.Fatalf("旧格式更新不应覆盖已有 DOM 配置: %+v", got.Agent)
+	}
+
+	// 越界与非法范围必须拒绝。
+	badCases := []struct {
+		name  string
+		agent conf.AIAgentConfig
+	}{
+		{
+			name: "非法范围 anonymous",
+			agent: conf.AIAgentConfig{
+				EnabledTools:  []string{},
+				MaxToolSteps:  3,
+				DOMAgentScope: "anonymous",
+			},
+		},
+		{
+			name: "DOM 并发超过 50",
+			agent: conf.AIAgentConfig{
+				EnabledTools:         []string{},
+				MaxToolSteps:         3,
+				DOMAgentScope:        conf.DOMAgentScopeAdminOnly,
+				DOMMaxConcurrentRuns: 51,
+			},
+		},
+		{
+			name: "站长最大步数超过 12",
+			agent: conf.AIAgentConfig{
+				EnabledTools:     []string{},
+				MaxToolSteps:     3,
+				DOMAgentScope:    conf.DOMAgentScopeAdminOnly,
+				DOMAdminMaxSteps: 13,
+			},
+		},
+		{
+			name: "普通用户最大步数超过 6",
+			agent: conf.AIAgentConfig{
+				EnabledTools:    []string{},
+				MaxToolSteps:    3,
+				DOMAgentScope:   conf.DOMAgentScopeAuthenticatedUsers,
+				DOMUserMaxSteps: 7,
+			},
+		},
+		{
+			name: "普通用户每日上限为负",
+			agent: conf.AIAgentConfig{
+				EnabledTools:      []string{},
+				MaxToolSteps:      3,
+				DOMAgentScope:     conf.DOMAgentScopeAuthenticatedUsers,
+				DOMDailyUserLimit: -1,
+			},
+		},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := env.Service.UpdateAI(conf.AI{Enable: true, Agent: tc.agent})
+			if !apperr.IsCode(err, apperr.CodeSiteAIAgentInvalid) {
+				t.Fatalf("期望 CodeSiteAIAgentInvalid，得到 %v", err)
+			}
+		})
+	}
+}

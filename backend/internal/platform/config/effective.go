@@ -125,6 +125,20 @@ const (
 	MaxAIAgentMaxToolSteps     = 5
 	MaxAIAgentSiteFAQLen       = 8000
 
+	// 页面 DOM 操控分级风控与独立资源配额默认值与硬区间（#550）。
+	DefaultDOMAgentScope        = conf.DOMAgentScopeAdminOnly
+	DefaultDOMMaxConcurrentRuns = 5
+	MinDOMMaxConcurrentRuns     = 1
+	MaxDOMMaxConcurrentRuns     = 50
+	DefaultDOMAdminMaxSteps     = 8
+	MinDOMAdminMaxSteps         = 1
+	MaxDOMAdminMaxSteps         = 12
+	DefaultDOMUserMaxSteps      = 4
+	MinDOMUserMaxSteps          = 1
+	MaxDOMUserMaxSteps          = 6
+	DefaultDOMDailyUserLimit    = 5
+	MaxDOMDailyUserLimit        = MaxAIDailyLimit
+
 	// 读者站 AI 助手快捷问句数量与单条最大字符（rune）数上限。
 	MaxAIQuickPrompts   = 6
 	MaxAIQuickPromptLen = 60
@@ -160,10 +174,65 @@ func NormalizeAIAgentMaxToolSteps(value int) int {
 	return value
 }
 
+// NormalizeDOMAgentScope 把空值或非法 DOM 操控范围收敛为默认 admin_only。
+func NormalizeDOMAgentScope(raw string) string {
+	scope := strings.ToLower(strings.TrimSpace(raw))
+	if conf.IsValidDOMAgentScope(scope) {
+		return scope
+	}
+	return DefaultDOMAgentScope
+}
+
+// NormalizeDOMMaxConcurrentRuns 把越界或未配置的 DOM 独立并发子池上限收敛到 1–50（默认 5）。
+func NormalizeDOMMaxConcurrentRuns(value int) int {
+	if value < MinDOMMaxConcurrentRuns || value > MaxDOMMaxConcurrentRuns {
+		return DefaultDOMMaxConcurrentRuns
+	}
+	return value
+}
+
+// NormalizeDOMAdminMaxSteps 把越界或未配置的站长 DOM 最大步数收敛到 1–12（默认 8）。
+func NormalizeDOMAdminMaxSteps(value int) int {
+	if value < MinDOMAdminMaxSteps || value > MaxDOMAdminMaxSteps {
+		return DefaultDOMAdminMaxSteps
+	}
+	return value
+}
+
+// NormalizeDOMUserMaxSteps 把越界或未配置的普通用户 DOM 最大步数收敛到 1–6（默认 4）。
+func NormalizeDOMUserMaxSteps(value int) int {
+	if value < MinDOMUserMaxSteps || value > MaxDOMUserMaxSteps {
+		return DefaultDOMUserMaxSteps
+	}
+	return value
+}
+
+// NormalizeDOMDailyUserLimit 把越界的普通用户每日 DOM 上限收敛到合法区间（0 = 不限，负值或超界回落默认 5）。
+func NormalizeDOMDailyUserLimit(value int) int {
+	if value < 0 || value > MaxDOMDailyUserLimit {
+		return DefaultDOMDailyUserLimit
+	}
+	return value
+}
+
 // NormalizeAIAgentConfig 把智能体配置收敛为安全可读值（步数合法、工具与前端动作去重过滤且非 nil）。
 func NormalizeAIAgentConfig(in conf.AIAgentConfig) conf.AIAgentConfig {
 	out := in
 	out.MaxToolSteps = NormalizeAIAgentMaxToolSteps(in.MaxToolSteps)
+	// 兼容旧配置 JSON（完全缺省 dom_* 字段时，DOMDailyUserLimit 零值回落默认 5，而非误判为不限）。
+	if strings.TrimSpace(in.DOMAgentScope) == "" &&
+		in.DOMMaxConcurrentRuns == 0 &&
+		in.DOMAdminMaxSteps == 0 &&
+		in.DOMUserMaxSteps == 0 &&
+		in.DOMDailyUserLimit == 0 {
+		out.DOMDailyUserLimit = DefaultDOMDailyUserLimit
+	} else {
+		out.DOMDailyUserLimit = NormalizeDOMDailyUserLimit(in.DOMDailyUserLimit)
+	}
+	out.DOMAgentScope = NormalizeDOMAgentScope(in.DOMAgentScope)
+	out.DOMMaxConcurrentRuns = NormalizeDOMMaxConcurrentRuns(in.DOMMaxConcurrentRuns)
+	out.DOMAdminMaxSteps = NormalizeDOMAdminMaxSteps(in.DOMAdminMaxSteps)
+	out.DOMUserMaxSteps = NormalizeDOMUserMaxSteps(in.DOMUserMaxSteps)
 	if in.EnabledTools == nil {
 		out.EnabledTools = []string{}
 	} else {
@@ -215,6 +284,11 @@ func (e *EffectiveConfig) AIAgent() conf.AIAgentConfig {
 			EnabledTools:         conf.AllAIAgentTools(),
 			EnabledClientActions: conf.AllAIAgentClientActions(),
 			MaxToolSteps:         DefaultAIAgentMaxToolSteps,
+			DOMAgentScope:        DefaultDOMAgentScope,
+			DOMMaxConcurrentRuns: DefaultDOMMaxConcurrentRuns,
+			DOMAdminMaxSteps:     DefaultDOMAdminMaxSteps,
+			DOMUserMaxSteps:      DefaultDOMUserMaxSteps,
+			DOMDailyUserLimit:    DefaultDOMDailyUserLimit,
 		}
 	}
 	return NormalizeAIAgentConfig(e.store.GetRuntimeAI().Agent)

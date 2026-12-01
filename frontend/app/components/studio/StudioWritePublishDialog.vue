@@ -431,6 +431,7 @@ async function submitCategory() {
             </NButton>
             <NButton
               type="primary"
+              data-agent-deny="true"
               :loading="props.publishPending"
               :disabled="props.coverUploading || props.publishDisabled"
               :title="

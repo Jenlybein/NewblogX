@@ -29,6 +29,7 @@
     "@fontsource/playfair-display": "^5.3.0",
     "@fontsource/sora": "^5.2.8",
     "@nuxtjs/tailwindcss": "^6.14.0",
+    "@page-agent/page-controller": "^1.12.4",
     "@pinia/nuxt": "^0.11.3",
     "@tabler/icons-vue": "^3.41.1",
     "@vee-validate/zod": "^4.15.1",

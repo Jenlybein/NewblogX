@@ -85,10 +85,34 @@ const quickQuestions = computed<readonly string[]>(() => {
 
 const isArticleScope = computed(() => Boolean(panel.isArticleScope?.value));
 const selectedText = computed(() => panel.selectedText?.value ?? "");
+const domAgentAllowed = computed(() => Boolean(panel.domAgentAllowed?.value));
+const domAgentMode = computed(() => panel.domAgentMode?.value ?? "none");
+const domModeEnabled = computed(() => Boolean(panel.domModeEnabled?.value));
+const isForbiddenDomPage = computed(() => Boolean(panel.isForbiddenDomPage?.value));
+const canToggleDomMode = computed(() => Boolean(panel.canToggleDomMode?.value));
+const domModeBadgeText = computed(() => {
+  if (domAgentMode.value === "full") return "站长";
+  if (domAgentMode.value === "readonly") return "只读";
+  return "";
+});
+const domToggleTooltip = computed(() => {
+  if (isForbiddenDomPage.value) {
+    return "当前页面属于安全隔离禁区，禁止页面操作";
+  }
+  if (domAgentMode.value === "readonly") {
+    return "开启后允许捏捏在当前页面执行只读导览、筛选与搜索预填（写/删除按钮已物理屏蔽）";
+  }
+  return "开启后允许捏捏辅助观察并操作当前页面（读/筛选自动执行，写/高危按钮需人工确认）";
+});
 const articleQuickActions = computed<readonly JellyArticleQuickAction[]>(
   () => panel.articleQuickActions ?? JELLY_ARTICLE_QUICK_ACTIONS,
 );
 const quickActionDisabled = computed(() => pending.value || remoteGenerating.value);
+
+function handleToggleDomMode() {
+  if (!canToggleDomMode.value) return;
+  panel.toggleDomMode?.();
+}
 
 function handleArticleQuickAction(action: JellyArticleQuickAction) {
   if (quickActionDisabled.value) return;
@@ -133,6 +157,14 @@ function actionCardDetail(card: JellyActionCard): string {
     const nickname = typeof params.nickname === "string" ? params.nickname.trim() : "";
     const userId = typeof params.user_id === "string" ? params.user_id.trim() : "";
     return nickname ? `目标作者：${nickname}` : userId ? `用户 ID：${userId}` : "";
+  }
+  if (card.action === "dom_click") {
+    const targetLabel = typeof params.target_label === "string" ? params.target_label.trim() : "";
+    const risk = typeof params.risk === "string" ? params.risk.trim() : "";
+    const riskPrefix = risk === "high" ? "高危操作 · " : "页面写操作 · ";
+    return targetLabel
+      ? `${riskPrefix}目标元素「${targetLabel}」，点击确认后才会执行。`
+      : `${riskPrefix}需您明确确认后才会触发页面点击。`;
   }
   return "";
 }
@@ -280,6 +312,8 @@ onBeforeUnmount(() => {
       role="dialog"
       aria-modal="false"
       aria-label="AI 助手对话面板"
+      data-agent-ignore="true"
+      data-page-agent-ignore="true"
       @keydown.esc="closePanel()"
       @pointermove="handlePointerMove"
     >
@@ -496,15 +530,36 @@ onBeforeUnmount(() => {
           @keydown="handleComposerKeydown"
         />
         <div class="jelly-panel__actions">
-          <button v-if="pending" type="button" class="jelly-panel__stop" @click="stop()">停止回答</button>
-          <button
-            type="button"
-            class="jelly-panel__send"
-            :disabled="!canSend"
-            @click="send()"
-          >
-            {{ pending ? "回答中…" : "发送" }}
-          </button>
+          <div class="jelly-panel__actions-left">
+            <button
+              v-if="domAgentAllowed"
+              type="button"
+              class="jelly-panel__dom-toggle"
+              :class="{ 'jelly-panel__dom-toggle--active': domModeEnabled }"
+              data-role="jelly-dom-toggle"
+              :aria-pressed="domModeEnabled"
+              :disabled="!canToggleDomMode"
+              :title="domToggleTooltip"
+              @click="handleToggleDomMode"
+            >
+              <span class="jelly-panel__dom-dot" aria-hidden="true" />
+              <span>页面操作</span>
+              <span v-if="domModeEnabled && domModeBadgeText" class="jelly-panel__dom-badge">
+                {{ domModeBadgeText }}
+              </span>
+            </button>
+          </div>
+          <div class="jelly-panel__actions-right">
+            <button v-if="pending" type="button" class="jelly-panel__stop" @click="stop()">停止回答</button>
+            <button
+              type="button"
+              class="jelly-panel__send"
+              :disabled="!canSend"
+              @click="send()"
+            >
+              {{ pending ? "回答中…" : "发送" }}
+            </button>
+          </div>
         </div>
       </div>
     </Motion>
@@ -958,8 +1013,65 @@ onBeforeUnmount(() => {
   margin-top: 10px;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   gap: 10px;
+}
+
+.jelly-panel__actions-left,
+.jelly-panel__actions-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.jelly-panel__dom-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-pill);
+  padding: 5px 10px;
+  background: var(--color-surface-raised);
+  color: var(--color-ink-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    transform var(--motion-fast) var(--motion-ease),
+    background-color var(--motion-fast) var(--motion-ease),
+    border-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease);
+}
+
+.jelly-panel__dom-toggle--active {
+  border-color: var(--color-ink);
+  background: var(--color-ink);
+  color: var(--color-on-strong);
+}
+
+.jelly-panel__dom-toggle:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.jelly-panel__dom-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-line-strong);
+}
+
+.jelly-panel__dom-toggle--active .jelly-panel__dom-dot {
+  background: var(--color-on-strong);
+}
+
+.jelly-panel__dom-badge {
+  border: 1px solid currentColor;
+  border-radius: var(--radius-pill);
+  padding: 0 5px;
+  font-size: 10px;
+  line-height: 1.4;
+  opacity: 0.9;
 }
 
 .jelly-panel__stop {

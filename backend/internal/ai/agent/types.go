@@ -52,12 +52,13 @@ func (s RunStatus) IsTerminal() bool {
 type EventType string
 
 const (
-	EventDelta    EventType = "delta"
-	EventStatus   EventType = "status"
-	EventUIAction EventType = "ui_action"
-	EventDone     EventType = "done"
-	EventError    EventType = "error"
-	EventCanceled EventType = "canceled"
+	EventDelta       EventType = "delta"
+	EventStatus      EventType = "status"
+	EventUIAction    EventType = "ui_action"
+	EventDOMToolCall EventType = "dom_tool_call"
+	EventDone        EventType = "done"
+	EventError       EventType = "error"
+	EventCanceled    EventType = "canceled"
 )
 
 // IsTerminal 报告该事件类型是否为流终止帧。
@@ -119,10 +120,12 @@ type PageContext struct {
 
 // RunRequest 是创建智能体运行态的领域入参。
 type RunRequest struct {
-	Scope       string      `json:"scope"`
-	Messages    []Message   `json:"messages"`
-	PageContext PageContext `json:"page_context"`
-	IntentHint  string      `json:"intent_hint,omitempty"`
+	Scope       string       `json:"scope"`
+	Messages    []Message    `json:"messages"`
+	PageContext PageContext  `json:"page_context"`
+	IntentHint  string       `json:"intent_hint,omitempty"`
+	DOMMode     bool         `json:"dom_mode,omitempty"`
+	DOMSnapshot *DOMSnapshot `json:"dom_snapshot,omitempty"`
 }
 
 // IsArticleContextKind 报告本次请求是否声明处于文章阅读页上下文。

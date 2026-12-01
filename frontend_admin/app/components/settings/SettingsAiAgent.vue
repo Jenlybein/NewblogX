@@ -7,6 +7,7 @@ import {
   NForm,
   NInput,
   NInputNumber,
+  NSelect,
   NSwitch,
   NTag,
 } from 'naive-ui'
@@ -120,6 +121,19 @@ const AGENT_CLIENT_ACTION_ITEMS = [
 
 const ALL_CLIENT_ACTION_NAMES = AGENT_CLIENT_ACTION_ITEMS.map(item => item.name)
 
+const DOM_AGENT_SCOPE_OPTIONS = [
+  { label: '关闭（所有角色禁用）', value: 'disabled' },
+  { label: '仅站长（默认，写操作强制确认卡）', value: 'admin_only' },
+  { label: '已登录用户（普通用户仅只读导览，严禁匿名）', value: 'authenticated_users' },
+]
+
+function normalizeDomAgentScope(raw: unknown): AIRuntimeConfig['agent']['dom_agent_scope'] {
+  if (raw === 'disabled' || raw === 'admin_only' || raw === 'authenticated_users') {
+    return raw
+  }
+  return 'admin_only'
+}
+
 const DEFAULT_AGENT: AIRuntimeConfig['agent'] = {
   explore_enabled: true,
   companion_enabled: true,
@@ -129,11 +143,16 @@ const DEFAULT_AGENT: AIRuntimeConfig['agent'] = {
   enabled_client_actions: [...ALL_CLIENT_ACTION_NAMES],
   max_tool_steps: 3,
   site_faq: '',
+  dom_agent_scope: 'admin_only',
+  dom_max_concurrent_runs: 5,
+  dom_admin_max_steps: 8,
+  dom_user_max_steps: 4,
+  dom_daily_user_limit: 5,
 }
 
 const whitelistView = ref<'tools' | 'actions'>('tools')
 
-// 归属切片 `ai.agent`：管理智能体 4 项能力开关、只读工具白名单、前端动作白名单、最大工具调用轮数与站点客服 FAQ。
+// 归属切片 `ai.agent`：管理智能体 4 项能力开关、只读工具白名单、前端动作白名单、最大工具调用轮数、页面 DOM 操控风控与站点客服 FAQ。
 const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor('ai.agent', {
   loadErrorMessage: '智能体与工具配置加载失败',
   saveSuccessMessage: '智能体与工具配置已保存',
@@ -155,10 +174,37 @@ const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor(
             ? src.max_tool_steps
             : 3,
         site_faq: src.site_faq ?? '',
+        dom_agent_scope: normalizeDomAgentScope(src.dom_agent_scope),
+        dom_max_concurrent_runs:
+          typeof src.dom_max_concurrent_runs === 'number' &&
+          src.dom_max_concurrent_runs >= 1 &&
+          src.dom_max_concurrent_runs <= 50
+            ? src.dom_max_concurrent_runs
+            : 5,
+        dom_admin_max_steps:
+          typeof src.dom_admin_max_steps === 'number' &&
+          src.dom_admin_max_steps >= 1 &&
+          src.dom_admin_max_steps <= 12
+            ? src.dom_admin_max_steps
+            : 8,
+        dom_user_max_steps:
+          typeof src.dom_user_max_steps === 'number' &&
+          src.dom_user_max_steps >= 1 &&
+          src.dom_user_max_steps <= 6
+            ? src.dom_user_max_steps
+            : 4,
+        dom_daily_user_limit:
+          typeof src.dom_daily_user_limit === 'number' &&
+          src.dom_daily_user_limit >= 0 &&
+          src.dom_daily_user_limit <= 9999
+            ? src.dom_daily_user_limit
+            : 5,
       },
     }
   },
 })
+
+const isDomDisabled = computed(() => config.value?.agent?.dom_agent_scope === 'disabled')
 
 function updateEnabledTools(next: Array<string | number>) {
   if (!config.value) return
@@ -261,6 +307,91 @@ function clearCurrentWhitelist() {
               v-model:value="config.agent.client_actions_enabled"
               data-agent-switch="client_actions_enabled"
             />
+          </div>
+        </div>
+
+        <div class="ai-agent-dom-section">
+          <div class="ai-agent-dom-head">
+            <div class="ai-agent-dom-title-group">
+              <span class="ai-agent-dom-title">页面 DOM 操控权限范围</span>
+              <AdminInfoTip
+                text="仅读者站生效且严禁匿名游客。仅站长模式：读/筛选自动执行，写操作与高危按钮经后端反查快照强制弹出确认卡；已登录用户模式：普通用户仅允许只读导览、筛选与安全预填，所有提交/发布/删除/账号设置按钮物理隐身且后端双重拒绝。"
+                :max-width="340"
+              />
+            </div>
+            <NSelect
+              v-model:value="config.agent.dom_agent_scope"
+              size="small"
+              class="admin-field--select ai-agent-dom-scope-select"
+              data-role="agent-dom-scope"
+              :options="DOM_AGENT_SCOPE_OPTIONS"
+            />
+          </div>
+
+          <div class="ai-agent-dom-grid">
+            <div class="ai-agent-dom-metric">
+              <div class="ai-agent-dom-metric__label">
+                <span>独立并发子池</span>
+                <AdminInfoTip text="同时运行的页面 DOM 操控任务上限（1–50，默认 5）。与普通对话并发池物理隔离，慢 DOM 任务绝不拖垮常规问答。" />
+              </div>
+              <NInputNumber
+                v-model:value="config.agent.dom_max_concurrent_runs"
+                size="small"
+                class="admin-field--number"
+                data-role="agent-dom-max-concurrent"
+                :disabled="isDomDisabled"
+                :min="1"
+                :max="50"
+              />
+            </div>
+
+            <div class="ai-agent-dom-metric">
+              <div class="ai-agent-dom-metric__label">
+                <span>站长最大步数</span>
+                <AdminInfoTip text="站长单次页面操作允许的最大单步串行轮数（1–12，默认 8）。" />
+              </div>
+              <NInputNumber
+                v-model:value="config.agent.dom_admin_max_steps"
+                size="small"
+                class="admin-field--number"
+                data-role="agent-dom-admin-max-steps"
+                :disabled="isDomDisabled"
+                :min="1"
+                :max="12"
+              />
+            </div>
+
+            <div class="ai-agent-dom-metric">
+              <div class="ai-agent-dom-metric__label">
+                <span>普通用户最大步数</span>
+                <AdminInfoTip text="已登录普通用户单次页面只读导览允许的最大步数（1–6，默认 4）。" />
+              </div>
+              <NInputNumber
+                v-model:value="config.agent.dom_user_max_steps"
+                size="small"
+                class="admin-field--number"
+                data-role="agent-dom-user-max-steps"
+                :disabled="isDomDisabled"
+                :min="1"
+                :max="6"
+              />
+            </div>
+
+            <div class="ai-agent-dom-metric">
+              <div class="ai-agent-dom-metric__label">
+                <span>普通用户每日上限</span>
+                <AdminInfoTip text="普通用户每自然日独立的页面操作任务上限（默认 5，填 0 表示不限；站长恒豁免）。" />
+              </div>
+              <NInputNumber
+                v-model:value="config.agent.dom_daily_user_limit"
+                size="small"
+                class="admin-field--number"
+                data-role="agent-dom-daily-user-limit"
+                :disabled="isDomDisabled"
+                :min="0"
+                :max="9999"
+              />
+            </div>
           </div>
         </div>
       </NCard>
@@ -489,6 +620,71 @@ function clearCurrentWhitelist() {
 .ai-agent-switch-tile__label {
   color: var(--color-ink);
   font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.ai-agent-dom-section {
+  margin-top: 0.875rem;
+  padding-top: 0.875rem;
+  border-top: 1px solid var(--color-line-faint);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.ai-agent-dom-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.625rem;
+}
+
+.ai-agent-dom-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.ai-agent-dom-title {
+  color: var(--color-ink);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.ai-agent-dom-scope-select {
+  width: 22rem;
+  max-width: 100%;
+}
+
+.ai-agent-dom-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.625rem;
+}
+
+@media (min-width: 768px) {
+  .ai-agent-dom-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.ai-agent-dom-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.ai-agent-dom-metric__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--color-ink-muted);
+  font-size: 0.75rem;
   font-weight: 500;
 }
 

@@ -45,9 +45,13 @@ const (
 	CodeAIRunCapacityFull    Code = "ai.run_capacity_full"
 	CodeAIRunNotFound        Code = "ai.run_not_found"
 	CodeAIRunForbidden       Code = "ai.run_forbidden"
-	CodeAIRunInvalidInput    Code = "ai.run_invalid_input"
-	CodeAIArticleUnavailable Code = "ai.article_unavailable"
-	CodeAITimeout            Code = "ai.timeout"
+	CodeAIRunInvalidInput     Code = "ai.run_invalid_input"
+	CodeAIArticleUnavailable  Code = "ai.article_unavailable"
+	CodeAITimeout             Code = "ai.timeout"
+	CodeAIDOMForbidden        Code = "ai.dom_forbidden"
+	CodeAIDOMSnapshotInvalid  Code = "ai.dom_snapshot_invalid"
+	CodeAIDOMForbiddenRoute   Code = "ai.dom_forbidden_route"
+	CodeAIDOMToolCallNotFound Code = "ai.dom_tool_call_not_found"
 )
 
 func init() {
@@ -98,5 +102,9 @@ func init() {
 		{CodeAIRunInvalidInput, ProtocolValidation, "对话消息不能为空"},
 		{CodeAIArticleUnavailable, ProtocolValidation, "当前文章未公开发布或不可见，暂不支持伴读"},
 		{CodeAITimeout, ProtocolService, "AI 生成超时，请稍后再试"},
+		{CodeAIDOMForbidden, ProtocolValidation, "当前角色或站点配置未开启页面操作能力"},
+		{CodeAIDOMSnapshotInvalid, ProtocolValidation, "页面快照格式非法或超出大小上限"},
+		{CodeAIDOMForbiddenRoute, ProtocolValidation, "当前页面属于安全隔离禁区，禁止页面操作"},
+		{CodeAIDOMToolCallNotFound, ProtocolValidation, "该页面操作回执已过期或不存在"},
 	})
 }

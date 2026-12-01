@@ -77,6 +77,12 @@ interface FakePanel {
   showEmptyState: ReturnType<typeof computed<boolean>>;
   quickQuestions: readonly string[];
   articleQuickActions: ReadonlyArray<{ label: string; prompt: string; intentHint: string }>;
+  domAgentAllowed?: ReturnType<typeof ref<boolean>>;
+  domAgentMode?: ReturnType<typeof ref<"none" | "readonly" | "full">>;
+  domModeEnabled?: ReturnType<typeof ref<boolean>>;
+  isForbiddenDomPage?: ReturnType<typeof ref<boolean>>;
+  canToggleDomMode?: ReturnType<typeof computed<boolean>>;
+  toggleDomMode?: ReturnType<typeof vi.fn>;
   send: ReturnType<typeof vi.fn>;
   sendQuickAction: ReturnType<typeof vi.fn>;
   clearSelectedText: ReturnType<typeof vi.fn>;
@@ -582,5 +588,75 @@ describe("JellyAiPanel · 对话区暗色滚动条与表格防撑破", () => {
     raised.unmount();
 
     expect(raisedBottom).toBeGreaterThan(normalBottom + 40);
+  });
+});
+
+describe("JellyAiPanel · 页面 DOM 操控开关与物理隔离标记（票 #550）", () => {
+  it("面板根节点携带 data-agent-ignore，未授权时不渲染「页面操作」开关", async () => {
+    const panel = makePanel({
+      domAgentAllowed: ref(false),
+      domAgentMode: ref("none"),
+      domModeEnabled: ref(false),
+      isForbiddenDomPage: ref(false),
+      canToggleDomMode: computed(() => false),
+      toggleDomMode: vi.fn(),
+    });
+    const { wrapper } = await setup({ panel });
+
+    const root = wrapper.find(".jelly-panel");
+    expect(root.attributes("data-agent-ignore")).toBe("true");
+    expect(root.attributes("data-page-agent-ignore")).toBe("true");
+    expect(wrapper.find('[data-role="jelly-dom-toggle"]').exists()).toBe(false);
+
+    wrapper.unmount();
+  });
+
+  it("已授权用户可见「页面操作」开关，点击切换并展示角色徽标；dom_click 确认卡展示高危明细", async () => {
+    const domModeEnabled = ref(false);
+    const toggleDomMode = vi.fn(() => {
+      domModeEnabled.value = !domModeEnabled.value;
+    });
+    const panel = makePanel({
+      domAgentAllowed: ref(true),
+      domAgentMode: ref("full"),
+      domModeEnabled,
+      isForbiddenDomPage: ref(false),
+      canToggleDomMode: computed(() => true),
+      toggleDomMode,
+      messages: ref<JellyChatMessage[]>([
+        {
+          id: "msg-dom-1",
+          role: "assistant",
+          content: "检测到高危操作，请确认：",
+          actions: [
+            {
+              actionId: "call-dom-high",
+              action: "dom_click",
+              label: "点击按钮「发布文章」",
+              params: { index: 3, risk: "high", target_label: "发布文章" },
+              status: "pending",
+            },
+          ],
+        },
+      ]),
+    });
+    const { wrapper } = await setup({ panel });
+
+    const toggle = wrapper.find('[data-role="jelly-dom-toggle"]');
+    expect(toggle.exists()).toBe(true);
+    expect(toggle.attributes("aria-pressed")).toBe("false");
+
+    await toggle.trigger("click");
+    await nextTick();
+    expect(toggleDomMode).toHaveBeenCalledTimes(1);
+    expect(toggle.attributes("aria-pressed")).toBe("true");
+    expect(toggle.text()).toContain("站长");
+
+    const card = wrapper.find('[data-action-id="call-dom-high"]');
+    expect(card.exists()).toBe(true);
+    expect(card.text()).toContain("高危操作");
+    expect(card.text()).toContain("发布文章");
+
+    wrapper.unmount();
   });
 });

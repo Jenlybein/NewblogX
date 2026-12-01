@@ -4,6 +4,42 @@
  */
 
 export interface paths {
+    "/ai/agent/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取当前用户的智能体能力 */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["myblogx_internal_kernel.Envelope-internal_ai_adapter_http_AgentCapabilitiesResponse"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ai/agent/runs": {
         parameters: {
             query?: never;
@@ -120,6 +156,50 @@ export interface paths {
         };
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ai/agent/runs/{id}/tool-result": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 上报智能体页面 DOM 工具执行结果 */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description 运行态 ID */
+                    id: string;
+                };
+                cookie?: never;
+            };
+            /** @description DOM 工具执行回执 */
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["internal_ai_adapter_http.AgentRunToolResultRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["myblogx_internal_kernel.Envelope-myblogx_internal_kernel_EmptyData"];
+                    };
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -8652,6 +8732,15 @@ export interface components {
         "conf.AIAgentConfig": {
             client_actions_enabled?: boolean;
             companion_enabled?: boolean;
+            dom_admin_max_steps?: number;
+            /**
+             * @description 页面 DOM 操控分级风控与独立资源配额（#550，零 DDL 落 runtime_config.ai JSON）。
+             * @enum {string}
+             */
+            dom_agent_scope?: "disabled" | "admin_only" | "authenticated_users";
+            dom_daily_user_limit?: number;
+            dom_max_concurrent_runs?: number;
+            dom_user_max_steps?: number;
             enabled_client_actions?: string[];
             enabled_tools?: string[];
             explore_enabled?: boolean;
@@ -8800,6 +8889,30 @@ export interface components {
             inherit_from_gateway?: boolean;
             request_id_equals_trace_id?: boolean;
         };
+        "internal_ai_adapter_http.AgentCapabilitiesResponse": {
+            dom_agent_allowed?: boolean;
+            /** @enum {string} */
+            dom_agent_mode?: "none" | "readonly" | "full";
+        };
+        "internal_ai_adapter_http.AgentDOMElementMeta": {
+            aria_label?: string;
+            href?: string;
+            index?: number;
+            placeholder?: string;
+            /** @enum {string} */
+            risk?: "read" | "write" | "high";
+            role?: string;
+            tag?: string;
+            text?: string;
+            type?: string;
+        };
+        "internal_ai_adapter_http.AgentDOMSnapshot": {
+            elements?: components["schemas"]["internal_ai_adapter_http.AgentDOMElementMeta"][];
+            snapshot_id: string;
+            summary?: string;
+            title?: string;
+            url: string;
+        };
         "internal_ai_adapter_http.AgentMessage": {
             content: string;
             /** @enum {string} */
@@ -8811,6 +8924,8 @@ export interface components {
             selected_text?: string;
         };
         "internal_ai_adapter_http.AgentRunCreateRequest": {
+            dom_mode?: boolean;
+            dom_snapshot?: components["schemas"]["internal_ai_adapter_http.AgentDOMSnapshot"];
             intent_hint?: string;
             messages: components["schemas"]["internal_ai_adapter_http.AgentMessage"][];
             page_context?: components["schemas"]["internal_ai_adapter_http.AgentPageContext"];
@@ -8818,6 +8933,14 @@ export interface components {
         };
         "internal_ai_adapter_http.AgentRunCreateResponse": {
             run_id?: string;
+        };
+        "internal_ai_adapter_http.AgentRunToolResultRequest": {
+            aborted?: boolean;
+            call_id: string;
+            message?: string;
+            ok?: boolean;
+            snapshot?: components["schemas"]["internal_ai_adapter_http.AgentDOMSnapshot"];
+            snapshot_id?: string;
         };
         "internal_ai_adapter_http.BaseRequest": {
             content: string;
@@ -11760,6 +11883,11 @@ export interface components {
             user_nickname?: string;
         };
         "myblogx_internal_kernel.EmptyData": Record<string, never>;
+        "myblogx_internal_kernel.Envelope-internal_ai_adapter_http_AgentCapabilitiesResponse": {
+            code?: number;
+            data?: components["schemas"]["internal_ai_adapter_http.AgentCapabilitiesResponse"];
+            msg?: string;
+        };
         "myblogx_internal_kernel.Envelope-internal_ai_adapter_http_AgentRunCreateResponse": {
             code?: number;
             data?: components["schemas"]["internal_ai_adapter_http.AgentRunCreateResponse"];

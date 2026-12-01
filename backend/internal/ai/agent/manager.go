@@ -25,30 +25,151 @@ type Logger interface {
 
 // ManagerOptions 构造 RunManager 所需的配置与注入端口。
 type ManagerOptions struct {
-	Store         RunStore
-	Runner        Runner
-	ArticleReader PublicArticleReader
-	AIConfig      func() conf.AI
-	MaxConcurrent func() int
-	NextID        func() (ctype.ID, error)
-	Logger        Logger
-	RunTimeout    time.Duration
-	BatchWindow   time.Duration
-	RunTTL        time.Duration
-	UserLockTTL   time.Duration
-	MaxEvents     int64
+	Store             RunStore
+	Runner            Runner
+	ArticleReader     PublicArticleReader
+	AIConfig          func() conf.AI
+	MaxConcurrent     func() int
+	NextID            func() (ctype.ID, error)
+	Logger            Logger
+	RunTimeout        time.Duration
+	BatchWindow       time.Duration
+	RunTTL            time.Duration
+	UserLockTTL       time.Duration
+	MaxEvents         int64
+	DOMAutoTimeout    time.Duration
+	DOMConfirmTimeout time.Duration
 }
 
 type activeRun struct {
 	runID          ctype.ID
 	userID         ctype.ID
+	isDOM          bool
+	domMode        DOMAgentMode
+	isAdmin        bool
 	cancel         context.CancelFunc
 	canceledByUser atomic.Bool
 	done           chan struct{}
+
+	domMu            sync.Mutex
+	domClosed        bool
+	pendingTools     map[string]chan ClientToolResult
+	snapshotCache    map[string]*DOMSnapshot
+	latestSnapshotID string
 }
 
-// RunManager 统一编排智能体运行态：双层并发闸门、动作级额度预扣、safego 后台执行、
-// 50ms delta 微批落流、RunHub 实时扇出、XRANGE 断点续传与优雅停机。
+func (a *activeRun) registerPendingTool(callID string) (chan ClientToolResult, error) {
+	a.domMu.Lock()
+	defer a.domMu.Unlock()
+	if a.domClosed {
+		return nil, errDOMRunClosed
+	}
+	if a.pendingTools == nil {
+		a.pendingTools = make(map[string]chan ClientToolResult)
+	}
+	ch := make(chan ClientToolResult, 1)
+	a.pendingTools[callID] = ch
+	return ch, nil
+}
+
+func (a *activeRun) unregisterPendingTool(callID string) {
+	a.domMu.Lock()
+	defer a.domMu.Unlock()
+	if ch, ok := a.pendingTools[callID]; ok {
+		delete(a.pendingTools, callID)
+		close(ch)
+	}
+}
+
+func (a *activeRun) deliverToolResult(res ClientToolResult) bool {
+	a.domMu.Lock()
+	defer a.domMu.Unlock()
+	if a.domClosed {
+		return false
+	}
+	ch, ok := a.pendingTools[res.CallID]
+	if !ok {
+		return false
+	}
+	delete(a.pendingTools, res.CallID)
+	if res.Snapshot != nil && !res.Aborted {
+		a.cacheDOMSnapshotLocked(res.Snapshot)
+	}
+	ch <- res
+	close(ch)
+	return true
+}
+
+func (a *activeRun) abortPendingTools() {
+	a.domMu.Lock()
+	defer a.domMu.Unlock()
+	if a.domClosed {
+		return
+	}
+	a.domClosed = true
+	for id, ch := range a.pendingTools {
+		delete(a.pendingTools, id)
+		close(ch)
+	}
+}
+
+func (a *activeRun) cacheDOMSnapshot(snap *DOMSnapshot) {
+	if snap == nil {
+		return
+	}
+	a.domMu.Lock()
+	defer a.domMu.Unlock()
+	a.cacheDOMSnapshotLocked(snap)
+}
+
+func (a *activeRun) cacheDOMSnapshotLocked(snap *DOMSnapshot) {
+	if snap == nil || snap.SnapshotID == "" {
+		return
+	}
+	if a.snapshotCache == nil {
+		a.snapshotCache = make(map[string]*DOMSnapshot)
+	}
+	cp := *snap
+	if len(snap.Elements) > 0 {
+		cp.Elements = append([]DOMElementMeta(nil), snap.Elements...)
+	}
+	a.snapshotCache[cp.SnapshotID] = &cp
+	a.latestSnapshotID = cp.SnapshotID
+}
+
+func (a *activeRun) getDOMSnapshot(snapshotID string) *DOMSnapshot {
+	a.domMu.Lock()
+	defer a.domMu.Unlock()
+	snap, ok := a.snapshotCache[snapshotID]
+	if !ok || snap == nil {
+		return nil
+	}
+	cp := *snap
+	if len(snap.Elements) > 0 {
+		cp.Elements = append([]DOMElementMeta(nil), snap.Elements...)
+	}
+	return &cp
+}
+
+func (a *activeRun) latestDOMSnapshot() *DOMSnapshot {
+	a.domMu.Lock()
+	defer a.domMu.Unlock()
+	if a.latestSnapshotID == "" {
+		return nil
+	}
+	snap := a.snapshotCache[a.latestSnapshotID]
+	if snap == nil {
+		return nil
+	}
+	cp := *snap
+	if len(snap.Elements) > 0 {
+		cp.Elements = append([]DOMElementMeta(nil), snap.Elements...)
+	}
+	return &cp
+}
+
+// RunManager 统一编排智能体运行态：双层并发闸门、独立 DOM 并发子池、动作级额度预扣、
+// safego 后台执行、50ms delta 微批落流、RunHub 实时扇出、XRANGE 断点续传与优雅停机。
 type RunManager struct {
 	store         RunStore
 	hub           *RunHub
@@ -59,18 +180,21 @@ type RunManager struct {
 	nextID        func() (ctype.ID, error)
 	logger        Logger
 
-	runTimeout  time.Duration
-	batchWindow time.Duration
-	runTTL      time.Duration
-	userLockTTL time.Duration
-	maxEvents   int64
+	runTimeout        time.Duration
+	batchWindow       time.Duration
+	runTTL            time.Duration
+	userLockTTL       time.Duration
+	maxEvents         int64
+	domAutoTimeout    time.Duration
+	domConfirmTimeout time.Duration
 
 	shutdownCtx    context.Context
 	shutdownCancel context.CancelFunc
 
-	mu         sync.Mutex
-	activeRuns map[ctype.ID]*activeRun
-	wg         sync.WaitGroup
+	mu            sync.Mutex
+	activeRuns    map[ctype.ID]*activeRun
+	domActiveRuns map[ctype.ID]struct{}
+	wg            sync.WaitGroup
 }
 
 // NewRunManager 构造运行态管理器。
@@ -103,26 +227,45 @@ func NewRunManager(opts ManagerOptions) *RunManager {
 	if maxEvents <= 0 {
 		maxEvents = DefaultMaxEvents
 	}
+	domAutoTimeout := opts.DOMAutoTimeout
+	if domAutoTimeout <= 0 {
+		domAutoTimeout = DefaultDOMAutoTimeout
+	}
+	domConfirmTimeout := opts.DOMConfirmTimeout
+	if domConfirmTimeout <= 0 {
+		domConfirmTimeout = DefaultDOMConfirmTimeout
+	}
 	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
 
 	return &RunManager{
-		store:          store,
-		hub:            NewRunHub(),
-		runner:         opts.Runner,
-		articleReader:  opts.ArticleReader,
-		aiConf:         opts.AIConfig,
-		maxConcurrent:  opts.MaxConcurrent,
-		nextID:         nextID,
-		logger:         opts.Logger,
-		runTimeout:     runTimeout,
-		batchWindow:    batchWindow,
-		runTTL:         runTTL,
-		userLockTTL:    userLockTTL,
-		maxEvents:      maxEvents,
-		shutdownCtx:    shutdownCtx,
-		shutdownCancel: shutdownCancel,
-		activeRuns:     make(map[ctype.ID]*activeRun),
+		store:             store,
+		hub:               NewRunHub(),
+		runner:            opts.Runner,
+		articleReader:     opts.ArticleReader,
+		aiConf:            opts.AIConfig,
+		maxConcurrent:     opts.MaxConcurrent,
+		nextID:            nextID,
+		logger:            opts.Logger,
+		runTimeout:        runTimeout,
+		batchWindow:       batchWindow,
+		runTTL:            runTTL,
+		userLockTTL:       userLockTTL,
+		maxEvents:         maxEvents,
+		domAutoTimeout:    domAutoTimeout,
+		domConfirmTimeout: domConfirmTimeout,
+		shutdownCtx:       shutdownCtx,
+		shutdownCancel:    shutdownCancel,
+		activeRuns:        make(map[ctype.ID]*activeRun),
+		domActiveRuns:     make(map[ctype.ID]struct{}),
 	}
+}
+
+// ResolveDOMCapability 按当前实时站点配置与登录角色返回是否允许使用页面 DOM 操控及对应权限档位。
+func (m *RunManager) ResolveDOMCapability(userID ctype.ID, isAdmin bool) (bool, DOMAgentMode) {
+	if m == nil || m.aiConf == nil {
+		return false, DOMAgentModeNone
+	}
+	return ResolveDOMAgentCapability(m.aiConf(), userID, isAdmin)
 }
 
 // CreateRun 校验开关/路由/并发闸门/单用户锁/日额度，经 safego.Go 启动后台运行并立即返回 run_id。
@@ -156,6 +299,24 @@ func (m *RunManager) CreateRun(ctx context.Context, userID ctype.ID, isAdmin boo
 	if !aiConf.AssistantEnabled {
 		return "", apperr.New(apperr.CodeAIAgentDisabled)
 	}
+	aiConf.Agent = config.NormalizeAIAgentConfig(aiConf.Agent)
+
+	domMode := DOMAgentModeNone
+	if req.DOMMode {
+		allowed, mode := ResolveDOMAgentCapability(aiConf, userID, isAdmin)
+		if !allowed {
+			return "", apperr.New(apperr.CodeAIDOMForbidden)
+		}
+		if req.DOMSnapshot != nil {
+			if err := ValidateDOMSnapshot(req.DOMSnapshot); err != nil {
+				return "", err
+			}
+		}
+		domMode = mode
+	} else {
+		req.DOMSnapshot = nil
+	}
+
 	scene := req.ResolveScene()
 	if _, err := ai.ResolveRoute(aiConf, scene); err != nil {
 		return "", err
@@ -173,13 +334,15 @@ func (m *RunManager) CreateRun(ctx context.Context, userID ctype.ID, isAdmin boo
 		return "", apperr.Wrap(apperr.CodeCommonServiceFailed, err)
 	}
 
-	// 1. 全站有界并发闸门（现读配置上限，管理员调整 max_concurrent_runs 立即生效）。
-	if err := m.reserveGlobalSlot(runID, userID); err != nil {
+	// 1. 全站有界并发闸门（DOM 操控走独立并发子池，慢 DOM 任务绝不拖垮常规对话）。
+	domLimit := config.NormalizeDOMMaxConcurrentRuns(aiConf.Agent.DOMMaxConcurrentRuns)
+	if err := m.reserveGlobalSlot(runID, userID, req.DOMMode, domMode, isAdmin, domLimit); err != nil {
 		return "", err
 	}
 	releaseSlot := func() {
 		m.mu.Lock()
 		delete(m.activeRuns, runID)
+		delete(m.domActiveRuns, runID)
 		m.mu.Unlock()
 	}
 
@@ -199,12 +362,25 @@ func (m *RunManager) CreateRun(ctx context.Context, userID ctype.ID, isAdmin boo
 		_ = m.store.ReleaseUserLock(unlockCtx, userID, runID)
 	}
 
-	// 3. 动作级每日额度预扣（ADR-0028）：一次提问预扣 1 次，系统性失败幂等返还。
+	// 3. 动作级每日额度预扣（ADR-0028）：一次提问预扣 1 次，系统性失败幂等返还；
+	//    DOM 模式对非管理员另行预扣独立的每日 DOM 操控额度（管理员豁免，0 = 不限）。
 	lease, err := ai.BuyActionQuota(ctx, aiConf, ai.SceneAgentChat, userID, isAdmin)
 	if err != nil {
 		releaseLock()
 		releaseSlot()
 		return "", err
+	}
+	var domLease ai.QuotaLease
+	if req.DOMMode {
+		domLease, err = ai.BuyActionQuota(ctx, aiConf, ai.SceneAgentDOM, userID, isAdmin)
+		if err != nil {
+			if lease != nil {
+				_ = lease.Release(context.Background())
+			}
+			releaseLock()
+			releaseSlot()
+			return "", err
+		}
 	}
 
 	meta := RunMeta{
@@ -215,6 +391,9 @@ func (m *RunManager) CreateRun(ctx context.Context, userID ctype.ID, isAdmin boo
 		CreatedAt: time.Now().UnixMilli(),
 	}
 	if err := m.store.CreateRun(ctx, meta, m.runTTL); err != nil {
+		if domLease != nil {
+			_ = domLease.Release(context.Background())
+		}
 		if lease != nil {
 			_ = lease.Release(context.Background())
 		}
@@ -237,16 +416,60 @@ func (m *RunManager) CreateRun(ctx context.Context, userID ctype.ID, isAdmin boo
 	m.mu.Lock()
 	active := m.activeRuns[runID]
 	active.cancel = cancel
+	if req.DOMMode && req.DOMSnapshot != nil {
+		active.cacheDOMSnapshot(req.DOMSnapshot)
+	}
 	m.mu.Unlock()
 
 	m.hub.OpenRun(runID)
 	m.wg.Add(1)
 	safego.Go(m.panicHandler(), func() {
 		defer m.wg.Done()
-		m.executeRun(runCtx, active, aiConf, req, lease)
+		m.executeRun(runCtx, active, aiConf, req, lease, domLease)
 	})
 
 	return runID, nil
+}
+
+// SubmitToolResult 接收前端上报的 DOM 工具执行回执，校验归属/权限/快照体积后唤醒挂起协程。
+func (m *RunManager) SubmitToolResult(
+	ctx context.Context,
+	userID ctype.ID,
+	isAdmin bool,
+	runID ctype.ID,
+	result ClientToolResult,
+) error {
+	if userID.IsZero() {
+		return apperr.New(apperr.CodeAuthRequired)
+	}
+	if _, err := m.VerifyAccess(ctx, userID, runID); err != nil {
+		return err
+	}
+	if allowed, _ := m.ResolveDOMCapability(userID, isAdmin); !allowed {
+		return apperr.New(apperr.CodeAIDOMForbidden)
+	}
+	result.CallID = strings.TrimSpace(result.CallID)
+	if result.CallID == "" {
+		return apperr.New(apperr.CodeAIRunInvalidInput)
+	}
+	result.SnapshotID = sanitizeSingleLineText(result.SnapshotID, 64)
+	result.Message = sanitizeSingleLineText(result.Message, 500)
+	if !result.Aborted && result.Snapshot != nil {
+		if err := ValidateDOMSnapshot(result.Snapshot); err != nil {
+			return err
+		}
+	}
+
+	m.mu.Lock()
+	active := m.activeRuns[runID]
+	m.mu.Unlock()
+	if active == nil || !active.isDOM {
+		return apperr.New(apperr.CodeAIRunNotFound)
+	}
+	if !active.deliverToolResult(result) {
+		return apperr.New(apperr.CodeAIDOMToolCallNotFound)
+	}
+	return nil
 }
 
 // VerifyAccess 校验运行态存在性与跨用户归属（供 SSE handler 在切换流头前早退）。
@@ -386,7 +609,13 @@ func (m *RunManager) Shutdown(ctx context.Context) error {
 	}
 }
 
-func (m *RunManager) reserveGlobalSlot(runID, userID ctype.ID) error {
+func (m *RunManager) reserveGlobalSlot(
+	runID, userID ctype.ID,
+	isDOM bool,
+	domMode DOMAgentMode,
+	isAdmin bool,
+	domLimit int,
+) error {
 	limit := config.DefaultAIMaxConcurrentRuns
 	if m.maxConcurrent != nil {
 		limit = config.NormalizeAIMaxConcurrentRuns(m.maxConcurrent())
@@ -395,13 +624,25 @@ func (m *RunManager) reserveGlobalSlot(runID, userID ctype.ID) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if len(m.activeRuns) >= limit {
-		return apperr.New(apperr.CodeAIRunCapacityFull)
+	if isDOM {
+		if len(m.domActiveRuns) >= domLimit {
+			return apperr.New(apperr.CodeAIRunCapacityFull)
+		}
+		m.domActiveRuns[runID] = struct{}{}
+	} else {
+		normalRunning := len(m.activeRuns) - len(m.domActiveRuns)
+		if normalRunning >= limit {
+			return apperr.New(apperr.CodeAIRunCapacityFull)
+		}
 	}
+
 	m.activeRuns[runID] = &activeRun{
-		runID:  runID,
-		userID: userID,
-		done:   make(chan struct{}),
+		runID:   runID,
+		userID:  userID,
+		isDOM:   isDOM,
+		domMode: domMode,
+		isAdmin: isAdmin,
+		done:    make(chan struct{}),
 	}
 	return nil
 }
@@ -412,12 +653,18 @@ func (m *RunManager) executeRun(
 	aiConf conf.AI,
 	req RunRequest,
 	lease ai.QuotaLease,
+	domLease ai.QuotaLease,
 ) {
 	cleanupCtx := func() (context.Context, context.CancelFunc) {
 		return context.WithTimeout(context.Background(), 5*time.Second)
 	}
 
-	defer func() {
+	var slotsReleased atomic.Bool
+	releaseRunResources := func() {
+		if !slotsReleased.CompareAndSwap(false, true) {
+			return
+		}
+		active.abortPendingTools()
 		if active.cancel != nil {
 			active.cancel()
 		}
@@ -427,13 +674,25 @@ func (m *RunManager) executeRun(
 
 		m.mu.Lock()
 		delete(m.activeRuns, active.runID)
+		delete(m.domActiveRuns, active.runID)
 		m.mu.Unlock()
+	}
 
+	defer func() {
+		releaseRunResources()
 		m.hub.CloseRun(active.runID)
 		close(active.done)
 	}()
 
 	emitter := newBatchingEmitter(m, active.runID, m.batchWindow)
+	if active.isDOM {
+		runCtx = withDOMBridge(runCtx, &runDOMBridge{
+			active:         active,
+			emit:           emitter,
+			autoTimeout:    m.domAutoTimeout,
+			confirmTimeout: m.domConfirmTimeout,
+		})
+	}
 	var runErr error
 	var panicked bool
 
@@ -454,6 +713,9 @@ func (m *RunManager) executeRun(
 	defer flushCancel()
 	emitter.Flush(flushCtx)
 
+	// 在发布终态帧之前释放用户锁与并发槽位，避免客户端收到 done/error/canceled 后立即重发请求命中短暂竞态。
+	releaseRunResources()
+
 	switch {
 	case active.canceledByUser.Load():
 		_ = m.appendAndPublish(flushCtx, active.runID, EventCanceled, CanceledPayload{Reason: "user_canceled"})
@@ -461,6 +723,9 @@ func (m *RunManager) executeRun(
 
 	case runErr != nil || panicked:
 		// 系统性失败（含超时 / 上游故障 / panic / 服务优雅停机）：幂等返还预扣额度。
+		if domLease != nil {
+			_ = domLease.Release(flushCtx)
+		}
 		if lease != nil {
 			_ = lease.Release(flushCtx)
 		}

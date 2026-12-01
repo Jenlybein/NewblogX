@@ -105,6 +105,9 @@ func reserveQuota(ctx context.Context, aiConf conf.AI, scene string, userID ctyp
 		return nil, nil
 	}
 	limit := SceneDailyLimit(aiConf.DailyLimits, scene)
+	if scene == SceneAgentDOM {
+		limit = aiConf.Agent.DOMDailyUserLimit
+	}
 	if limit <= 0 {
 		// 0 = 不限：连计数都不写，避免给不限的场景白写一个键。
 		return nil, nil

@@ -16,7 +16,7 @@
  * 所有时间边界由后端按东八区切；口径提示直接写"算的是哪段时间"。
  */
 import { computed, onMounted, ref } from 'vue'
-import { NAlert, NCard, NRadioButton, NRadioGroup, NSpace, NTag, useMessage } from 'naive-ui'
+import { NAlert, NButton, NCard, NRadioButton, NRadioGroup, NSpace, NTag, useMessage } from 'naive-ui'
 import MetricCard from '~/components/media/MetricCard.vue'
 import { isAuthLikeError } from '~/services/http/errors'
 import {
@@ -154,18 +154,29 @@ function topBarWidth(viewCount: number) {
   return `${Math.max(4, Math.round((viewCount / topMax.value) * 100))}%`
 }
 
+let trendSeq = 0
+let aiSeq = 0
+
 async function loadTrend() {
+  const seq = ++trendSeq
   try {
-    trend.value = await getGrowthData(trendType.value, trendRange.value)
+    const next = await getGrowthData(trendType.value, trendRange.value)
+    if (seq !== trendSeq) return
+    trend.value = next
   } catch {
+    if (seq !== trendSeq) return
     message.error('趋势数据加载失败')
   }
 }
 
 async function loadAIUsage() {
+  const seq = ++aiSeq
   try {
-    aiUsage.value = await getAIUsage(aiRange.value)
+    const next = await getAIUsage(aiRange.value)
+    if (seq !== aiSeq) return
+    aiUsage.value = next
   } catch {
+    if (seq !== aiSeq) return
     message.error('AI 用量加载失败')
   }
 }
@@ -257,8 +268,7 @@ onMounted(refresh)
       <!-- ① 报头：一句话结论 + 刷新 -->
       <section class="admin-overview__masthead" data-role="admin-masthead">
         <div class="min-w-0">
-          <p class="eyebrow">Site Pulse · 近 7 天</p>
-          <p class="admin-overview__headline">{{ headline }}</p>
+          <p class="admin-overview__headline tabular-nums">{{ headline }}</p>
           <p class="admin-hint">
             访问量按东八区自然日 + IP/UA 去重，已过滤爬虫；文章与用户为累计值，不随下面的时间窗变化。
           </p>
@@ -397,19 +407,19 @@ onMounted(refresh)
           <dl class="admin-overview__facts" data-role="admin-health">
             <div class="admin-overview__fact">
               <dt>待审核稿件</dt>
-              <dd><NuxtLink to="/review">{{ pendingReviews.length }}<small>篇</small></NuxtLink></dd>
+              <dd><NuxtLink to="/review">{{ formatNumber(pendingReviews.length) }}<small>篇</small></NuxtLink></dd>
             </div>
             <div class="admin-overview__fact">
               <dt>本周新增文章</dt>
-              <dd>{{ overview.new_articles }}<small>篇</small></dd>
+              <dd>{{ formatNumber(overview.new_articles) }}<small>篇</small></dd>
             </div>
             <div class="admin-overview__fact">
               <dt>本周新增注册</dt>
-              <dd>{{ overview.new_users }}<small>人</small></dd>
+              <dd>{{ formatNumber(overview.new_users) }}<small>人</small></dd>
             </div>
             <div class="admin-overview__fact">
               <!-- 天数如实标出：访问量只保留最近 30 天，不能把 30 天的数字说成一年的。 -->
-              <dt>近 {{ overview.visits_days }} 天访问</dt>
+              <dt>{{ overview.visits_days ? `近 ${overview.visits_days} 天访问` : '近期访问' }}</dt>
               <dd>{{ formatNumber(overview.visits) }}<small>次</small></dd>
             </div>
           </dl>
@@ -456,7 +466,10 @@ onMounted(refresh)
       站点还没有内容。先去发布第一篇文章，这里的数字才会有意义。
     </NAlert>
     <NAlert v-else-if="sumFailed && !loading" type="warning" :bordered="false" data-role="admin-sum-failed">
-      站点汇总这次没读到，上面的累计数字可能不准确；刷新页面可以重试。
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span>站点汇总这次没读到，上面的累计数字可能不准确；可以点击重试。</span>
+        <NButton quaternary size="tiny" :loading="loading" @click="refresh">重试</NButton>
+      </div>
     </NAlert>
   </NSpace>
 </template>
@@ -631,9 +644,11 @@ onMounted(refresh)
   white-space: nowrap;
 }
 
-.admin-overview__rank-title:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+@media (hover: hover) and (pointer: fine) {
+  .admin-overview__rank-title:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
 }
 
 .admin-overview__rank-meta {
@@ -733,9 +748,11 @@ onMounted(refresh)
   line-height: 1.2;
 }
 
-.admin-overview__fact dd a:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+@media (hover: hover) and (pointer: fine) {
+  .admin-overview__fact dd a:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
 }
 
 .admin-overview__fact small {

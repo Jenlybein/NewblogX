@@ -57,15 +57,17 @@ function token(name: string): string {
 }
 
 const hasData = computed(() => props.points.some(point => point.count > 0))
+const themeStore = useThemeStore()
 
 function buildOption() {
   const ink = token('--color-ink')
   const muted = token('--color-ink-muted')
   const line = token('--color-line')
   const accent = token('--color-link')
+  const reducedMotion = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
   return {
-    animationDuration: MOTION_EXPRESSIVE_MS.chartReveal,
+    animationDuration: reducedMotion ? 0 : MOTION_EXPRESSIVE_MS.chartReveal,
     grid: props.spark
       ? { left: 0, right: 0, top: 4, bottom: 4 }
       : { left: 8, right: 12, top: 16, bottom: 24, containLabel: true },
@@ -119,21 +121,25 @@ function render() {
   chart.setOption(buildOption(), true)
 }
 
+function handleResize() {
+  chart?.resize()
+}
+
 onMounted(() => {
   if (!host.value) return
   chart = echarts.init(host.value)
   render()
   // 容器宽度变化时重算：卡片在栅格里，窗口一缩放宽度就变。
-  window.addEventListener('resize', render)
+  window.addEventListener('resize', handleResize)
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('resize', render)
+  window.removeEventListener('resize', handleResize)
   chart?.dispose()
   chart = null
 })
 
-watch(() => [props.points, props.label], render, { deep: true })
+watch(() => [props.points, props.label, themeStore.theme], render, { deep: true })
 </script>
 
 <template>

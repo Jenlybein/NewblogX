@@ -23,7 +23,11 @@ const form = reactive({
   email: '',
 })
 
-onMounted(async () => {
+const statusCheckFailed = ref(false)
+
+async function checkStatus() {
+  checking.value = true
+  statusCheckFailed.value = false
   try {
     const status = await getSetupStatus()
     if (!status.needs_admin) {
@@ -32,13 +36,19 @@ onMounted(async () => {
       return
     }
   } catch {
+    statusCheckFailed.value = true
     message.error('无法确认站点初始化状态，请检查后端是否已启动')
   } finally {
     checking.value = false
   }
+}
+
+onMounted(() => {
+  void checkStatus()
 })
 
 async function submit() {
+  if (checking.value || submitting.value) return
   const username = form.username.trim()
   const email = form.email.trim()
 
@@ -85,7 +95,6 @@ async function submit() {
         </div>
 
         <div class="admin-login-copy">
-          <p class="eyebrow">First Run</p>
           <h1>初始化</h1>
           <p class="muted mt-4 max-w-[680px] leading-7">
             站点还没有管理员账号。设置好之后这个入口会永久关闭，
@@ -102,69 +111,82 @@ async function submit() {
           </div>
         </template>
 
-        <NSpace vertical :size="16">
-          <NInput
-            v-model:value="form.username"
-            size="large"
-            placeholder="管理员用户名"
-            :disabled="checking"
-            clearable
-          >
-            <template #prefix>
-              <IconUser :size="16" />
-            </template>
-          </NInput>
+        <form @submit.prevent="submit">
+          <NSpace vertical :size="16">
+            <div v-if="statusCheckFailed" class="flex items-center justify-between gap-2 rounded-field border border-line px-3 py-2 text-xs text-ink-muted" role="alert">
+              <span>未能确认站点初始化状态</span>
+              <NButton quaternary size="tiny" :loading="checking" @click="checkStatus">重试</NButton>
+            </div>
 
-          <NInput
-            v-model:value="form.password"
-            type="password"
-            show-password-on="click"
-            size="large"
-            placeholder="登录密码（至少 8 位）"
-            :disabled="checking"
-          >
-            <template #prefix>
-              <IconLock :size="16" />
-            </template>
-          </NInput>
+            <NInput
+              v-model:value="form.username"
+              size="large"
+              placeholder="管理员用户名"
+              aria-label="管理员用户名"
+              :input-props="{ autocomplete: 'username' }"
+              :disabled="checking"
+              clearable
+            >
+              <template #prefix>
+                <IconUser :size="16" aria-hidden="true" />
+              </template>
+            </NInput>
 
-          <NInput
-            v-model:value="form.confirm"
-            type="password"
-            show-password-on="click"
-            size="large"
-            placeholder="再输一次密码"
-            :disabled="checking"
-            @keyup.enter="submit"
-          >
-            <template #prefix>
-              <IconLock :size="16" />
-            </template>
-          </NInput>
+            <NInput
+              v-model:value="form.password"
+              type="password"
+              show-password-on="click"
+              size="large"
+              placeholder="登录密码（至少 8 位）"
+              aria-label="登录密码"
+              :input-props="{ autocomplete: 'new-password' }"
+              :disabled="checking"
+            >
+              <template #prefix>
+                <IconLock :size="16" aria-hidden="true" />
+              </template>
+            </NInput>
 
-          <NInput
-            v-model:value="form.email"
-            size="large"
-            placeholder="邮箱（可选，用于找回密码）"
-            :disabled="checking"
-            @keyup.enter="submit"
-          >
-            <template #prefix>
-              <IconMail :size="16" />
-            </template>
-          </NInput>
+            <NInput
+              v-model:value="form.confirm"
+              type="password"
+              show-password-on="click"
+              size="large"
+              placeholder="再输一次密码"
+              aria-label="确认登录密码"
+              :input-props="{ autocomplete: 'new-password' }"
+              :disabled="checking"
+            >
+              <template #prefix>
+                <IconLock :size="16" aria-hidden="true" />
+              </template>
+            </NInput>
 
-          <NButton
-            type="primary"
-            size="large"
-            block
-            :loading="submitting"
-            :disabled="checking"
-            @click="submit"
-          >
-            创建并进入登录页
-          </NButton>
-        </NSpace>
+            <NInput
+              v-model:value="form.email"
+              size="large"
+              placeholder="邮箱（可选，用于找回密码）"
+              aria-label="邮箱（可选）"
+              :input-props="{ type: 'email', autocomplete: 'email', spellcheck: 'false' }"
+              :disabled="checking"
+            >
+              <template #prefix>
+                <IconMail :size="16" aria-hidden="true" />
+              </template>
+            </NInput>
+
+            <NButton
+              type="primary"
+              attr-type="submit"
+              size="large"
+              block
+              :loading="submitting"
+              :disabled="checking"
+            >
+              创建并进入登录页
+            </NButton>
+          </NSpace>
+        </form>
       </NCard>
     </div>
   </main>

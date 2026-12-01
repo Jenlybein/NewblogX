@@ -52,7 +52,9 @@
    */
   .admin-shell {
     height: 100vh;
+    height: 100dvh;
     min-height: 100vh;
+    min-height: 100dvh;
     overflow: hidden;
   }
 
@@ -114,22 +116,33 @@
   /* 父项是展开/收起的按钮而不是链接：要显式清掉按钮默认的边框/底色/居中。 */
   .admin-nav__group-title {
     @apply flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent px-1 py-2 text-left text-sm;
+    border-radius: var(--radius-sm);
     color: inherit;
     font: inherit;
+    transition:
+      color var(--motion-fast) var(--motion-ease),
+      background-color var(--motion-fast) var(--motion-ease),
+      transform var(--motion-fast) var(--motion-ease);
   }
 
-  .admin-nav__group-title:hover {
-    color: var(--color-ink);
-    background: var(--color-bg-subtle);
+  @media (hover: hover) and (pointer: fine) {
+    .admin-nav__group-title:hover {
+      color: var(--color-ink);
+      background: var(--color-bg-subtle);
+    }
+  }
+
+  .admin-nav__group-title:active {
+    transform: scale(0.98);
   }
 
   .admin-nav__toggle {
-    @apply flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center border-0 bg-transparent p-0;
+    @apply ml-auto flex h-7 w-7 shrink-0 items-center justify-center border-0 bg-transparent p-0;
     color: inherit;
   }
 
   .admin-nav__chevron {
-    transition: transform var(--motion-fast) ease;
+    transition: transform var(--motion-fast) var(--motion-ease);
   }
 
   .admin-nav__chevron--open {
@@ -144,6 +157,10 @@
     @apply flex min-w-0 items-center gap-2 px-3 py-2 text-sm;
     border-radius: var(--radius-sm);
     color: var(--color-ink-muted);
+    transition:
+      color var(--motion-fast) var(--motion-ease),
+      background-color var(--motion-fast) var(--motion-ease),
+      transform var(--motion-fast) var(--motion-ease);
   }
 
   .admin-nav__item[data-depth='1'] > .admin-nav__link {
@@ -180,9 +197,22 @@
     padding-left: 4.75rem;
   }
 
-  .admin-nav__link:hover {
-    color: var(--color-ink);
-    background: var(--color-bg-subtle);
+  @media (hover: hover) and (pointer: fine) {
+    .admin-nav__link:hover {
+      color: var(--color-ink);
+      background: var(--color-bg-subtle);
+    }
+  }
+
+  .admin-nav__link:active {
+    transform: scale(0.98);
+  }
+
+  @media (pointer: coarse) {
+    .admin-nav__group-title,
+    .admin-nav__link {
+      min-height: 44px;
+    }
   }
 
   /* 选中叶子：底色 + 左侧竖条 + 加重。竖条用 inset shadow 而不是 border-left，
@@ -256,7 +286,7 @@
     border-radius: var(--radius-lg);
     border-color: var(--color-line);
     background: var(--color-surface);
-    box-shadow: 0 24px 60px var(--color-shadow);
+    box-shadow: var(--shadow-card);
   }
 
   .admin-page-title {
@@ -297,7 +327,7 @@
     border-radius: var(--radius-lg);
     border: 1px solid var(--color-line);
     background: var(--color-surface-raised);
-    box-shadow: 0 24px 60px var(--color-shadow);
+    box-shadow: var(--shadow-card);
   }
 
   .admin-card :where(.n-card-header) {
@@ -319,7 +349,7 @@
   }
 
   .admin-stat-value {
-    @apply mt-2 text-3xl font-semibold;
+    @apply mt-2 text-3xl font-semibold tabular-nums;
     letter-spacing: var(--type-tracking-title);
   }
 
@@ -408,18 +438,24 @@
 
   .admin-login-page {
     @apply flex min-h-screen items-center justify-center p-6;
+    min-height: 100dvh;
   }
 
   .admin-login-shell {
     @apply grid w-full max-w-[1180px] gap-5 lg:grid-cols-[minmax(0,1.15fr)_420px];
-    min-height: 640px;
+  }
+
+  @media (min-width: 1024px) {
+    .admin-login-shell {
+      min-height: 640px;
+    }
   }
 
   .admin-login-card {
     border-radius: var(--radius-lg);
     border: 1px solid var(--color-line);
     background: var(--color-surface);
-    box-shadow: 0 24px 60px var(--color-shadow);
+    box-shadow: var(--shadow-card);
   }
 
   /* 登录 hero 是**固定深墨面**，不随主题翻转。
@@ -438,7 +474,7 @@
     border: 1px solid var(--color-line);
     background: linear-gradient(135deg, var(--color-surface-inverse) 0%, var(--color-ink-muted) 100%);
     color: var(--color-on-inverse);
-    box-shadow: 0 24px 60px var(--color-shadow);
+    box-shadow: var(--shadow-card);
   }
 
   .admin-login-hero .muted,
@@ -459,12 +495,19 @@
     color: var(--color-ink);
     transition:
       border-color var(--motion-fast) var(--motion-ease),
-      background-color var(--motion-fast) var(--motion-ease);
+      background-color var(--motion-fast) var(--motion-ease),
+      transform var(--motion-fast) var(--motion-ease);
   }
 
-  .admin-user-pill:hover {
-    border-color: var(--color-line-strong);
-    background: var(--color-surface-raised);
+  @media (hover: hover) and (pointer: fine) {
+    .admin-user-pill:hover {
+      border-color: var(--color-line-strong);
+      background: var(--color-surface-raised);
+    }
+  }
+
+  .admin-user-pill:active {
+    transform: scale(0.97);
   }
 
   .admin-empty {
@@ -474,13 +517,16 @@
 
   /* 设置页里的行内跳转链接（例如「图形验证码」页指向「登录与发码」）。 */
 .admin-link {
-  color: var(--color-accent);
+  color: var(--color-link);
   text-decoration: underline;
   text-underline-offset: 2px;
+  transition: opacity var(--motion-fast) var(--motion-ease);
 }
 
-.admin-link:hover {
-  opacity: 0.8;
+@media (hover: hover) and (pointer: fine) {
+  .admin-link:hover {
+    opacity: 0.8;
+  }
 }
 
 .admin-hint {
@@ -790,7 +836,7 @@
   .admin-settings-title {
     @apply mb-3 mt-8 border-t pt-6 text-base font-semibold;
 
-    border-color: var(--color-border);
+    border-color: var(--color-line);
 
     &:first-child {
       @apply mt-0 border-t-0 pt-0;
@@ -896,10 +942,16 @@
   transition: border-color var(--motion-fast) var(--motion-ease), transform var(--motion-fast) var(--motion-ease);
 }
 
-.collection-card:hover,
 .collection-card:focus-within {
   border-color: var(--color-ink-muted);
   transform: translateY(-2px);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .collection-card:hover {
+    border-color: var(--color-ink-muted);
+    transform: translateY(-2px);
+  }
 }
 
 .collection-card__cover {
@@ -943,6 +995,17 @@
 .collection-card:focus-within .collection-card__hover {
   visibility: visible;
   opacity: 1;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .collection-card__hover {
+    visibility: visible;
+    opacity: 1;
+    background: transparent;
+    align-items: flex-end;
+    justify-content: flex-end;
+    padding: 0.5rem;
+  }
 }
 
 .collection-card__body {
@@ -1745,10 +1808,40 @@
   opacity: 1;
 }
 
+@media (hover: none), (pointer: coarse) {
+  .outline-node__more {
+    opacity: 1;
+  }
+
+  .entity-tile__hover {
+    visibility: visible;
+    opacity: 1;
+  }
+}
+
+.admin-force-demote-modal {
+  width: min(520px, calc(100vw - 2rem));
+}
+
 /* 减少动态偏好：只把时长压到 0，不改写 transition 简写（门禁要求简写里必须是 --motion-*）。 */
 @media (prefers-reduced-motion: reduce) {
-  .outline-node__more {
+  .outline-node__more,
+  .admin-nav__group-title,
+  .admin-nav__link,
+  .admin-nav__chevron,
+  .admin-user-pill,
+  .collection-card,
+  .admin-sider,
+  .admin-sider-scrim {
     transition-duration: 0ms;
+  }
+
+  .admin-nav__group-title:active,
+  .admin-nav__link:active,
+  .admin-user-pill:active,
+  .collection-card:hover,
+  .collection-card:focus-within {
+    transform: none;
   }
 }
 
@@ -1766,6 +1859,9 @@
   border-radius: var(--radius-sm);
   background: var(--color-surface);
   cursor: pointer;
+  transition:
+    border-color var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
 }
 
 .admin-login-captcha img {
@@ -1775,8 +1871,14 @@
   object-fit: cover;
 }
 
-.admin-login-captcha:hover {
-  border-color: var(--color-line-strong);
+@media (hover: hover) and (pointer: fine) {
+  .admin-login-captcha:hover {
+    border-color: var(--color-line-strong);
+  }
+}
+
+.admin-login-captcha:active {
+  transform: scale(0.97);
 }
 
 /* 后台侧栏：≤1023 收成左侧贴边抽屉；桌面仍是常驻栏。开关沿用写作台的
@@ -1823,13 +1925,17 @@
     position: fixed;
     inset: 0;
     z-index: 65;
-    display: none;
+    display: block;
     background: color-mix(in srgb, var(--color-ink) 38%, transparent);
     cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--motion-fast) var(--motion-ease);
   }
 
   #admin-sider-toggle:checked ~ .admin-sider-scrim {
-    display: block;
+    opacity: 1;
+    pointer-events: auto;
   }
 
   .admin-sider {
@@ -1840,17 +1946,22 @@
     z-index: 70;
     width: 276px !important;
     max-width: 86vw;
+    padding-bottom: env(safe-area-inset-bottom);
     overflow-y: auto;
     visibility: hidden;
     translate: -100% 0;
-    transition: translate var(--motion-fast) var(--motion-ease);
+    transition:
+      translate var(--motion-base) var(--motion-ease),
+      visibility var(--motion-base) var(--motion-ease);
     box-shadow: var(--shadow-lg);
   }
 
   #admin-sider-toggle:checked ~ .admin-shell .admin-sider {
     visibility: visible;
     translate: 0 0;
-    transition: translate var(--motion-fast) var(--motion-ease);
+    transition:
+      translate var(--motion-base) var(--motion-ease),
+      visibility var(--motion-fast) var(--motion-ease);
   }
 
   .admin-sider-close {

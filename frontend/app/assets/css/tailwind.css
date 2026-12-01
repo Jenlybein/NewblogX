@@ -990,9 +990,11 @@
     @apply inline-flex min-h-[44px] items-center justify-center gap-2 rounded-field border border-line bg-surface px-4 text-sm font-semibold text-ink transition-colors;
   }
 
-  .article-action:hover {
-    border-color: var(--color-line-strong);
-    background: var(--color-line-faint);
+  @media (hover: hover) and (pointer: fine) {
+    .article-action:hover {
+      border-color: var(--color-line-strong);
+      background: var(--color-line-faint);
+    }
   }
 
   .article-action:focus-visible {
@@ -1011,10 +1013,12 @@
     color: var(--color-on-strong);
   }
 
-  .article-action--primary:hover {
-    border-color: var(--color-ink-muted);
-    background: var(--color-ink-muted);
-    color: var(--color-bg-page);
+  @media (hover: hover) and (pointer: fine) {
+    .article-action--primary:hover {
+      border-color: var(--color-ink-muted);
+      background: var(--color-ink-muted);
+      color: var(--color-bg-page);
+    }
   }
 
   /* 收藏按钮原来的 `--danger` 档随 hero 互动按钮一起退役（票 236 把四个动作搬进互动条，
@@ -1024,6 +1028,12 @@
     min-height: 36px;
     padding-inline: 0.75rem;
     font-size: 0.8125rem;
+  }
+
+  @media (pointer: coarse) {
+    .article-action--compact {
+      min-height: 44px;
+    }
   }
 
   /* ==========================================================================
@@ -1065,9 +1075,11 @@
     color: var(--color-ink);
   }
 
-  .article-actions-bar__button.is-active:hover {
-    border-color: var(--color-ink);
-    background: var(--color-line-faint);
+  @media (hover: hover) and (pointer: fine) {
+    .article-actions-bar__button.is-active:hover {
+      border-color: var(--color-ink);
+      background: var(--color-line-faint);
+    }
   }
 
   /* 右栏互动条所在的纸面卡片：与作者卡 / 目录卡同一种纸面，只做内边距。 */
@@ -1224,7 +1236,7 @@
   }
 
   .article-author__joined {
-    @apply m-0 mt-1 text-xs text-ink-muted;
+    @apply m-0 mt-1 text-xs text-ink-muted tabular-nums;
   }
 
   /* 签名限两行（票 237）：作者卡是不吸顶右栏里的第一张卡，签名长度不能决定
@@ -1255,7 +1267,7 @@
   }
 
   .article-author__stat dd {
-    @apply m-0 mt-1 font-body text-xl leading-title-sm tracking-title-sm text-ink;
+    @apply m-0 mt-1 font-body text-xl leading-title-sm tracking-title-sm text-ink tabular-nums;
   }
 
   .article-author__actions {
@@ -1275,7 +1287,7 @@
   }
 
   .comment-panel__count {
-    @apply inline-flex min-h-[24px] items-center rounded-pill border border-line-faint bg-subtle px-2 text-xs text-ink-muted;
+    @apply inline-flex min-h-[24px] items-center rounded-pill border border-line-faint bg-subtle px-2 text-xs text-ink-muted tabular-nums;
   }
 
   .comment-panel__thread {
@@ -1412,9 +1424,27 @@
     cursor: pointer;
   }
 
-  .comment-sheet__close:hover {
-    border-color: var(--color-line);
-    color: var(--color-ink);
+  @media (hover: hover) and (pointer: fine) {
+    .comment-sheet__close:hover {
+      border-color: var(--color-line);
+      color: var(--color-ink);
+    }
+  }
+
+  .comment-sheet__close:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+
+  @media (pointer: coarse) {
+    .comment-sheet__close {
+      width: 2.75rem;
+      height: 2.75rem;
+    }
+
+    .comment-sheet__handle {
+      height: 2.75rem;
+    }
   }
 
   /* 面板里的输入本体不再自带卡片：纸面由面板提供，否则会出现双层边。 */
@@ -1484,10 +1514,12 @@
     @apply inline-flex min-w-0 items-start gap-3 text-ink;
   }
 
-  .comment__author-link:hover {
-    text-decoration: underline;
-    text-decoration-thickness: 1px;
-    text-underline-offset: 4px;
+  @media (hover: hover) and (pointer: fine) {
+    .comment__author-link:hover {
+      text-decoration: underline;
+      text-decoration-thickness: 1px;
+      text-underline-offset: 4px;
+    }
   }
 
   .comment__author-link:focus-visible {
@@ -1501,7 +1533,7 @@
   }
 
   .comment__time {
-    @apply text-sm text-ink-muted;
+    @apply text-sm text-ink-muted tabular-nums;
   }
 
   .comment__body {
@@ -1522,9 +1554,19 @@
     @apply inline-flex min-h-[32px] items-center gap-1 rounded-control px-1.5 text-sm text-ink-muted transition-colors;
   }
 
-  .comment-action:hover {
-    background-color: var(--color-bg-subtle);
-    color: var(--color-ink);
+  @media (hover: hover) and (pointer: fine) {
+    .comment-action:hover {
+      background-color: var(--color-bg-subtle);
+      color: var(--color-ink);
+    }
+  }
+
+  @media (pointer: coarse) {
+    .comment-action {
+      min-height: 44px;
+      min-width: 44px;
+      justify-content: center;
+    }
   }
 
   .comment-action:focus-visible {
@@ -1548,8 +1590,16 @@
     @apply inline-flex min-h-[32px] items-center gap-1.5 rounded-pill border border-line-faint bg-subtle px-3 text-xs font-semibold text-link transition-colors;
   }
 
-  .comment-capsule:hover {
-    border-color: var(--color-line-strong);
+  @media (hover: hover) and (pointer: fine) {
+    .comment-capsule:hover {
+      border-color: var(--color-line-strong);
+    }
+  }
+
+  @media (pointer: coarse) {
+    .comment-capsule {
+      min-height: 44px;
+    }
   }
 
   .comment-capsule:focus-visible {
@@ -1616,13 +1666,14 @@
   /* 减少动态：这一块整段即时（不是放慢），就近兜底，不依赖全站那条统一开关。 */
   @media (prefers-reduced-motion: reduce) {
     .comment__replies,
-    .comment__replies-item {
+    .comment__replies-item,
+    .comment-capsule__chevron {
       transition: none;
     }
   }
 
   .comment__pagination {
-    @apply flex flex-wrap items-center justify-between gap-3 text-xs text-ink-muted;
+    @apply flex flex-wrap items-center justify-between gap-3 text-xs text-ink-muted tabular-nums;
   }
 
   .comment__pagination-actions {
@@ -1633,8 +1684,16 @@
     @apply inline-flex min-h-[32px] items-center rounded-control border border-line bg-surface px-2.5 text-xs font-semibold text-ink transition-colors;
   }
 
-  .comment-page-button:hover {
-    border-color: var(--color-line-strong);
+  @media (hover: hover) and (pointer: fine) {
+    .comment-page-button:hover {
+      border-color: var(--color-line-strong);
+    }
+  }
+
+  @media (pointer: coarse) {
+    .comment-page-button {
+      min-height: 44px;
+    }
   }
 
   .comment-page-button:disabled {
@@ -1660,7 +1719,7 @@
       @apply w-full;
     }
 
-    .article-action {
+    .article-actions .article-action {
       @apply flex-1;
     }
 
@@ -3973,8 +4032,10 @@ html {
   border-bottom: 0;
 }
 
-.favorite-chooser-row:hover {
-  background: var(--color-bg-subtle);
+@media (hover: hover) and (pointer: fine) {
+  .favorite-chooser-row:hover {
+    background: var(--color-bg-subtle);
+  }
 }
 
 .favorite-chooser-row__body {
@@ -4045,8 +4106,27 @@ html {
     color var(--motion-fast) var(--motion-ease);
 }
 
-.favorite-chooser-row__toggle:hover {
-  background: var(--color-bg-subtle);
+@media (hover: hover) and (pointer: fine) {
+  .favorite-chooser-row__toggle:hover {
+    background: var(--color-bg-subtle);
+  }
+}
+
+.favorite-chooser-row__toggle:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .favorite-chooser-row__toggle {
+    position: relative;
+  }
+
+  .favorite-chooser-row__toggle::after {
+    content: "";
+    position: absolute;
+    inset: -8px;
+  }
 }
 
 .favorite-chooser-row__toggle.is-included {
@@ -4439,6 +4519,12 @@ html {
     box-shadow: var(--shadow-card);
   }
 
+  .article-aside-tab:focus-visible,
+  .article-aside__close:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+
   .article-aside {
     position: fixed;
     top: 0;
@@ -4448,12 +4534,15 @@ html {
     width: min(92vw, 360px);
     padding: 0 1.25rem calc(1.5rem + env(safe-area-inset-bottom));
     overflow-y: auto;
+    overscroll-behavior: contain;
     background: var(--color-surface);
     border-left: 1px solid var(--color-line);
     border-radius: var(--radius-lg) 0 0 var(--radius-lg);
     visibility: hidden;
     translate: 100% 0;
-    transition: translate var(--motion-fast) var(--motion-ease);
+    transition:
+      translate var(--motion-base) var(--motion-ease),
+      visibility 0s linear var(--motion-base);
   }
 
   .article-aside-drawer {
@@ -4478,10 +4567,31 @@ html {
     background: var(--color-surface-raised);
   }
 
-
   .article-aside.is-aside-open {
     visibility: visible;
     translate: 0 0;
+    transition:
+      translate var(--motion-base) var(--motion-ease),
+      visibility 0s linear 0s;
+  }
+
+  .aside-scrim-enter-active,
+  .aside-scrim-leave-active {
+    transition: opacity var(--motion-fast) var(--motion-ease);
+  }
+
+  .aside-scrim-enter-from,
+  .aside-scrim-leave-to {
+    opacity: 0;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .article-aside,
+    .article-aside.is-aside-open,
+    .aside-scrim-enter-active,
+    .aside-scrim-leave-active {
+      transition: none;
+    }
   }
 
   .article-aside__close {

@@ -68,7 +68,7 @@ import LoadingSkeleton from "~/components/common/LoadingSkeleton.vue";
   display: none;
 }
 
-@media (min-width: 1024px) {
+@media (min-width: 1101px) {
   .article-skeleton__aside-extra {
     display: flex;
   }

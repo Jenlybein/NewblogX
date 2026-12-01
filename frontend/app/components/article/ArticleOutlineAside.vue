@@ -33,21 +33,26 @@ const visible = computed(() => props.pending || hasTree.value);
 const panelState = computed(() => (props.pending ? "pending" : "ready"));
 // 切树（合集/项目换了 owner）时重建面板：折叠状态按树存 localStorage。
 const panelKey = computed(() => `${props.context?.owner_kind ?? 0}:${props.context?.owner_id ?? ""}`);
-// 面板眉题只表达"这棵树属于谁"：语义与 `outlineKind` 的 owner_kind 口径一致，
-// 未知值不猜归属，退回通用的 Outline。
-const ownerEyebrow = computed(() => {
+const outlineHeading = computed(() => {
   switch (outlineContextKind(props.context)) {
     case "collection":
-      return "Collection";
+      return "合集目录";
     case "project":
-      return "Project";
+      return "项目目录";
     default:
-      return "Outline";
+      return "文章目录";
   }
 });
 
 const open = ref(false);
 const tabRef = ref<HTMLButtonElement | null>(null);
+
+watch(
+  () => props.currentArticleId,
+  () => {
+    close(false);
+  },
+);
 
 function toggle() {
   open.value = !open.value;
@@ -134,11 +139,7 @@ onBeforeUnmount(() => {
     >
       <div class="outline-rail__head">
         <div class="outline-rail__heading-block">
-          <p class="article-eyebrow">
-            <span class="article-eyebrow__mark" aria-hidden="true" />
-            {{ ownerEyebrow }}
-          </p>
-          <h2 class="outline-rail__heading">目录</h2>
+          <h2 class="outline-rail__heading">{{ outlineHeading }}</h2>
         </div>
         <button
           type="button"
@@ -202,11 +203,17 @@ onBeforeUnmount(() => {
     transform var(--motion-base) var(--motion-ease);
 }
 
-.outline-rail__tab:hover {
-  color: var(--color-ink);
-  background: var(--color-surface-raised);
-  box-shadow: 0 22px 42px -24px var(--color-shadow);
-  transform: translateX(2px);
+@media (hover: hover) and (pointer: fine) {
+  .outline-rail__tab:hover {
+    color: var(--color-ink);
+    background: var(--color-surface-raised);
+    box-shadow: 0 22px 42px -24px var(--color-shadow);
+    transform: translateX(2px);
+  }
+}
+
+.outline-rail__tab:active {
+  transform: scale(0.97);
 }
 
 /* 窄标上的小色块：与面板眉题里的记号块同一语义，告诉读者"里面是一份目录"。 */
@@ -323,13 +330,27 @@ onBeforeUnmount(() => {
   transition:
     border-color var(--motion-fast) var(--motion-ease),
     background var(--motion-fast) var(--motion-ease),
-    color var(--motion-fast) var(--motion-ease);
+    color var(--motion-fast) var(--motion-ease),
+    transform 120ms ease-out;
 }
 
-.outline-rail__close:hover {
-  border-color: var(--color-line);
-  background: var(--color-surface);
-  color: var(--color-ink);
+@media (hover: hover) and (pointer: fine) {
+  .outline-rail__close:hover {
+    border-color: var(--color-line);
+    background: var(--color-surface);
+    color: var(--color-ink);
+  }
+}
+
+.outline-rail__close:active {
+  transform: scale(0.95);
+}
+
+@media (pointer: coarse) {
+  .outline-rail__close {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
 }
 
 .outline-rail__body {
@@ -347,11 +368,14 @@ onBeforeUnmount(() => {
 
 @media (prefers-reduced-motion: reduce) {
   .outline-rail__panel,
-  .outline-rail__tab {
+  .outline-rail__tab,
+  .outline-rail__close {
     transition: none;
   }
 
-  .outline-rail__tab:hover {
+  .outline-rail__tab:hover,
+  .outline-rail__tab:active,
+  .outline-rail__close:active {
     transform: none;
   }
 

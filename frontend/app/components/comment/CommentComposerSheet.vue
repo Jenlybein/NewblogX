@@ -273,6 +273,10 @@ onBeforeUnmount(() => {
     document.removeEventListener("keydown", onKeydown);
   }
 });
+
+defineExpose({
+  clear: () => composerRef.value?.clear(),
+});
 </script>
 
 <template>
@@ -322,6 +326,7 @@ onBeforeUnmount(() => {
         :title="props.title"
         :placeholder="props.placeholder"
         :submit-label="props.submitLabel"
+        :clear-on-submit="false"
         @submit="(content: string) => emit('submit', content)" />
     </section>
   </div>

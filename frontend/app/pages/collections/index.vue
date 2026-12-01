@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import FolderCardSkeletonGrid from "~/components/common/FolderCardSkeletonGrid.vue";
 import GroupedReaderList from "~/components/common/GroupedReaderList.vue";
 import ProfileEmptyState from "~/components/profile/ProfileEmptyState.vue";
 import { getCollectionGroups, getCollections } from "~/services/collection";
@@ -52,18 +53,22 @@ const emptyDescription = computed(() =>
 <template>
   <section class="page-shell collection-page">
     <header class="collection-page__header">
-      <h1 class="collection-page__title">合集</h1>
-      <span class="collection-page__rule" aria-hidden="true" />
+      <h1 class="collection-page__title">
+        <span class="collection-page__title-zh">合集</span>
+        <span class="collection-page__title-en" lang="en">Collections.</span>
+      </h1>
       <p v-if="cards.length" class="collection-page__count">{{ cards.length }} 个专题</p>
     </header>
 
     <GroupedReaderList v-if="cards.length" :cards="cards" :groups="groups" label="专题" />
 
+    <FolderCardSkeletonGrid v-else-if="pending" :count="8" />
+
     <ProfileEmptyState
       v-else
       :title="emptyTitle"
       :description="emptyDescription"
-      :pending="pending"
+      :pending="false"
       size="lg"
     />
   </section>
@@ -77,35 +82,44 @@ const emptyDescription = computed(() =>
 
 .collection-page__header {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 1rem;
-  margin-bottom: 2.25rem;
+  margin-bottom: 2.5rem;
 }
 
-/* 标题走编辑部式的大字：字重与字距拉开对比，不用再加一句解释性文案。 */
+/* 独立杂志双衬线刊头（Option 01）：中文思源宋体 600 斜体 + 英文 Playfair Display 400 斜体。 */
 .collection-page__title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.36em;
   margin: 0;
   color: var(--color-ink);
-  font-family: var(--font-title);
-  font-size: clamp(2.75rem, 7vw, 4.5rem);
-  font-weight: 700;
-  letter-spacing: var(--type-tracking-lg);
+  font-size: clamp(2.75rem, 6vw, 4.25rem);
   line-height: var(--type-leading-lg);
 }
 
-/* 标题右侧一道短色条：给标题配一个视觉锚点，纯粹的装饰，不承载信息。
-   用墨色而不是首屏那三支色相 —— 三色只属于首屏封面（editorial-hero 的例外边界）。 */
-.collection-page__rule {
-  display: block;
-  width: clamp(2rem, 6vw, 4.5rem);
-  height: 4px;
-  background: var(--color-ink);
-  transform: translateY(-0.75rem);
+.collection-page__title-zh {
+  font-family: var(--font-editorial);
+  font-style: italic;
+  font-synthesis: style;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.collection-page__title-en {
+  color: var(--color-ink-faint);
+  font-family: var(--font-wordmark);
+  font-style: italic;
+  font-weight: 400;
+  font-size: 0.8em;
+  letter-spacing: -0.01em;
 }
 
 .collection-page__count {
   margin: 0 0 0 auto;
-  color: var(--color-ink-faint);
+  color: var(--color-ink-muted);
   font-family: var(--font-mono);
   font-size: 0.75rem;
   letter-spacing: 0.12em;

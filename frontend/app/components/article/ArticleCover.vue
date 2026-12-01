@@ -43,7 +43,7 @@ function handleError(): void {
     :src="normalizedSrc"
     :alt="title || '文章封面'"
     width="424"
-    height="304"
+    height="239"
     loading="lazy"
     @error="handleError"
   />

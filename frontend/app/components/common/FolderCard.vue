@@ -2,6 +2,7 @@
 import { useId } from "vue";
 
 import ArticleCover from "~/components/article/ArticleCover.vue";
+import { usePointerSpecular } from "~/composables/usePointerSpecular";
 import {
   FOLDER_FLAP_HEIGHT,
   FOLDER_FLAP_PATH,
@@ -48,6 +49,7 @@ withDefaults(defineProps<FolderCardProps>(), {
 
 /** 几何是常量：每张卡拿到的比例一样，不随实例或视口变。 */
 const geometry = folderCardStyleVars();
+const { handlePointerMove } = usePointerSpecular();
 
 /**
  * 内阴影过滤器的 id：同一个页面上会同时有多张卡，`<filter>` 必须各自唯一，
@@ -59,7 +61,7 @@ const shadeId = `folder-flap-shade-${useId().replace(/[^\w-]/gu, "-")}`;
 <template>
   <li class="folder-card">
     <NuxtLink :to="href" class="folder-card__link">
-      <span class="folder-card__stage" :style="geometry">
+      <span class="folder-card__stage" :style="geometry" @pointermove="handlePointerMove">
         <!-- ① 背板：文件夹的后片，封面落在它上面，前盖的玻璃也透它。 -->
         <span class="folder-card__back" aria-hidden="true" />
 
@@ -180,6 +182,11 @@ const shadeId = `folder-flap-shade-${useId().replace(/[^\w-]/gu, "-")}`;
   width: 100%;
   aspect-ratio: var(--folder-stage-ratio);
   perspective: 900px;
+  transition: transform var(--motion-fast) var(--motion-ease);
+}
+
+.folder-card__link:active .folder-card__stage {
+  transform: translateY(2px) scale(0.98);
 }
 
 /*
@@ -289,6 +296,20 @@ const shadeId = `folder-flap-shade-${useId().replace(/[^\w-]/gu, "-")}`;
   -webkit-mask-repeat: no-repeat;
 }
 
+.folder-card__flap-glass::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    200px circle at var(--mx, 50%) var(--my, 50%),
+    var(--glass-thick-rim),
+    transparent 70%
+  );
+  transition: opacity var(--motion-base) var(--motion-ease);
+}
+
 /* 墨线层：轮廓描边 + SVG 内阴影，跟着前盖一起画（不受遮罩影响）。 */
 .folder-card__flap-ink {
   position: absolute;
@@ -312,14 +333,27 @@ const shadeId = `folder-flap-shade-${useId().replace(/[^\w-]/gu, "-")}`;
   color: var(--color-line-faint);
 }
 
-.folder-card__link:hover .folder-card__sheet,
 .folder-card__link:focus-visible .folder-card__sheet {
   transform: translateY(var(--folder-sheet-lift)) rotate(var(--folder-sheet-tilt));
 }
 
-.folder-card__link:hover .folder-card__flap,
 .folder-card__link:focus-visible .folder-card__flap {
   transform: rotateX(var(--folder-flap-tilt-open));
+}
+
+/* 悬停掀开与玻璃扫光仅在精细指针设备生效：触屏点完返回不会留下「掀开一半」的假悬停。 */
+@media (hover: hover) and (pointer: fine) {
+  .folder-card__link:hover .folder-card__sheet {
+    transform: translateY(var(--folder-sheet-lift)) rotate(var(--folder-sheet-tilt));
+  }
+
+  .folder-card__link:hover .folder-card__flap {
+    transform: rotateX(var(--folder-flap-tilt-open));
+  }
+
+  .folder-card__link:hover .folder-card__flap-glass::after {
+    opacity: 0.28;
+  }
 }
 
 .folder-card__body {
@@ -361,9 +395,9 @@ const shadeId = `folder-flap-shade-${useId().replace(/[^\w-]/gu, "-")}`;
 }
 
 .folder-card__meta {
-  color: var(--color-ink-faint);
+  color: var(--color-ink-muted);
   font-family: var(--font-mono);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   letter-spacing: 0.08em;
 }
 
@@ -393,11 +427,21 @@ const shadeId = `folder-flap-shade-${useId().replace(/[^\w-]/gu, "-")}`;
   }
 }
 
-/* 降级 ④：减少动态 → 无位移与旋转，只保留静态形态（归零，不是放慢）。 */
+/* 降级 ④：减少动态 → 无位移与旋转，只保留静态形态与按下描边反馈。 */
 @media (prefers-reduced-motion: reduce) {
+  .folder-card__stage,
   .folder-card__sheet,
-  .folder-card__flap {
+  .folder-card__flap,
+  .folder-card__flap-glass::after {
     transition: none;
+  }
+
+  .folder-card__link:active .folder-card__stage {
+    transform: none;
+  }
+
+  .folder-card__link:active .folder-card__back {
+    border-color: var(--color-line-strong);
   }
 
   .folder-card__link:hover .folder-card__sheet,
@@ -408,6 +452,10 @@ const shadeId = `folder-flap-shade-${useId().replace(/[^\w-]/gu, "-")}`;
   .folder-card__link:hover .folder-card__flap,
   .folder-card__link:focus-visible .folder-card__flap {
     transform: rotateX(var(--folder-flap-tilt));
+  }
+
+  .folder-card__link:hover .folder-card__flap-glass::after {
+    opacity: 0;
   }
 }
 </style>

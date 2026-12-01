@@ -175,11 +175,9 @@ const SORA_CONSUMER_REGISTRY = [
   "frontend/app/assets/css/tailwind.css:.page-title",
   "frontend/app/assets/css/tailwind.css:.profile-hero-name",
   "frontend/app/pages/collections/[id].vue:.collection-detail__title",
-  "frontend/app/pages/collections/index.vue:.collection-page__title",
   "frontend/app/pages/index.vue:.home-cover__bracket",
   "frontend/app/pages/index.vue:.home-cover__title",
   "frontend/app/pages/projects/[id].vue:.project-detail__title",
-  "frontend/app/pages/projects/index.vue:.project-page__title",
   "frontend/app/pages/studio/dashboard.vue:.overview__title",
 ];
 
@@ -568,13 +566,17 @@ describe("无衬线主体 + 唯一的衬线例外（首屏字标）、无 CDN、
       expect(css, label).toContain('--font-wordmark: "Playfair Display", "Playfair Display Fallback"');
     }
 
-    // 2. 只有字标组件消费它（注释里的提及不算，扫描器会抹掉注释）
+    // 2. 只有首屏字标与合集/项目刊头消费它（注释里的提及不算，扫描器会抹掉注释）
     const consumers = fontTokenReferences()
       .filter((reference) => reference.token === "--font-wordmark")
       .map((reference) => relative(repoRoot, reference.file).split("\\").join("/"));
 
     expect(new Set(consumers)).toEqual(
-      new Set(["frontend/app/components/brand/GlassHeroTitle.vue"]),
+      new Set([
+        "frontend/app/components/brand/GlassHeroTitle.vue",
+        "frontend/app/pages/collections/index.vue",
+        "frontend/app/pages/projects/index.vue",
+      ]),
     );
 
     // 3. 组件写的是 token，不是族名

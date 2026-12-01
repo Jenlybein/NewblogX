@@ -13,7 +13,7 @@ import { MOTION_EXPRESSIVE_MS } from '~/utils/motion'
  *  - 组件必须 `<ClientOnly>` 包住使用：ECharts 要 DOM 才能初始化；
  *  - 数据为空时画"暂无数据"，不是一条贴着 0 的线 —— 后者会被读成"确实是 0"。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import * as echarts from 'echarts/core'
 import { LineChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
@@ -35,8 +35,17 @@ const props = withDefaults(defineProps<{
   spark: false,
 })
 
-const host = ref<HTMLDivElement | null>(null)
+const host = shallowRef<HTMLDivElement | null>(null)
 let chart: echarts.ECharts | null = null
+let rafId: number | null = null
+let themeClassObserver: MutationObserver | null = null
+
+function cancelScheduledRender() {
+  if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(rafId)
+    rafId = null
+  }
+}
 
 /**
  * 从设计 token 解析出**浏览器已算好的颜色**。
@@ -64,6 +73,8 @@ function buildOption() {
   const muted = token('--color-ink-muted')
   const line = token('--color-line')
   const accent = token('--color-link')
+  const surfaceRaised = token('--color-surface-raised')
+  const shadow = token('--color-shadow')
   const reducedMotion = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
   return {
@@ -75,6 +86,11 @@ function buildOption() {
       ? { show: false }
       : {
           trigger: 'axis',
+          backgroundColor: surfaceRaised,
+          borderColor: line,
+          borderWidth: 1,
+          textStyle: { color: ink, fontSize: 12 },
+          extraCssText: shadow ? `box-shadow: 0 8px 24px -12px ${shadow};` : undefined,
           // 提示里给出完整日期与次数，不用用户去数坐标轴。
           formatter: (params: { name: string; value: number }[]) => {
             const first = params[0]
@@ -121,6 +137,20 @@ function render() {
   chart.setOption(buildOption(), true)
 }
 
+/** 主题切换后 `useHead` 异步更新 html.class：放到下一帧再读 CSS 变量，避免读到旧主题色。 */
+function scheduleRender() {
+  if (!chart) return
+  cancelScheduledRender()
+  if (typeof requestAnimationFrame === 'function') {
+    rafId = requestAnimationFrame(() => {
+      rafId = null
+      render()
+    })
+    return
+  }
+  render()
+}
+
 function handleResize() {
   chart?.resize()
 }
@@ -131,15 +161,29 @@ onMounted(() => {
   render()
   // 容器宽度变化时重算：卡片在栅格里，窗口一缩放宽度就变。
   window.addEventListener('resize', handleResize)
+  // 监听 html 根节点主题类切换：确保在 .dark / .theme-dark 真实落到 DOM 后立即重绘。
+  if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
+    themeClassObserver = new MutationObserver(() => {
+      scheduleRender()
+    })
+    themeClassObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class'],
+    })
+  }
 })
 
 onBeforeUnmount(() => {
+  cancelScheduledRender()
+  themeClassObserver?.disconnect()
+  themeClassObserver = null
   window.removeEventListener('resize', handleResize)
   chart?.dispose()
   chart = null
 })
 
-watch(() => [props.points, props.label, themeStore.theme], render, { deep: true })
+watch(() => [props.points, props.label], render, { deep: true })
+watch(() => themeStore.theme, scheduleRender, { flush: 'post' })
 </script>
 
 <template>

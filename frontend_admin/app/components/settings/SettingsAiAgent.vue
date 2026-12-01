@@ -240,7 +240,7 @@ function clearAllClientActions() {
             <div
               v-for="tool in AGENT_TOOL_ITEMS"
               :key="tool.name"
-              class="flex flex-wrap items-start justify-between gap-2 rounded border border-[var(--border-subtle)] px-3 py-2"
+              class="flex flex-wrap items-start justify-between gap-2 rounded border border-[var(--color-line)] px-3 py-2"
             >
               <NCheckbox :value="tool.name" :data-tool-checkbox="tool.name">
                 <span class="font-medium">{{ tool.label }}</span>
@@ -285,7 +285,7 @@ function clearAllClientActions() {
             <div
               v-for="action in AGENT_CLIENT_ACTION_ITEMS"
               :key="action.name"
-              class="flex flex-wrap items-start justify-between gap-2 rounded border border-[var(--border-subtle)] px-3 py-2"
+              class="flex flex-wrap items-start justify-between gap-2 rounded border border-[var(--color-line)] px-3 py-2"
             >
               <NCheckbox :value="action.name" :data-client-action-checkbox="action.name">
                 <span class="font-medium">{{ action.label }}</span>

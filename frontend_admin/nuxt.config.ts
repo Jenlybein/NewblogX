@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { defineNuxtConfig } from "nuxt/config";
 
 import { BRAND, brandAbsoluteAssetUrl, brandAdminTitle, brandAssetUrl, brandFullName } from "./app/utils/brand";
+import { buildThemeInitScript } from "./app/utils/themePreference";
 
 const appRoot = dirname(fileURLToPath(import.meta.url));
 const hydratedEnvKeys = new Set<string>();
@@ -179,6 +180,20 @@ export default defineNuxtConfig({
         { rel: "icon", type: "image/svg+xml", href: brandAssetUrl(adminBaseURL, "flat") },
         { rel: "alternate icon", type: "image/x-icon", href: brandAssetUrl(adminBaseURL, "faviconRoot") },
         { rel: "apple-touch-icon", sizes: "180x180", href: brandAssetUrl(adminBaseURL, "apple") },
+      ],
+      // 纯 SPA（ssr: false）下，把首屏主题脚本与暗色初始背景前移到构建期 <head>：
+      // 浏览器解析 HTML 时立即挂上 .dark/.theme-dark 并涂暗底色，避免等 JS bundle 执行前的首屏白闪。
+      style: [
+        {
+          key: "jelly-admin-theme-bg",
+          innerHTML: "html.dark, html.theme-dark { background: #161617; color-scheme: dark; }",
+        },
+      ],
+      script: [
+        {
+          key: "jelly-admin-theme-init",
+          innerHTML: buildThemeInitScript(),
+        },
       ],
     },
   },

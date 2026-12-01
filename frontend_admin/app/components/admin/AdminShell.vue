@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { IconMenu2 } from '@tabler/icons-vue'
 import AdminAvatar from '~/components/admin/AdminAvatar.vue'
 import AdminBreadcrumb from '~/components/admin/AdminBreadcrumb.vue'
 import AdminNavTree from '~/components/admin/AdminNavTree.vue'
@@ -14,7 +15,6 @@ import {
 } from '~/utils/menu'
 import { BRAND } from '~/utils/brand'
 import {
-  NButton,
   NDropdown,
   NLayout,
   NLayoutContent,
@@ -55,8 +55,9 @@ const fallbackNav = ADMIN_NAV[0]!
 // 高亮 / 标题的唯一来源是拍平视图：按精确 path 查激活项，子项命中后标题取子项名。
 const routeMeta = computed(() => navItemByPath(route.path) ?? fallbackNav)
 // 面包屑：祖先链与当前项都来自菜单拍平视图，深链接进入时与菜单高亮同源。
-// 未知路由返回空数组，此时不渲染面包屑（不编造层级）。
+// 顶栏已渲染当前页 <h1>，面包屑只保留上级祖先链，避免与主标题重复。
 const breadcrumbItems = computed(() => buildAdminBreadcrumb(route.path))
+const ancestorBreadcrumbs = computed(() => breadcrumbItems.value.slice(0, -1))
 // 浏览器标签：具体页名由 app.vue 的 titleTemplate 统一补成「<页名> · JellyBin 管理后台」。
 useHead({ title: computed(() => routeMeta.value.label) })
 
@@ -115,16 +116,13 @@ async function handleUserCommand(key: string) {
 
 <template>
   <input id="admin-sider-toggle" ref="siderToggleRef" class="admin-sider-toggle" type="checkbox" aria-label="打开后台菜单">
-  <label class="admin-sider-tab" for="admin-sider-toggle" role="button" tabindex="0" @keydown="activateAdminToggle">
-    菜单
-  </label>
   <label class="admin-sider-scrim" for="admin-sider-toggle" aria-label="关闭后台菜单" />
 
   <NLayout has-sider class="admin-shell">
-    <NLayoutSider :width="276" bordered collapse-mode="width" :native-scrollbar="false" class="admin-sider">
+    <NLayoutSider :width="240" bordered collapse-mode="width" :native-scrollbar="false" class="admin-sider">
       <label class="admin-sider-close" for="admin-sider-toggle" aria-label="收起后台菜单" role="button" tabindex="0" @keydown="activateAdminToggle">×</label>
       <div class="admin-brand">
-        <AdminBrandLogo :size="44" />
+        <AdminBrandLogo :size="36" />
         <div class="min-w-0">
           <AdminBrandWordmark size="sm" />
           <p class="m-0 truncate text-xs muted">{{ BRAND.tagline }}</p>
@@ -142,19 +140,32 @@ async function handleUserCommand(key: string) {
       一起带回顶部 —— 菜单长的时候每点一次都要重新滚一遍。
     -->
     <NLayout class="admin-main-layout">
-      <NLayoutHeader class="admin-main pb-0">
+      <NLayoutHeader class="admin-header-bar">
         <header class="admin-header">
-          <div>
-            <AdminBreadcrumb v-if="breadcrumbItems.length > 0" :items="breadcrumbItems" />
-            <h1 class="admin-page-title">{{ routeMeta.label }}</h1>
+          <div class="admin-header__left">
+            <label
+              class="admin-header__menu-btn"
+              for="admin-sider-toggle"
+              role="button"
+              tabindex="0"
+              aria-label="打开后台菜单"
+              @keydown="activateAdminToggle"
+            >
+              <IconMenu2 :size="20" :stroke-width="1.75" aria-hidden="true" />
+            </label>
+
+            <div class="admin-header__heading">
+              <AdminBreadcrumb v-if="ancestorBreadcrumbs.length > 0" :items="ancestorBreadcrumbs" />
+              <span v-if="ancestorBreadcrumbs.length > 0" class="admin-header__crumb-sep" aria-hidden="true">/</span>
+              <h1 class="admin-page-title">{{ routeMeta.label }}</h1>
+            </div>
           </div>
 
-          <NSpace align="center">
+          <NSpace align="center" :size="10" class="shrink-0">
             <AdminThemeToggle />
-            <NButton secondary @click="router.go(0)">刷新</NButton>
             <NDropdown :options="userOptions" trigger="click" @select="handleUserCommand">
               <button class="admin-user-pill" type="button">
-                <AdminAvatar :size="28" :src="auth.profileAvatar" :name="auth.profileName" fallback="管" />
+                <AdminAvatar :size="26" :src="auth.profileAvatar" :name="auth.profileName" fallback="管" />
                 <span>{{ auth.profileName }}</span>
               </button>
             </NDropdown>

@@ -151,8 +151,8 @@ const headline = computed(() => {
 /** 阅读 Top 5 的条形：按最高阅读量归一，条形让"第一与第五差多少"一眼看得出来。 */
 const topMax = computed(() => Math.max(...topArticles.value.map(item => item.view_count), 1))
 
-function topBarWidth(viewCount: number) {
-  return `${Math.max(4, Math.round((viewCount / topMax.value) * 100))}%`
+function topBarRatio(viewCount: number) {
+  return Math.max(0.04, Math.min(1, viewCount / topMax.value))
 }
 
 let trendSeq = 0
@@ -356,7 +356,7 @@ onMounted(refresh)
                   <span class="admin-overview__rank-meta">{{ formatNumber(item.view_count) }} 阅读</span>
                 </div>
                 <span class="admin-overview__bar" aria-hidden="true">
-                  <span class="admin-overview__bar-fill" :style="{ width: topBarWidth(item.view_count) }" />
+                  <span class="admin-overview__bar-fill" :style="{ transform: `scaleX(${topBarRatio(item.view_count)})` }" />
                 </span>
               </div>
             </li>
@@ -674,9 +674,18 @@ onMounted(refresh)
 
 .admin-overview__bar-fill {
   display: block;
+  width: 100%;
   height: 100%;
   border-radius: var(--radius-pill);
   background: var(--color-ink);
+  transform-origin: left center;
+  transition: transform var(--motion-base) var(--motion-ease);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .admin-overview__bar-fill {
+    transition-duration: 0ms;
+  }
 }
 
 /* 行列表：动作 / 时间。 */

@@ -1,4 +1,4 @@
-import type { ThemeMode } from "~/utils/theme";
+type ThemeMode = "light" | "dark";
 
 /**
  * 后台明暗主题的"初始偏好"与根类（#22 起后台正式启用暗色）。

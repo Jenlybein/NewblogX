@@ -13,7 +13,7 @@
  *    卡片本身不把 0 画成红色。
  *  - 标签在上、数字在下：数字是主角，标签是注解。
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { MOTION_EXPRESSIVE_MS } from '~/utils/motion'
 
 const props = withDefaults(defineProps<{
@@ -36,12 +36,21 @@ const props = withDefaults(defineProps<{
 
 /** 动画中的显示值：从 0 跑到目标值一次。 */
 const shown = ref(0)
+let rafId: number | null = null
 
 const isZero = computed(() => (props.value ?? 0) === 0)
 const hasValue = computed(() => props.value !== null && props.value !== undefined)
 
-/** 动画只跑一次：挂载时把 0 补到目标值。 */
+function cancelPendingFrame() {
+  if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(rafId)
+  }
+  rafId = null
+}
+
+/** 动画只跑一次：挂载时把 0 补到目标值；重入或卸载时先取消上一帧。 */
 function animateTo(target: number) {
+  cancelPendingFrame()
   const reduced = typeof window !== 'undefined'
     && typeof window.matchMedia === 'function'
     && window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -56,14 +65,20 @@ function animateTo(target: number) {
     // easeOutCubic：末段慢下来，读数时不觉得数字在冲。
     const eased = 1 - Math.pow(1 - progress, 3)
     shown.value = Math.round(target * eased)
-    if (progress < 1) requestAnimationFrame(step)
+    if (progress < 1) {
+      rafId = requestAnimationFrame(step)
+    } else {
+      rafId = null
+    }
   }
-  requestAnimationFrame(step)
+  rafId = requestAnimationFrame(step)
 }
 
 onMounted(() => {
   if (hasValue.value) animateTo(props.value as number)
 })
+
+onBeforeUnmount(cancelPendingFrame)
 
 // 数据是异步到的：从 null 变成真实值时补一次动画。
 watch(() => props.value, (next) => {

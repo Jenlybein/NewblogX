@@ -14,7 +14,11 @@ import {
 } from "~/composables/useJellyPanel";
 import { usePointerSpecular } from "~/composables/usePointerSpecular";
 import type { JellyAssistantApi } from "~/composables/useJellyAssistant";
-import { JELLY_LAUNCHER_SIZE, JELLY_VIEWPORT_MARGIN } from "~/composables/useJellyAssistant";
+import {
+  JELLY_LAUNCHER_SIZE,
+  JELLY_VIEWPORT_MARGIN,
+  JELLY_WRITE_BOTTOM_OFFSET,
+} from "~/composables/useJellyAssistant";
 import type { JellyReaderContextApi } from "~/composables/useJellyReaderContext";
 import type { SiteAiInfo } from "~/types/api";
 import type { JellyActionCard, JellyActionCardStatus } from "~/utils/jellyChatSync";
@@ -38,6 +42,8 @@ const props = defineProps<{
   assistant: JellyAssistantApi;
   readerContext?: JellyReaderContextApi | null;
   aiInfo?: SiteAiInfo | null;
+  /** 创作页底部有状态栏时，桌面面板与浮球同步抬高底距。 */
+  avoidBottomBar?: boolean;
 }>();
 
 const panel = useJellyPanel({
@@ -186,8 +192,9 @@ const panelStyle = computed(() => {
   const width = Math.min(420, vw - 24);
   const right = JELLY_VIEWPORT_MARGIN;
   // 面板底边落在角色上沿：角色本体（打开时压成把手）就是面板右下角的那一角，
-  // 既不会盖住输入区，视觉上又是"面板从它身上长出来"。
-  const bottom = JELLY_VIEWPORT_MARGIN + JELLY_LAUNCHER_SIZE;
+  // 既不会盖住输入区，视觉上又是"面板从它身上长出来"；创作页同步叠加底栏避让偏移。
+  const extraBottom = props.avoidBottomBar ? JELLY_WRITE_BOTTOM_OFFSET : 0;
+  const bottom = JELLY_VIEWPORT_MARGIN + extraBottom + JELLY_LAUNCHER_SIZE;
   const maxHeight = Math.max(240, Math.min(640, vh - bottom - 8));
 
   return {
@@ -637,11 +644,33 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line-strong) transparent;
+}
+
+.jelly-panel__thread::-webkit-scrollbar {
+  width: 6px;
+}
+
+.jelly-panel__thread::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.jelly-panel__thread::-webkit-scrollbar-thumb {
+  border-radius: var(--radius-pill);
+  background: var(--color-line-strong);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .jelly-panel__thread::-webkit-scrollbar-thumb:hover {
+    background: var(--color-ink-faint);
+  }
 }
 
 .jelly-panel__message {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
 .jelly-panel__message--user {
@@ -650,12 +679,18 @@ onBeforeUnmount(() => {
 
 .jelly-panel__bubble {
   max-width: 88%;
+  min-width: 0;
   padding: 10px 12px;
   border: 1px solid var(--color-line);
   border-radius: var(--radius-md);
   background: var(--color-surface-raised);
   font-size: 13px;
   line-height: 1.7;
+}
+
+.jelly-panel__bubble--assistant {
+  max-width: 92%;
+  overflow-x: hidden;
 }
 
 .jelly-panel__bubble--user {

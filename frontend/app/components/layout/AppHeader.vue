@@ -9,8 +9,8 @@ import {
   IconSunHigh,
   IconX,
 } from "@tabler/icons-vue";
-import { NDropdown, NSkeleton } from "naive-ui";
-import { useRoute, useRouter } from "#imports";
+import { NDropdown } from "naive-ui";
+import { useNuxtApp, useRoute, useRouter } from "#imports";
 import AppAvatar from "~/components/common/AppAvatar.vue";
 import BrandLogo from "~/components/brand/Logo.vue";
 import BrandWordmark from "~/components/brand/Wordmark.vue";
@@ -49,6 +49,21 @@ const { entryVisible } = useArticleWritePolicy();
 const searchKeyword = ref("");
 const menuOpen = ref(false);
 
+// 水合一致性守卫：JWT 登录态存放在浏览器 localStorage，SSR 渲染时恒为未登录。
+// 客户端水合首帧必须与 SSR 保持同一份未登录 DOM（不抢先插入消息 / 历史 / 头像菜单，
+// 也不再用白底骨架胶囊占位导致右上角「登录 / 注册」闪屏），待 onMounted 后再切回真实登录态。
+function isSsrOrHydrating(): boolean {
+  if (import.meta.server) return true;
+  try {
+    return Boolean(useNuxtApp().isHydrating);
+  } catch {
+    return false;
+  }
+}
+
+const authHydrated = ref(!isSsrOrHydrating());
+const headerLoggedIn = computed(() => authHydrated.value && authStore.isLoggedIn);
+
 // 面板状态外移到 composable：200ms 宽限 + 透明桥接带（页头已撞 800 行上限）。
 const panel = useHeaderMessagesPanel();
 // ref 必须顶层解构：模板里的 `panel.messagesOpen` 是 Ref 对象（恒 truthy），
@@ -78,7 +93,7 @@ const menuLabel = computed(() => mobileMenuLabel(menuOpen.value));
 const jumpOptions = computed(() =>
   headerJumpItems({
     includeWrite: entryVisible.value,
-    includeHistory: authStore.isLoggedIn,
+    includeHistory: headerLoggedIn.value,
   }).map((item) => ({ label: item.label, key: item.to })),
 );
 
@@ -110,6 +125,7 @@ const { userMenuOptions, handleUserMenuSelect } = useHeaderUserMenu();
 // 不能继续只靠 studio 布局兜底（消息中心已迁出个人中心）。
 // onMounted 只在客户端执行，SSR 的首页 / 文章页不会带着登录身份发这个请求。
 onMounted(() => {
+  authHydrated.value = true;
   if (authStore.isLoggedIn && !messageStore.fetched) {
     void messageStore.refreshSummary().catch(() => undefined);
   }
@@ -175,7 +191,7 @@ async function submitSearch() {
 
             <!-- <640px：动作区放不下的「消息」收进折叠面板（同一份子项表）。
                  ≥640 时这块整体隐藏，动作区用图标 + 红点 / ≥1024 带文字。 -->
-            <nav v-if="authStore.isLoggedIn" class="site-messages-mobile" aria-label="消息">
+            <nav v-if="headerLoggedIn" class="site-messages-mobile" aria-label="消息">
               <span class="eyebrow">消息</span>
               <NuxtLink
                 v-for="item in messageNavItems"
@@ -189,7 +205,7 @@ async function submitSearch() {
             </nav>
 
             <!-- <640px：历史入口也收进折叠面板（与消息中心同一套窄屏规则）。 -->
-            <nav v-if="authStore.isLoggedIn" class="site-history-mobile" aria-label="历史">
+            <nav v-if="headerLoggedIn" class="site-history-mobile" aria-label="历史">
               <NuxtLink to="/history" class="site-history-mobile__item">
                 <IconClockHour4 :size="16" aria-hidden="true" />
                 <span>浏览历史</span>
@@ -258,7 +274,7 @@ async function submitSearch() {
              <640 整体移进折叠面板。子项未读数与页面内导航同源（messageCenterNavItems）。
              文案「消息」只改导航标签；`/messages` 页面标题与领域术语仍叫「消息中心」。 -->
         <div
-          v-if="authStore.isLoggedIn"
+          v-if="headerLoggedIn"
           class="site-messages"
           data-chrome="messages"
           @pointerenter="panel.openMessages()"
@@ -301,7 +317,7 @@ async function submitSearch() {
         <!-- 历史（第 241 票）：普通链接，hover / 聚焦都不展开面板。
              ≥1280 常显（CSS）；640–1279 由用户菜单承担；<640 由折叠面板承担。 -->
         <NuxtLink
-          v-if="authStore.isLoggedIn"
+          v-if="headerLoggedIn"
           to="/history"
           class="site-action site-action--equal site-header__history"
           data-chrome="history"
@@ -312,44 +328,37 @@ async function submitSearch() {
         </NuxtLink>
 
         <div data-chrome="account" class="site-header__account">
-          <ClientOnly>
-            <template #fallback>
-              <NSkeleton round height="32px" width="96px" />
-            </template>
+          <span
+            v-if="headerLoggedIn && (!authStore.initialized || !authStore.currentUser)"
+            class="site-action site-action--account-loading"
+            aria-hidden="true"
+          />
 
-            <NSkeleton
-              v-if="authStore.isLoggedIn && (!authStore.initialized || !authStore.currentUser)"
-              round
-              height="32px"
-              width="120px"
-            />
-
-            <NDropdown
-              v-else-if="authStore.isLoggedIn"
-              :options="userMenuOptions"
-              @select="handleUserMenuSelect"
-            >
-              <button type="button" aria-label="打开账户菜单" class="site-action site-action--account">
-                <AppAvatar
-                  :key="authStore.profileAvatar || authStore.profileName"
-                  :size="26"
-                  :src="authStore.profileAvatar"
-                  :name="authStore.profileName"
-                  fallback="我"
-                />
-                <span class="site-header__account-name">{{ authStore.profileName }}</span>
-              </button>
-            </NDropdown>
-
-            <button
-              v-else
-              type="button"
-              class="site-action site-action--text"
-              @click="uiStore.openAuthModal()"
-            >
-              登录 / 注册
+          <NDropdown
+            v-else-if="headerLoggedIn"
+            :options="userMenuOptions"
+            @select="handleUserMenuSelect"
+          >
+            <button type="button" aria-label="打开账户菜单" class="site-action site-action--account">
+              <AppAvatar
+                :key="authStore.profileAvatar || authStore.profileName"
+                :size="26"
+                :src="authStore.profileAvatar"
+                :name="authStore.profileName"
+                fallback="我"
+              />
+              <span class="site-header__account-name">{{ authStore.profileName }}</span>
             </button>
-          </ClientOnly>
+          </NDropdown>
+
+          <button
+            v-else
+            type="button"
+            class="site-action site-action--text"
+            @click="uiStore.openAuthModal()"
+          >
+            登录 / 注册
+          </button>
         </div>
 
         <button
@@ -686,6 +695,12 @@ async function submitSearch() {
 
 .site-action--account {
   padding: 0 0.375rem;
+}
+
+.site-action--account-loading {
+  min-width: 6rem;
+  background: var(--color-bg-subtle);
+  pointer-events: none;
 }
 
 /* 创作：窄屏（<640px）降级为纯图标，文字在 640px 断点起显示；

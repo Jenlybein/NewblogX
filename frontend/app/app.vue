@@ -32,8 +32,10 @@ import {
   brandTitle,
 } from "~/utils/brand";
 
+const route = useRoute();
 const uiStore = useUiStore();
 const siteStore = useSiteStore();
+const isWriteRoute = computed(() => route.path === "/studio/write" || route.path.startsWith("/studio/write/"));
 
 // 全站根层单次引导 + 提供捏捏共享状态实例：覆盖默认 / 创作 / 写作全部布局，
 // 跨布局跳页时面板不销毁、正在进行的 SSE 流不断线（修订 ADR-0010 / 票 536）。
@@ -163,11 +165,12 @@ watch(
                      ClientOnly：视口/AnimatePresence 退场仅在客户端有意义。 -->
                 <ClientOnly>
                   <CursorCharm />
-                  <JellyLauncher :assistant="jellyAssistant" />
+                  <JellyLauncher :assistant="jellyAssistant" :avoid-bottom-bar="isWriteRoute" />
                   <JellyAiPanel
                     :assistant="jellyAssistant"
                     :reader-context="jellyReaderContext"
                     :ai-info="siteStore.aiInfo"
+                    :avoid-bottom-bar="isWriteRoute"
                   />
                 </ClientOnly>
               </div>

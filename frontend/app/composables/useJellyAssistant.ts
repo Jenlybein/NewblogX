@@ -89,6 +89,8 @@ export const JELLY_BUBBLE_COUNT_KEY = "jelly:bubble-count";
 export const JELLY_LAUNCHER_SIZE = 56;
 /** 与视口边缘的最小留白（px）：固定定位的 right / bottom 基准。 */
 export const JELLY_VIEWPORT_MARGIN = 12;
+/** 创作页（/studio/write）避让编辑器底栏的额外底距（px）：底栏约 44px，留出呼吸空隙。 */
+export const JELLY_WRITE_BOTTOM_OFFSET = 52;
 
 /** 收起态把手的可见宽度（px）：只留一条薄玻璃边。 */
 export const JELLY_HANDLE_WIDTH = 16;

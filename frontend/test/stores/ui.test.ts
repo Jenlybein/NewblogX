@@ -46,4 +46,29 @@ describe("ui store · 主题切换（light / dark / system）与弹窗", () => {
     store.closeAuthModal();
     expect(store.authModalOpen).toBe(false);
   });
+
+  it("水合首帧延迟同步系统暗色偏好：水合期与 SSR 一致，app:mounted 后切到系统暗色", async () => {
+    let mountedHook: (() => void) | null = null;
+    vi.stubGlobal("__useNuxtAppMock", () => ({
+      isHydrating: true,
+      hook: (name: string, fn: () => void) => {
+        if (name === "app:mounted") mountedHook = fn;
+      },
+    }));
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: true,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+
+    const store = await createUiStore();
+    // 水合阶段无 cookie 时与 SSR 保持浅色一致（首屏背景已由前置脚本钉暗，不闪白也不水合报错）。
+    expect(store.theme).toBe("light");
+
+    expect(mountedHook).toBeTypeOf("function");
+    mountedHook!();
+    expect(store.theme).toBe("dark");
+  });
 });

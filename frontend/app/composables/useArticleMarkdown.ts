@@ -111,12 +111,27 @@ const markdownRuntime = markdown as MarkdownIt & {
         env: unknown,
         self: { renderToken: (tokens: unknown[], idx: number, options: unknown) => string },
       ) => string;
+      table_open?: (
+        tokens: unknown[],
+        idx: number,
+        options: unknown,
+        env: unknown,
+        self: { renderToken: (tokens: unknown[], idx: number, options: unknown) => string },
+      ) => string;
+      table_close?: (
+        tokens: unknown[],
+        idx: number,
+        options: unknown,
+        env: unknown,
+        self: { renderToken: (tokens: unknown[], idx: number, options: unknown) => string },
+      ) => string;
     };
   };
   options: unknown;
 };
 
-const defaultFenceRenderer = markdownRuntime.renderer.rules.fence?.bind(markdownRuntime.renderer.rules);markdownRuntime.renderer.rules.fence = (tokens, idx, options, env, self) => {
+const defaultFenceRenderer = markdownRuntime.renderer.rules.fence?.bind(markdownRuntime.renderer.rules);
+markdownRuntime.renderer.rules.fence = (tokens, idx, options, env, self) => {
   const token = tokens[idx];
   if (!token) {
     return "";
@@ -129,6 +144,22 @@ const defaultFenceRenderer = markdownRuntime.renderer.rules.fence?.bind(markdown
     return defaultFenceRenderer(tokens, idx, options, env, self);
   }
   return self.renderToken(tokens as unknown[], idx, options);
+};
+
+const defaultTableOpenRenderer = markdownRuntime.renderer.rules.table_open?.bind(markdownRuntime.renderer.rules);
+markdownRuntime.renderer.rules.table_open = (tokens, idx, options, env, self) => {
+  const opened = defaultTableOpenRenderer
+    ? defaultTableOpenRenderer(tokens, idx, options, env, self)
+    : self.renderToken(tokens, idx, options);
+  return `<div class="markdown-table-wrap">${opened}`;
+};
+
+const defaultTableCloseRenderer = markdownRuntime.renderer.rules.table_close?.bind(markdownRuntime.renderer.rules);
+markdownRuntime.renderer.rules.table_close = (tokens, idx, options, env, self) => {
+  const closed = defaultTableCloseRenderer
+    ? defaultTableCloseRenderer(tokens, idx, options, env, self)
+    : self.renderToken(tokens, idx, options);
+  return `${closed}</div>\n`;
 };
 
 function createHeadingId(title: string, serial: number, usedIds: Map<string, number>) {  const normalized = title

@@ -63,6 +63,9 @@ const skillEntries = computed(() => {
           <NFormItem label="合规判定（异步机审）">
             <NInputNumber v-model:value="config.daily_limits.moderation" class="admin-field--number" :min="0" :max="9999" />
           </NFormItem>
+          <NFormItem label="智能体对话（全站捏捏）">
+            <NInputNumber v-model:value="config.daily_limits.agent_chat" class="admin-field--number" :min="0" :max="9999" />
+          </NFormItem>
         </NSpace>
       </NCard>
 

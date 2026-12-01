@@ -10,6 +10,11 @@ import {
 } from "vue";
 
 import { useMotionPreference } from "~/composables/useMotionPreference";
+import {
+  createBrowserJellySyncTransport,
+  generateJellyTabId,
+  type JellySyncTransport,
+} from "~/utils/jellyChatSync";
 
 // 捏捏（Jelly）的**唯一状态真相源**。
 //
@@ -50,25 +55,29 @@ export interface JellyMotionPreference {
 
 export interface JellyAssistantOptions {
   /**
-   * 「右下角 AI 助手浮窗」是否开启；默认读 siteStore.aiInfo?.assistant_enabled !== false。
-   *
-   * 2026-11-28 起它与「AI 总闸」解耦：总闸（site.ai.enable）管的是"服务端能不能调模型"
-   * （评分 / 合规判定 / 摘要 / 搜索向量全受它管），浮窗开关只管这个入口要不要出现。
-   * 用总闸判浮窗会让"关掉评分"这类操作顺手把助手也关掉 —— 那是两个不同的决定。
+   * 站点 AI 能力总闸是否开启；默认读 siteStore.aiInfo?.enable !== false。
+   * 关掉时角色仍可见但进入 disabled 态并提示「AI 还开着小差」。
    */
   isAiEnabled?: () => boolean;
+  /**
+   * 「右下角 AI 助手浮窗」是否展示；默认读 siteStore.aiInfo?.assistant_enabled !== false。
+   * 修订 ADR-0010（票 536）：读者站全页面（含 /studio/**）可见，仅由后台开关控制显隐。
+   */
+  isAssistantEnabled?: () => boolean;
   /** 是否已登录；默认读 authStore.isLoggedIn。 */
   isLoggedIn?: () => boolean;
   /** 未登录时的登录引导（复用既有 auth modal）。 */
   requestLogin?: () => void;
-  /** 当前是否在创作区（/studio/**）；那里不渲染捏捏。 */
-  isStudioRoute?: () => boolean;
   /** 减少动态取值；默认走 useMotionPreference()。 */
   motion?: JellyMotionPreference;
   /** 收起状态持久化存储；默认 window.localStorage。 */
   localStore?: JellyStorageAdapter | null;
   /** 气泡计数存储；默认 window.sessionStorage。 */
   sessionStore?: JellyStorageAdapter | null;
+  /** 跨标签页同步传输层（BroadcastChannel / storage fallback）；单测可注入内存总线。 */
+  syncTransport?: JellySyncTransport | null;
+  /** 当前标签页标识（默认自动生成）。 */
+  tabId?: string;
 }
 
 /** 收起状态持久化键：`"1"` = 收起，`"0"`（或其它任何值）= 展开。 */
@@ -131,6 +140,10 @@ function defaultIsAiEnabled(): boolean {
   return useSiteStore().aiInfo?.enable !== false;
 }
 
+function defaultIsAssistantEnabled(): boolean {
+  return useSiteStore().aiInfo?.assistant_enabled !== false;
+}
+
 function defaultIsLoggedIn(): boolean {
   return useAuthStore().isLoggedIn;
 }
@@ -139,18 +152,22 @@ function defaultRequestLogin(): void {
   useUiStore().openAuthModal();
 }
 
-function defaultIsStudioRoute(): boolean {
-  return useRoute().path.startsWith("/studio");
-}
-
 export function useJellyAssistant(options: JellyAssistantOptions = {}) {
   const resolveAiEnabled = options.isAiEnabled ?? defaultIsAiEnabled;
+  const resolveAssistantEnabled = options.isAssistantEnabled ?? defaultIsAssistantEnabled;
   const resolveLoggedIn = options.isLoggedIn ?? defaultIsLoggedIn;
   const resolveRequestLogin = options.requestLogin ?? defaultRequestLogin;
-  const resolveStudioRoute = options.isStudioRoute ?? defaultIsStudioRoute;
   const localStore = options.localStore === undefined ? readBrowserStorage("local") : options.localStore;
   const sessionStore =
     options.sessionStore === undefined ? readBrowserStorage("session") : options.sessionStore;
+  const tabId = options.tabId ?? generateJellyTabId();
+  const ownsSyncTransport = options.syncTransport === undefined;
+  const syncTransport: JellySyncTransport | null =
+    options.syncTransport !== undefined
+      ? options.syncTransport
+      : typeof window !== "undefined"
+        ? createBrowserJellySyncTransport()
+        : null;
 
   const motion = options.motion ?? useMotionPreference();
   const isReducedMotion = computed(() => Boolean(motion.prefersReducedMotion.value));
@@ -162,7 +179,8 @@ export function useJellyAssistant(options: JellyAssistantOptions = {}) {
   });
 
   const isAvailable = computed(() => resolveAiEnabled());
-  const shouldRender = computed(() => !resolveStudioRoute());
+  // 全站可见（含 /studio/**，仅管理后台不挂载）：受后台浮窗总开关控制。
+  const shouldRender = computed(() => resolveAssistantEnabled());
   const isOpen = ref(false);
   /**
    * 收起态：本体换成贴右边缘的把手。位置由 CSS 固定，所以收起不借 / 不改任何坐标。
@@ -270,10 +288,34 @@ export function useJellyAssistant(options: JellyAssistantOptions = {}) {
     scheduleIdleBubble();
   }
 
+  let unsubscribeSync: (() => void) | null = null;
+
+  function applyRemoteCollapsed(collapsed: boolean) {
+    if (isCollapsed.value === collapsed) return;
+    dismissCollapseChip();
+    if (collapsed) {
+      close();
+      dismissBubble();
+      dismissHint();
+      clearIdleTimer();
+      isCollapsed.value = true;
+    } else {
+      isCollapsed.value = false;
+      scheduleIdleBubble();
+    }
+  }
+
   function startSession() {
     if (sessionStarted) return;
     sessionStarted = true;
     restoreCollapsed();
+    if (syncTransport && !unsubscribeSync) {
+      unsubscribeSync = syncTransport.subscribe((message) => {
+        if (message.type === "collapsed_change" && message.tabId !== tabId) {
+          applyRemoteCollapsed(message.collapsed);
+        }
+      });
+    }
     bubbleCount = readBubbleCount();
 
     // 收起态恢复：右边缘不挂半句话 —— 不弹第一句，也不排闲置气泡。
@@ -294,6 +336,10 @@ export function useJellyAssistant(options: JellyAssistantOptions = {}) {
     suppressTapAfterLongPress = false;
     clearIdleTimer();
     clearChipPinTimer();
+    if (unsubscribeSync) {
+      unsubscribeSync();
+      unsubscribeSync = null;
+    }
   }
 
   function open() {
@@ -389,6 +435,7 @@ export function useJellyAssistant(options: JellyAssistantOptions = {}) {
 
     isCollapsed.value = true;
     persistCollapsed(true);
+    syncTransport?.postMessage({ type: "collapsed_change", tabId, collapsed: true });
     showHint(JELLY_COLLAPSE_HINT);
   }
 
@@ -399,6 +446,7 @@ export function useJellyAssistant(options: JellyAssistantOptions = {}) {
     dismissCollapseChip();
     isCollapsed.value = false;
     persistCollapsed(false);
+    syncTransport?.postMessage({ type: "collapsed_change", tabId, collapsed: false });
     showHint(JELLY_EXPAND_HINT);
     scheduleIdleBubble();
   }
@@ -460,6 +508,9 @@ export function useJellyAssistant(options: JellyAssistantOptions = {}) {
       clearIdleTimer();
       clearChipPinTimer();
       stopSession();
+      if (ownsSyncTransport) {
+        syncTransport?.close?.();
+      }
       motion.dispose?.();
     });
   }

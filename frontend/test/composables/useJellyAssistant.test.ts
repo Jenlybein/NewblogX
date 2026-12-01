@@ -23,7 +23,10 @@ import {
   type JellyVisualState,
 } from "~/composables/useJellyAssistant";
 
-// useJellyAssistant 的用例（票 9 的 S1 接缝）。
+import {
+  createMemoryJellySyncBus,
+  type JellySyncTransport,
+} from "~/utils/jellyChatSync";
 //
 // 这个 composable 是「捏捏」的**唯一状态真相源**：外观组件只读它的状态、只调它的动作，
 // 票 10 的 AI 面板也消费同一个实例。所以这里不测 DOM、不测样式，只钉对外可观察的行为：
@@ -51,11 +54,13 @@ function memoryStorage(initial: Record<string, string> = {}): JellyStorageAdapte
 
 interface HarnessOptions {
   aiEnabled?: boolean;
+  assistantEnabled?: boolean;
   loggedIn?: boolean;
-  studioRoute?: boolean;
   reducedMotion?: boolean;
   local?: JellyStorageAdapter;
   session?: JellyStorageAdapter;
+  syncTransport?: JellySyncTransport | null;
+  tabId?: string;
 }
 
 interface Harness {
@@ -74,12 +79,14 @@ function harness(options: HarnessOptions = {}): Harness {
 
   const api = useJellyAssistant({
     isAiEnabled: () => options.aiEnabled ?? true,
+    isAssistantEnabled: () => options.assistantEnabled ?? true,
     isLoggedIn: () => options.loggedIn ?? true,
     requestLogin,
-    isStudioRoute: () => options.studioRoute ?? false,
     motion: { prefersReducedMotion: motion },
     localStore: local,
     sessionStore: session,
+    syncTransport: options.syncTransport ?? null,
+    tabId: options.tabId,
   } satisfies JellyAssistantOptions);
 
   return {
@@ -545,13 +552,40 @@ describe("useJellyAssistant · 长按唤出的收起按钮（chip）", () => {
   });
 });
 
-describe("useJellyAssistant · 创作区不渲染", () => {
-  it("/studio/** 下 shouldRender 为 false，读者站为 true", () => {
-    const reader = harness({ studioRoute: false });
-    const studio = harness({ studioRoute: true });
+describe("useJellyAssistant · 全站可见（修订 ADR-0010）与跨标签页收起同步", () => {
+  it("全用户站可见（不再按 /studio 路由隐藏），仅受浮窗总开关 assistant_enabled 控制", () => {
+    const enabled = harness({ assistantEnabled: true });
+    const hidden = harness({ assistantEnabled: false });
 
-    expect(reader.api.shouldRender.value).toBe(true);
-    expect(studio.api.shouldRender.value).toBe(false);
+    expect(enabled.api.shouldRender.value).toBe(true);
+    expect(hidden.api.shouldRender.value).toBe(false);
+  });
+
+  it("在标签页 A 收起或展开捏捏时，标签页 B 实时同步收起状态", () => {
+    const bus = createMemoryJellySyncBus();
+    const sharedLocal = memoryStorage();
+    const tabA = harness({
+      local: sharedLocal,
+      syncTransport: bus.createTabTransport(),
+      tabId: "tab-a",
+    });
+    const tabB = harness({
+      local: sharedLocal,
+      syncTransport: bus.createTabTransport(),
+      tabId: "tab-b",
+    });
+
+    tabA.api.startSession();
+    tabB.api.startSession();
+    expect(tabB.api.isCollapsed.value).toBe(false);
+
+    tabA.api.collapse();
+    expect(tabA.api.isCollapsed.value).toBe(true);
+    expect(tabB.api.isCollapsed.value).toBe(true);
+
+    tabA.api.expand();
+    expect(tabA.api.isCollapsed.value).toBe(false);
+    expect(tabB.api.isCollapsed.value).toBe(false);
   });
 });
 

@@ -4,6 +4,128 @@
  */
 
 export interface paths {
+    "/ai/agent/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 创建智能体对话运行态 */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            /** @description 对话请求体 */
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["internal_ai_adapter_http.AgentRunCreateRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["myblogx_internal_kernel.Envelope-internal_ai_adapter_http_AgentRunCreateResponse"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ai/agent/runs/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 取消智能体运行态 */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description 运行态 ID */
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["myblogx_internal_kernel.Envelope-myblogx_internal_kernel_EmptyData"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ai/agent/runs/{id}/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 订阅智能体运行态 SSE 事件流 */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description 断点游标（Redis Stream ID） */
+                    after?: string;
+                };
+                header?: never;
+                path: {
+                    /** @description 运行态 ID */
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description SSE 事件流 */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/event-stream": string;
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ai/diagnose": {
         parameters: {
             query?: never;
@@ -8543,6 +8665,7 @@ export interface components {
             word?: string;
         };
         "conf.DailyLimits": {
+            agent_chat?: number;
             diagnose?: number;
             metainfo?: number;
             moderation?: number;
@@ -8567,6 +8690,25 @@ export interface components {
             gateway_header_priority?: string;
             inherit_from_gateway?: boolean;
             request_id_equals_trace_id?: boolean;
+        };
+        "internal_ai_adapter_http.AgentMessage": {
+            content: string;
+            /** @enum {string} */
+            role: "user" | "assistant";
+        };
+        "internal_ai_adapter_http.AgentPageContext": {
+            article_id?: string;
+            kind?: string;
+            selected_text?: string;
+        };
+        "internal_ai_adapter_http.AgentRunCreateRequest": {
+            intent_hint?: string;
+            messages: components["schemas"]["internal_ai_adapter_http.AgentMessage"][];
+            page_context?: components["schemas"]["internal_ai_adapter_http.AgentPageContext"];
+            scope?: string;
+        };
+        "internal_ai_adapter_http.AgentRunCreateResponse": {
+            run_id?: string;
         };
         "internal_ai_adapter_http.BaseRequest": {
             content: string;
@@ -11477,6 +11619,11 @@ export interface components {
             user_nickname?: string;
         };
         "myblogx_internal_kernel.EmptyData": Record<string, never>;
+        "myblogx_internal_kernel.Envelope-internal_ai_adapter_http_AgentRunCreateResponse": {
+            code?: number;
+            data?: components["schemas"]["internal_ai_adapter_http.AgentRunCreateResponse"];
+            msg?: string;
+        };
         "myblogx_internal_kernel.Envelope-internal_ai_adapter_http_MetaInfoResponse": {
             code?: number;
             data?: components["schemas"]["internal_ai_adapter_http.MetaInfoResponse"];

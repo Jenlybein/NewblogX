@@ -1,26 +1,59 @@
-import { computed, ref, watch } from "vue";
+import { computed, getCurrentScope, onScopeDispose, ref, watch } from "vue";
 
 import type { JellyAssistantApi } from "~/composables/useJellyAssistant";
-import { streamAiAssistantReply, type AiConversationMessage } from "~/services/ai";
+import {
+  AgentRunStreamError,
+  cancelAgentRun,
+  createAgentRun,
+  streamAgentRun,
+  type AgentRunCreateInput,
+  type AgentRunCreateResult,
+  type AgentRunEvent,
+  type AiConversationMessage,
+  type StreamAgentRunOptions,
+} from "~/services/ai";
 import { errorMessage } from "~/utils/errorMessage";
+import {
+  JELLY_PERSIST_THROTTLE_MS,
+  JELLY_TAB_HEARTBEAT_INTERVAL_MS,
+  JELLY_TAB_HEARTBEAT_TTL_MS,
+  createBrowserJellySyncTransport,
+  generateJellyTabId,
+  isRemoteRunLockFresh,
+  isRunWindowExpired,
+  normalizeJellyScope,
+  normalizeJellyUserId,
+  readJellyChatBucket,
+  resolveJellyScopeFromPath,
+  trimMessagesToCap,
+  writeJellyChatBucket,
+  type JellyActiveRunState,
+  type JellyPersistedMessage,
+  type JellyStorageLike,
+  type JellyStoredErrorKind,
+  type JellySyncMessage,
+  type JellySyncTransport,
+} from "~/utils/jellyChatSync";
 
-// 捏捏 AI 面板（票 #10）的状态层。
+// 捏捏 AI 面板（票 10 / 修订 票 536）的状态层。
 //
-// 面板的**开关**不在这里另开一套 ref：它消费 #9 的共享 `useJellyAssistant` 实例
-// （`isOpen` 是唯一开关真相源，`open()`/`close()` 是唯一动作）。这里只负责对话本身：
-// 消息、流式追加、停止、关闭即中断、错误分类、历史保留/清空、快捷问句。
-//
-// 边界：真正发请求的是既有 `services/ai.ts`（契约零改动）；本模块只编排与兜底，
-// 且流式函数可注入（单测用假 SSE 流，不碰真实网络）。
+// 面板开关仍消费共享 `useJellyAssistant` 实例（`isOpen` 是唯一开关真相源）；
+// 本模块负责：
+//   - 新一代智能体运行态三接口（POST /runs + GET /stream?after= + POST /cancel）；
+//   - 按「用户 + 作用域」隔离的 localStorage 分桶（单分桶 ≤20 条，文章分桶 LRU ≤15）；
+//   - BroadcastChannel 跨标签页实时同步流式吐字与并发输入锁（带心跳 TTL）；
+//   - 刷新 / 重开 5 分钟内按游标无缝断点续传，超期保留已生成内容并提供一键重试；
+//   - 修订 ADR-0010：关闭 / 收起面板不取消后台运行态，仅显式点「停止回答」触发 /cancel。
 
-export type JellyPanelErrorKind = "timeout" | "quota" | "disabled" | "auth" | "generic";
+export type JellyPanelErrorKind = JellyStoredErrorKind;
 
-/** 四类错误各说一句人话（可行动），不要甩原始错误对象给用户。 */
+/** 可行动错误文案，不把原始异常甩给读者。 */
 export const JELLY_PANEL_ERROR_TEXTS: Record<JellyPanelErrorKind, string> = {
   timeout: "等太久了：AI 这次没有按时回答。稍后再试，或者把问题拆短一点。",
   quota: "今天的 AI 配额用完了，明天再来就恢复了；也可以先去后台看看用量。",
   disabled: "AI 还开着小差：站点暂时关闭了 AI 助手。",
   auth: "登录状态过期了，先重新登录再问吧。",
+  expired: "该次对话已超过 5 分钟续传窗口，已保留已生成内容，可点击重试。",
   generic: "这次回答中断了，请稍后再试一次。",
 };
 
@@ -34,51 +67,59 @@ export const JELLY_QUICK_QUESTIONS = [
 
 const TIMEOUT_HINTS = ["超时", "timeout", "timed out", "504", "deadline"] as const;
 const QUOTA_HINTS = ["配额", "quota", "次数", "限流", "429", "rate limit", "rate_limit", "exceeded"] as const;
-const DISABLED_HINTS = ["未启用", "未开启", "关闭了 ai", "ai 已关闭", "ai已关闭", "disabled", "not enabled"] as const;
+const DISABLED_HINTS = ["未启用", "未开启", "关闭了 ai", "ai 已关闭", "ai已关闭", "浮窗已关闭", "disabled", "not enabled"] as const;
 const AUTH_HINTS = ["请先登录", "未登录", "登录过期", "401", "403", "unauthorized", "session expired"] as const;
+const EXPIRED_HINTS = ["已过期", "不存在", "expired", "404"] as const;
 
-/** 把后端/网络错误归到四类可行动文案之一（纯函数，便于单独钉住分类真值）。 */
+/** 把后端/网络错误归到可行动文案之一（纯函数，便于单测独立验证）。 */
 export function classifyJellyPanelError(error: unknown): { kind: JellyPanelErrorKind; text: string } {
-  // 与 errorMessage 同一套口径，额外认"直接抛字符串"的历史写法。
+  if (error instanceof AgentRunStreamError) {
+    if (error.kind === "expired") return { kind: "expired", text: JELLY_PANEL_ERROR_TEXTS.expired };
+    if (error.kind === "auth") return { kind: "auth", text: JELLY_PANEL_ERROR_TEXTS.auth };
+  }
+
   const raw = errorMessage(error, typeof error === "string" ? error : "");
   const normalized = raw.toLowerCase();
   const has = (hints: readonly string[]) => hints.some((hint) => normalized.includes(hint));
 
   if (has(DISABLED_HINTS)) return { kind: "disabled", text: JELLY_PANEL_ERROR_TEXTS.disabled };
   if (has(AUTH_HINTS)) return { kind: "auth", text: JELLY_PANEL_ERROR_TEXTS.auth };
+  if (has(EXPIRED_HINTS)) return { kind: "expired", text: JELLY_PANEL_ERROR_TEXTS.expired };
   if (has(TIMEOUT_HINTS)) return { kind: "timeout", text: JELLY_PANEL_ERROR_TEXTS.timeout };
   if (has(QUOTA_HINTS)) return { kind: "quota", text: JELLY_PANEL_ERROR_TEXTS.quota };
   return { kind: "generic", text: JELLY_PANEL_ERROR_TEXTS.generic };
 }
 
-export interface JellyChatMessage {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  /** 还在流式输出：UI 据此显示打字光标。 */
-  streaming?: boolean;
-  /** 被用户停止/关闭面板中断。 */
-  stopped?: boolean;
-  /** 失败的分类（UI 据此换错误底色/文案）。 */
-  errorKind?: JellyPanelErrorKind;
+export type JellyChatMessage = JellyPersistedMessage;
+
+export interface JellyAgentRunApi {
+  createRun: (input: AgentRunCreateInput) => Promise<AgentRunCreateResult>;
+  streamRun: (runId: string, options: StreamAgentRunOptions) => Promise<void>;
+  cancelRun: (runId: string) => Promise<unknown>;
 }
 
-export interface StreamJellyPanelReplyOptions {
-  history?: AiConversationMessage[];
-  signal?: AbortSignal;
-  onChunk?: (chunk: string) => void;
+export interface JellyScopeInfo {
+  scope: string;
+  articleId?: string;
 }
-
-export type StreamJellyPanelReply = (
-  content: string,
-  options: StreamJellyPanelReplyOptions,
-) => Promise<string>;
 
 export interface JellyPanelDeps {
-  /** #9 的共享实例（页面级 provide）；面板绝不自己 new。 */
+  /** #9 的共享实例（应用根层 provide）；面板绝不自己 new。 */
   assistant: JellyAssistantApi;
-  /** 流式服务；缺省走 services/ai.ts 的 streamAiAssistantReply。 */
-  streamReply?: StreamJellyPanelReply;
+  /** 智能体运行态三接口；缺省走 services/ai.ts。 */
+  agentApi?: JellyAgentRunApi;
+  /** 本地分桶存储；缺省走 window.localStorage。 */
+  storage?: JellyStorageLike | null;
+  /** 跨标签页同步传输层；缺省走 BroadcastChannel + storage 兜底。 */
+  syncTransport?: JellySyncTransport | null;
+  /** 当前登录用户 ID（用于账号隔离分桶；空串表示未登录）。 */
+  getUserId?: () => string;
+  /** 当前页面作用域（global 或 article:<id>）。 */
+  getScope?: () => JellyScopeInfo;
+  /** 当前标签页 ID（单测注入固定值）。 */
+  tabId?: string;
+  /** 时钟函数（单测验证 TTL / 过期）。 */
+  now?: () => number;
   /** 发送前的登录检查；缺省 authStore.initializeSession()。 */
   ensureLoggedIn?: () => Promise<boolean>;
   /** 未登录时的登录引导；缺省 uiStore.openAuthModal()。 */
@@ -87,10 +128,12 @@ export interface JellyPanelDeps {
   makeId?: () => string;
 }
 
-/** 关闭/停止时给一句明确的收尾，避免把「空消息气泡」留在界面上。 */
+/** 主动停止时给一句明确的收尾，避免把「空消息气泡」留在界面上。 */
 export const JELLY_PANEL_STOPPED_TEXT = "本次回答已停止。";
 /** 流正常结束但一个字都没生成时的兜底。 */
 export const JELLY_PANEL_EMPTY_REPLY_TEXT = "AI 暂时没有返回可显示的内容。";
+/** 另一标签页正在生成时的提示文案。 */
+export const JELLY_PANEL_REMOTE_LOCK_TEXT = "另一标签页正在生成回答，实时同步中…";
 
 function defaultEnsureLoggedIn(): Promise<boolean> {
   return useAuthStore().initializeSession();
@@ -98,6 +141,25 @@ function defaultEnsureLoggedIn(): Promise<boolean> {
 
 function defaultRequestLogin(): void {
   useUiStore().openAuthModal();
+}
+
+function defaultGetUserId(): string {
+  const authStore = useAuthStore();
+  if (!authStore.isLoggedIn) return "";
+  return authStore.currentUser?.id || "";
+}
+
+function defaultGetScope(): JellyScopeInfo {
+  return resolveJellyScopeFromPath(useRoute().path);
+}
+
+function readBrowserLocalStorage(): JellyStorageLike | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
 }
 
 let idSequence = 0;
@@ -108,25 +170,63 @@ function defaultMakeId(): string {
 
 export function useJellyPanel(deps: JellyPanelDeps) {
   const { assistant } = deps;
-  const streamReply = deps.streamReply ?? streamAiAssistantReply;
+  const agentApi: JellyAgentRunApi = deps.agentApi ?? {
+    createRun: createAgentRun,
+    streamRun: streamAgentRun,
+    cancelRun: cancelAgentRun,
+  };
+  const storage: JellyStorageLike | null =
+    deps.storage === undefined ? readBrowserLocalStorage() : deps.storage;
+  const ownsSyncTransport = deps.syncTransport === undefined;
+  const syncTransport: JellySyncTransport | null =
+    deps.syncTransport !== undefined
+      ? deps.syncTransport
+      : typeof window !== "undefined"
+        ? createBrowserJellySyncTransport()
+        : null;
+  const resolveUserId = deps.getUserId ?? defaultGetUserId;
+  const resolveScope = deps.getScope ?? defaultGetScope;
   const ensureLoggedIn = deps.ensureLoggedIn ?? defaultEnsureLoggedIn;
   const requestLogin = deps.requestLogin ?? defaultRequestLogin;
   const makeId = deps.makeId ?? defaultMakeId;
+  const now = deps.now ?? (() => Date.now());
+  const tabId = deps.tabId ?? generateJellyTabId();
 
   const { isOpen, isAvailable, open, close } = assistant;
 
   const messages = ref<JellyChatMessage[]>([]);
   const draft = ref("");
   const pending = ref(false);
-  const activeController = ref<AbortController | null>(null);
-  // 「这次发送还没真正开始就被要求停止/关闭」：登录检查是异步的，
-  // 期间用户可能已经关面板，必须记住这个意图并在启动后立刻收尾。
-  let stopRequested = false;
-  // 有一次发送在途（含登录检查阶段）：只有这时 stop/close 才需要记「停止意图」，
-  // 否则关闭一个空面板会把下一轮发送误判成「已停止」。
-  let sendInFlight = false;
+  const remoteGenerating = ref(false);
+  const activeRun = ref<JellyActiveRunState | null>(null);
+  const bucketRev = ref(0);
+  const executedActionIds = ref<string[]>([]);
 
-  const canSend = computed(() => Boolean(draft.value.trim()) && !pending.value);
+  const activeController = ref<AbortController | null>(null);
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  let remoteWatchdogTimer: ReturnType<typeof setInterval> | null = null;
+  let persistThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+  let dirtyPersist = false;
+  let lastPersistAt = 0;
+  let stopRequested = false;
+  let sendInFlight = false;
+  // 切换账号/作用域时递增，丢弃旧作用域尚未退出的异步回调。
+  let bucketEpoch = 0;
+
+  // 当前已装载的分桶坐标（供落盘与跨 Tab 过滤使用）。
+  let loadedUserId = "";
+  let loadedScope = "global";
+
+  const currentUserId = computed(() => resolveUserId().trim());
+  const currentScopeInfo = computed(() => {
+    const info = resolveScope();
+    return {
+      scope: normalizeJellyScope(info.scope),
+      articleId: info.articleId,
+    };
+  });
+
+  const canSend = computed(() => Boolean(draft.value.trim()) && !pending.value && !remoteGenerating.value);
   const showEmptyState = computed(() => messages.value.length === 0);
 
   function createMessage(
@@ -137,120 +237,623 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     return { id: makeId(), role, content, ...extra };
   }
 
-  function conversationHistory(): AiConversationMessage[] {
-    return messages.value
-      .filter((message) => !message.streaming && message.content.trim())
-      .map((message) => ({ role: message.role, content: message.content }));
+  function clearHeartbeatTimer() {
+    if (heartbeatTimer !== null) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
   }
 
-  /** 中断进行中的请求；状态收尾统一由 send 的 catch/finally 做。 */
-  function interruptActive() {
-    if (!sendInFlight) return;
-    stopRequested = true;
+  function clearRemoteWatchdog() {
+    if (remoteWatchdogTimer !== null) {
+      clearInterval(remoteWatchdogTimer);
+      remoteWatchdogTimer = null;
+    }
+  }
+
+  function clearPersistThrottle() {
+    if (persistThrottleTimer !== null) {
+      clearTimeout(persistThrottleTimer);
+      persistThrottleTimer = null;
+    }
+  }
+
+  /** 仅断开本地 SSE 连接，绝不向服务端发 /cancel（刷新/切换作用域/组件卸载使用）。 */
+  function detachLocalStream() {
+    clearHeartbeatTimer();
+    clearRemoteWatchdog();
     const controller = activeController.value;
+    activeController.value = null;
     if (controller && !controller.signal.aborted) {
       controller.abort();
     }
   }
 
-  function finishMessage(message: JellyChatMessage) {
-    message.streaming = false;
+  function persistNow(bumpRev = false) {
+    clearPersistThrottle();
+    dirtyPersist = false;
+    if (!loadedUserId) return;
+    if (bumpRev) {
+      bucketRev.value += 1;
+    }
+    const trimmed = trimMessagesToCap(messages.value);
+    if (trimmed.length !== messages.value.length) {
+      messages.value = trimmed;
+    }
+    writeJellyChatBucket(
+      storage,
+      loadedUserId,
+      loadedScope,
+      {
+        rev: bucketRev.value,
+        updatedAt: now(),
+        messages: messages.value,
+        activeRun: activeRun.value,
+        executedActionIds: executedActionIds.value,
+      },
+      now(),
+    );
+    lastPersistAt = now();
+  }
+
+  /** 流式 delta 期间按 800ms 节流落盘，避免每 token 同步阻塞主线程。 */
+  function scheduleThrottledPersist() {
+    if (!loadedUserId) return;
+    dirtyPersist = true;
+    const elapsed = now() - lastPersistAt;
+    if (elapsed >= JELLY_PERSIST_THROTTLE_MS) {
+      persistNow(false);
+      return;
+    }
+    if (persistThrottleTimer === null) {
+      persistThrottleTimer = setTimeout(() => {
+        persistThrottleTimer = null;
+        if (dirtyPersist) {
+          persistNow(false);
+        }
+      }, Math.max(50, JELLY_PERSIST_THROTTLE_MS - elapsed));
+    }
+  }
+
+  function findAssistantMessage(messageId: string): JellyChatMessage | undefined {
+    if (messageId) {
+      const exact = messages.value.find((m) => m.id === messageId);
+      if (exact) return exact;
+    }
+    for (let i = messages.value.length - 1; i >= 0; i -= 1) {
+      if (messages.value[i]?.role === "assistant") {
+        return messages.value[i];
+      }
+    }
+    return undefined;
+  }
+
+  function findPrecedingUserPrompt(assistantMessageId: string): string {
+    const idx = messages.value.findIndex((m) => m.id === assistantMessageId);
+    const searchFrom = idx > 0 ? idx - 1 : messages.value.length - 1;
+    for (let i = searchFrom; i >= 0; i -= 1) {
+      const candidate = messages.value[i];
+      if (candidate?.role === "user" && candidate.content.trim()) {
+        return candidate.content.trim();
+      }
+    }
+    return "";
+  }
+
+  function markRunExpired(assistantMessageId: string) {
+    const target = findAssistantMessage(assistantMessageId);
+    const retryPrompt = target?.retryPrompt || findPrecedingUserPrompt(assistantMessageId);
+    if (target) {
+      target.streaming = false;
+      target.expired = true;
+      target.errorKind = "expired";
+      if (retryPrompt) {
+        target.retryPrompt = retryPrompt;
+      }
+      if (!target.content.trim()) {
+        target.content = JELLY_PANEL_ERROR_TEXTS.expired;
+      }
+    }
+    const endedRunId = activeRun.value?.runId || "";
+    activeRun.value = null;
     pending.value = false;
-    activeController.value = null;
-    stopRequested = false;
+    remoteGenerating.value = false;
+    clearHeartbeatTimer();
+    clearRemoteWatchdog();
+    persistNow(true);
+    if (target && endedRunId && loadedUserId) {
+      syncTransport?.postMessage({
+        type: "run_end",
+        tabId,
+        userId: normalizeJellyUserId(loadedUserId),
+        scope: loadedScope,
+        rev: bucketRev.value,
+        runId: endedRunId,
+        status: "expired",
+        assistantMessage: { ...target },
+      });
+    }
+  }
+
+  function startOwnerHeartbeat(runId: string) {
+    clearHeartbeatTimer();
+    heartbeatTimer = setInterval(() => {
+      const current = activeRun.value;
+      if (!current || current.runId !== runId || !loadedUserId) {
+        clearHeartbeatTimer();
+        return;
+      }
+      const ts = now();
+      current.heartbeatAt = ts;
+      syncTransport?.postMessage({
+        type: "run_heartbeat",
+        tabId,
+        userId: normalizeJellyUserId(loadedUserId),
+        scope: loadedScope,
+        runId,
+        cursor: current.cursor,
+        heartbeatAt: ts,
+      });
+    }, JELLY_TAB_HEARTBEAT_INTERVAL_MS);
+  }
+
+  function startRemoteLockWatchdog(epoch: number) {
+    clearRemoteWatchdog();
+    remoteWatchdogTimer = setInterval(() => {
+      if (epoch !== bucketEpoch) {
+        clearRemoteWatchdog();
+        return;
+      }
+      const run = activeRun.value;
+      if (!run || !remoteGenerating.value) {
+        clearRemoteWatchdog();
+        return;
+      }
+      if (isRunWindowExpired(run, now())) {
+        markRunExpired(run.assistantMessageId);
+        return;
+      }
+      if (!isRemoteRunLockFresh(run, tabId, now())) {
+        // 原发起标签页心跳超时（崩溃或异常关闭）：当前标签页接管续传！
+        clearRemoteWatchdog();
+        remoteGenerating.value = false;
+        void attachToRun(run.runId, run.cursor, run.assistantMessageId, epoch);
+      }
+    }, Math.min(2_000, JELLY_TAB_HEARTBEAT_TTL_MS / 2));
+  }
+
+  async function attachToRun(
+    runId: string,
+    afterCursor: string,
+    assistantMessageId: string,
+    epoch: number,
+  ) {
+    const controller = new AbortController();
+    activeController.value = controller;
+    pending.value = true;
+    remoteGenerating.value = false;
+
+    if (activeRun.value && activeRun.value.runId === runId) {
+      activeRun.value.ownerTabId = tabId;
+      activeRun.value.heartbeatAt = now();
+    } else {
+      activeRun.value = {
+        runId,
+        cursor: afterCursor,
+        startedAt: now(),
+        assistantMessageId,
+        ownerTabId: tabId,
+        heartbeatAt: now(),
+      };
+    }
+    persistNow(false);
+    startOwnerHeartbeat(runId);
+
+    const targetMessage = findAssistantMessage(assistantMessageId);
+    if (targetMessage) {
+      targetMessage.streaming = true;
+      targetMessage.expired = false;
+      targetMessage.stopped = false;
+      targetMessage.errorKind = undefined;
+    }
+
+    let terminalStatus: "done" | "error" | "canceled" | "expired" | null = null;
+
+    const handleEvent = (event: AgentRunEvent) => {
+      if (epoch !== bucketEpoch || controller.signal.aborted) return;
+
+      const msg = findAssistantMessage(assistantMessageId);
+      if (event.id && activeRun.value && activeRun.value.runId === runId) {
+        activeRun.value.cursor = event.id;
+        activeRun.value.heartbeatAt = now();
+      }
+
+      if (event.type === "delta") {
+        const chunk = typeof event.data?.content === "string" ? event.data.content : "";
+        if (!chunk) return;
+        if (msg) {
+          msg.content += chunk;
+        }
+        if (loadedUserId) {
+          syncTransport?.postMessage({
+            type: "run_delta",
+            tabId,
+            userId: normalizeJellyUserId(loadedUserId),
+            scope: loadedScope,
+            rev: bucketRev.value,
+            runId,
+            cursor: event.id || activeRun.value?.cursor || "",
+            chunk,
+            assistantMessageId,
+            heartbeatAt: now(),
+          });
+        }
+        scheduleThrottledPersist();
+        return;
+      }
+
+      if (event.type === "done") {
+        terminalStatus = "done";
+        if (msg) {
+          msg.streaming = false;
+          if (!msg.content.trim()) {
+            msg.content = JELLY_PANEL_EMPTY_REPLY_TEXT;
+          }
+        }
+        return;
+      }
+
+      if (event.type === "canceled") {
+        terminalStatus = "canceled";
+        if (msg) {
+          msg.streaming = false;
+          msg.stopped = true;
+          if (!msg.content.trim()) {
+            msg.content = JELLY_PANEL_STOPPED_TEXT;
+          }
+        }
+        return;
+      }
+
+      if (event.type === "error") {
+        terminalStatus = "error";
+        const errMsg = typeof event.data?.message === "string" ? event.data.message : "";
+        const classified = classifyJellyPanelError(errMsg);
+        if (msg) {
+          msg.streaming = false;
+          msg.errorKind = classified.kind;
+          if (!msg.content.trim()) {
+            msg.content = classified.text;
+          }
+        }
+      }
+    };
+
+    try {
+      await agentApi.streamRun(runId, {
+        after: afterCursor || undefined,
+        signal: controller.signal,
+        onEvent: handleEvent,
+      });
+
+      if (epoch !== bucketEpoch) return;
+      if (controller.signal.aborted) return;
+
+      if (!terminalStatus) {
+        terminalStatus = "done";
+        const msg = findAssistantMessage(assistantMessageId);
+        if (msg) {
+          msg.streaming = false;
+          if (!msg.content.trim()) {
+            msg.content = JELLY_PANEL_EMPTY_REPLY_TEXT;
+          }
+        }
+      }
+    } catch (error) {
+      if (epoch !== bucketEpoch) return;
+      if (controller.signal.aborted) {
+        // 主动 stop() 或卸载断开：stop() 已经负责收尾，卸载断开保留 activeRun 以便 5 分钟内续传。
+        return;
+      }
+
+      const classified = classifyJellyPanelError(error);
+      if (classified.kind === "expired") {
+        markRunExpired(assistantMessageId);
+        return;
+      }
+
+      terminalStatus = "error";
+      const msg = findAssistantMessage(assistantMessageId);
+      if (msg) {
+        msg.streaming = false;
+        msg.errorKind = classified.kind;
+        if (!msg.content.trim()) {
+          msg.content = classified.text;
+        }
+      }
+    } finally {
+      clearHeartbeatTimer();
+      if (activeController.value === controller) {
+        activeController.value = null;
+      }
+
+      if (epoch === bucketEpoch && !controller.signal.aborted && terminalStatus) {
+        activeRun.value = null;
+        pending.value = false;
+        remoteGenerating.value = false;
+        persistNow(true);
+
+        const finalMsg = findAssistantMessage(assistantMessageId);
+        if (finalMsg && loadedUserId) {
+          syncTransport?.postMessage({
+            type: "run_end",
+            tabId,
+            userId: normalizeJellyUserId(loadedUserId),
+            scope: loadedScope,
+            rev: bucketRev.value,
+            runId,
+            status: terminalStatus,
+            assistantMessage: { ...finalMsg },
+          });
+        }
+      }
+    }
+  }
+
+  function loadBucket(userId: string, scope: string) {
+    if (dirtyPersist && loadedUserId) {
+      persistNow(false);
+    }
+    detachLocalStream();
+    bucketEpoch += 1;
+    const epoch = bucketEpoch;
+
+    loadedUserId = userId;
+    loadedScope = normalizeJellyScope(scope);
+
+    // 退出登录或未登录：立即清空内存态，彻底隔离不同账号会话。
+    if (!loadedUserId) {
+      messages.value = [];
+      activeRun.value = null;
+      bucketRev.value = 0;
+      executedActionIds.value = [];
+      pending.value = false;
+      remoteGenerating.value = false;
+      return;
+    }
+
+    const bucket = readJellyChatBucket(storage, loadedUserId, loadedScope);
+    bucketRev.value = bucket.rev;
+    messages.value = bucket.messages.map((m) => ({ ...m }));
+    activeRun.value = bucket.activeRun ? { ...bucket.activeRun } : null;
+    executedActionIds.value = [...bucket.executedActionIds];
+    pending.value = false;
+    remoteGenerating.value = false;
+
+    const run = activeRun.value;
+    if (!run) return;
+
+    if (isRunWindowExpired(run, now())) {
+      markRunExpired(run.assistantMessageId);
+      return;
+    }
+
+    if (isRemoteRunLockFresh(run, tabId, now())) {
+      remoteGenerating.value = true;
+      pending.value = true;
+      startRemoteLockWatchdog(epoch);
+      return;
+    }
+
+    // 刷新页面或关闭重开（5 分钟内）：自动凭 cursor 断点续传！
+    void attachToRun(run.runId, run.cursor, run.assistantMessageId, epoch);
+  }
+
+  function conversationHistory(): AiConversationMessage[] {
+    return messages.value
+      .filter((message) => !message.streaming && !message.expired && message.content.trim())
+      .map((message) => ({ role: message.role, content: message.content }));
   }
 
   async function send(explicitContent?: string) {
     const content = (explicitContent ?? draft.value).trim();
-    if (!content || pending.value) {
+    if (!content || pending.value || remoteGenerating.value || sendInFlight) {
       return;
     }
 
     sendInFlight = true;
+    stopRequested = false;
     try {
       if (!isAvailable.value) {
-        // AI 总闸关闭：不发请求，但也要把「为什么没回答」说清楚。
-        messages.value = [
+        messages.value = trimMessagesToCap([
           ...messages.value,
           createMessage("user", content),
           createMessage("assistant", JELLY_PANEL_ERROR_TEXTS.disabled, { errorKind: "disabled" }),
-        ];
+        ]);
         draft.value = "";
+        persistNow(true);
         return;
       }
 
       const loggedIn = await ensureLoggedIn();
       if (!loggedIn) {
-        // 登录态失效：收起面板并引导登录，不产生「失败」消息。
         requestLogin();
         close();
         return;
       }
 
+      const uid = currentUserId.value;
+      const scopeInfo = currentScopeInfo.value;
+      if (uid && (uid !== loadedUserId || scopeInfo.scope !== loadedScope)) {
+        loadBucket(uid, scopeInfo.scope);
+      }
+
+      // 发送前复查一次最新存储：防止另一标签页刚刚抢先开始生成造成并发覆写。
+      if (loadedUserId) {
+        const latest = readJellyChatBucket(storage, loadedUserId, loadedScope);
+        if (isRemoteRunLockFresh(latest.activeRun, tabId, now())) {
+          loadBucket(loadedUserId, loadedScope);
+          return;
+        }
+      }
+
       const history = conversationHistory();
       const userMessage = createMessage("user", content);
-      const assistantMessage = createMessage("assistant", "", { streaming: true });
-      messages.value = [...messages.value, userMessage, assistantMessage];
+      const assistantMessage = createMessage("assistant", "", {
+        streaming: true,
+        retryPrompt: content,
+      });
+      messages.value = trimMessagesToCap([...messages.value, userMessage, assistantMessage]);
       draft.value = "";
       pending.value = true;
 
-      const controller = new AbortController();
-      activeController.value = controller;
-
-      // 登录检查期间已经要求停止：不再发请求，直接按「已停止」收尾。
       if (stopRequested) {
         stopRequested = false;
-        assistantMessage.content = JELLY_PANEL_STOPPED_TEXT;
+        assistantMessage.streaming = false;
         assistantMessage.stopped = true;
-        finishMessage(assistantMessage);
+        assistantMessage.content = JELLY_PANEL_STOPPED_TEXT;
+        pending.value = false;
+        persistNow(true);
         return;
       }
 
+      const epoch = bucketEpoch;
+      let runId = "";
       try {
-        await streamReply(content, {
-          history,
-          signal: controller.signal,
-          onChunk: (chunk) => {
-            // 防御迟到回调：abort 之后任何 chunk 都不能再改这条消息（无幽灵响应）。
-            if (controller.signal.aborted) return;
-            assistantMessage.content += chunk;
-          },
+        const created = await agentApi.createRun({
+          scope: loadedScope,
+          messages: [...history, { role: "user", content }],
+          page_context: scopeInfo.articleId
+            ? { kind: "article", article_id: scopeInfo.articleId }
+            : { kind: "global" },
         });
-
-        if (!assistantMessage.content.trim()) {
-          assistantMessage.content = JELLY_PANEL_EMPTY_REPLY_TEXT;
-        }
+        runId = created.run_id;
       } catch (error) {
-        if (controller.signal.aborted) {
-          assistantMessage.stopped = true;
-          if (!assistantMessage.content.trim()) {
-            assistantMessage.content = JELLY_PANEL_STOPPED_TEXT;
-          }
-          return;
-        }
-
+        if (epoch !== bucketEpoch) return;
         const classified = classifyJellyPanelError(error);
+        assistantMessage.streaming = false;
         assistantMessage.errorKind = classified.kind;
-        if (!assistantMessage.content.trim()) {
-          assistantMessage.content = classified.text;
-        }
-      } finally {
-        finishMessage(assistantMessage);
+        assistantMessage.content = classified.text;
+        pending.value = false;
+        persistNow(true);
+        return;
       }
+
+      if (epoch !== bucketEpoch) return;
+
+      const createdAt = now();
+      const newActiveRun: JellyActiveRunState = {
+        runId,
+        cursor: "",
+        startedAt: createdAt,
+        assistantMessageId: assistantMessage.id,
+        ownerTabId: tabId,
+        heartbeatAt: createdAt,
+      };
+      activeRun.value = newActiveRun;
+      persistNow(true);
+
+      if (loadedUserId) {
+        syncTransport?.postMessage({
+          type: "run_start",
+          tabId,
+          userId: normalizeJellyUserId(loadedUserId),
+          scope: loadedScope,
+          rev: bucketRev.value,
+          userMessage: { ...userMessage },
+          assistantMessage: { ...assistantMessage },
+          activeRun: { ...newActiveRun },
+        });
+      }
+
+      if (stopRequested) {
+        stopRequested = false;
+        await stop();
+        return;
+      }
+
+      await attachToRun(runId, "", assistantMessage.id, epoch);
     } finally {
       sendInFlight = false;
     }
   }
 
-  function stop() {
-    interruptActive();
+  /** 显式停止生成：调用服务端 /cancel 中止上游 LLM 计费，清空运行态并通知其他标签页。 */
+  async function stop() {
+    if (sendInFlight && !activeRun.value) {
+      stopRequested = true;
+    }
+
+    const current = activeRun.value;
+    detachLocalStream();
+
+    if (!current) {
+      pending.value = false;
+      remoteGenerating.value = false;
+      return;
+    }
+
+    const msg = findAssistantMessage(current.assistantMessageId);
+    if (msg) {
+      msg.streaming = false;
+      msg.stopped = true;
+      if (!msg.content.trim()) {
+        msg.content = JELLY_PANEL_STOPPED_TEXT;
+      }
+    }
+
+    activeRun.value = null;
+    pending.value = false;
+    remoteGenerating.value = false;
+    persistNow(true);
+
+    if (msg && loadedUserId) {
+      syncTransport?.postMessage({
+        type: "run_end",
+        tabId,
+        userId: normalizeJellyUserId(loadedUserId),
+        scope: loadedScope,
+        rev: bucketRev.value,
+        runId: current.runId,
+        status: "canceled",
+        assistantMessage: { ...msg },
+      });
+    }
+
+    try {
+      await agentApi.cancelRun(current.runId);
+    } catch {
+      // 取消请求失败不阻断前端收尾（如运行已结束或过期）。
+    }
   }
 
   function clear() {
-    interruptActive();
+    if (activeRun.value || sendInFlight) {
+      void stop();
+    }
     messages.value = [];
     draft.value = "";
+    activeRun.value = null;
     pending.value = false;
+    remoteGenerating.value = false;
+    persistNow(true);
+
+    if (loadedUserId) {
+      syncTransport?.postMessage({
+        type: "bucket_clear",
+        tabId,
+        userId: normalizeJellyUserId(loadedUserId),
+        scope: loadedScope,
+        rev: bucketRev.value,
+      });
+    }
+  }
+
+  async function retryExpired(messageId: string) {
+    const target = findAssistantMessage(messageId);
+    const prompt = target?.retryPrompt || findPrecedingUserPrompt(messageId);
+    if (!prompt) return;
+    await send(prompt);
   }
 
   function fillDraft(question: string) {
@@ -261,8 +864,8 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     open();
   }
 
+  // 修订 ADR-0010（票 536）：关闭面板不取消后台运行态，仅关闭浮层；重开后无缝继续观看。
   function closePanel() {
-    interruptActive();
     close();
   }
 
@@ -283,15 +886,117 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     void send();
   }
 
-  // 面板开关是共享实例的 isOpen：一旦被关掉（点把手/点关闭/外部收起），
-  // 无论走哪条路径都必须中断在途请求，否则会留下一条永远在「输入中」的幽灵回答。
+  // 跨标签页同步消息处理器。
+  function handleSyncMessage(message: JellySyncMessage) {
+    if (message.type === "collapsed_change") return;
+    if (message.tabId === tabId) return;
+    if (!loadedUserId) return;
+    if (message.userId !== normalizeJellyUserId(loadedUserId)) return;
+    if (normalizeJellyScope(message.scope) !== loadedScope) return;
+
+    if (message.type === "run_start") {
+      if (message.rev < bucketRev.value) return;
+      bucketRev.value = message.rev;
+      detachLocalStream();
+      const existingIds = new Set(messages.value.map((m) => m.id));
+      const next = [...messages.value];
+      if (!existingIds.has(message.userMessage.id)) next.push({ ...message.userMessage });
+      if (!existingIds.has(message.assistantMessage.id)) next.push({ ...message.assistantMessage });
+      messages.value = trimMessagesToCap(next);
+      activeRun.value = { ...message.activeRun };
+      pending.value = true;
+      remoteGenerating.value = true;
+      startRemoteLockWatchdog(bucketEpoch);
+      return;
+    }
+
+    if (message.type === "run_delta") {
+      if (activeRun.value && activeRun.value.runId === message.runId) {
+        activeRun.value.cursor = message.cursor || activeRun.value.cursor;
+        activeRun.value.heartbeatAt = message.heartbeatAt;
+      }
+      const msg = findAssistantMessage(message.assistantMessageId);
+      if (msg) {
+        msg.content += message.chunk;
+        msg.streaming = true;
+      }
+      return;
+    }
+
+    if (message.type === "run_heartbeat") {
+      if (activeRun.value && activeRun.value.runId === message.runId) {
+        activeRun.value.heartbeatAt = message.heartbeatAt;
+        if (message.cursor) {
+          activeRun.value.cursor = message.cursor;
+        }
+      }
+      return;
+    }
+
+    if (message.type === "run_end") {
+      if (message.rev >= bucketRev.value) {
+        bucketRev.value = message.rev;
+      }
+      clearRemoteWatchdog();
+      const idx = messages.value.findIndex((m) => m.id === message.assistantMessage.id);
+      if (idx >= 0) {
+        messages.value[idx] = { ...message.assistantMessage };
+      } else {
+        messages.value = trimMessagesToCap([...messages.value, { ...message.assistantMessage }]);
+      }
+      if (activeRun.value?.runId === message.runId) {
+        activeRun.value = null;
+      }
+      pending.value = false;
+      remoteGenerating.value = false;
+      return;
+    }
+
+    if (message.type === "bucket_clear") {
+      if (message.rev < bucketRev.value) return;
+      bucketRev.value = message.rev;
+      detachLocalStream();
+      messages.value = [];
+      activeRun.value = null;
+      pending.value = false;
+      remoteGenerating.value = false;
+    }
+  }
+
+  const unsubscribeSync = syncTransport?.subscribe(handleSyncMessage) ?? null;
+
+  const handlePageHide = () => {
+    if (dirtyPersist || activeRun.value) {
+      persistNow(false);
+    }
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("pagehide", handlePageHide);
+  }
+
+  // 监听账号与页面作用域变化：立即切换隔离分桶并自动检测 5 分钟内断点续传。
   watch(
-    isOpen,
-    (open) => {
-      if (!open) interruptActive();
+    [currentUserId, () => currentScopeInfo.value.scope],
+    ([uid, scope]) => {
+      loadBucket(uid, scope);
     },
-    { flush: "sync" },
+    { immediate: true },
   );
+
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      handlePageHide();
+      clearPersistThrottle();
+      detachLocalStream();
+      unsubscribeSync?.();
+      if (ownsSyncTransport) {
+        syncTransport?.close?.();
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("pagehide", handlePageHide);
+      }
+    });
+  }
 
   return {
     // 状态
@@ -300,6 +1005,8 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     messages,
     draft,
     pending,
+    remoteGenerating,
+    activeRun,
     canSend,
     showEmptyState,
     quickQuestions: JELLY_QUICK_QUESTIONS,
@@ -307,6 +1014,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     send,
     stop,
     clear,
+    retryExpired,
     fillDraft,
     openPanel,
     closePanel,

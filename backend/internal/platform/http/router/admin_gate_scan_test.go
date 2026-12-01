@@ -320,6 +320,9 @@ var userRouteTemplates = []string{
 	"POST /api/ai/scoring/article",
 	"POST /api/ai/search/list",
 	"POST /api/ai/search/llm",
+	"POST /api/ai/agent/runs",
+	"GET /api/ai/agent/runs/:id/stream",
+	"POST /api/ai/agent/runs/:id/cancel",
 	// 横幅公开读
 	"GET /api/banners",
 }

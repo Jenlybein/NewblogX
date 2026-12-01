@@ -176,6 +176,9 @@
             },
             "conf.DailyLimits": {
                 "properties": {
+                    "agent_chat": {
+                        "type": "integer"
+                    },
                     "diagnose": {
                         "type": "integer"
                     },
@@ -244,6 +247,78 @@
                     },
                     "request_id_equals_trace_id": {
                         "type": "boolean"
+                    }
+                },
+                "type": "object"
+            },
+            "internal_ai_adapter_http.AgentMessage": {
+                "properties": {
+                    "content": {
+                        "maxLength": 8000,
+                        "type": "string"
+                    },
+                    "role": {
+                        "enum": [
+                            "user",
+                            "assistant"
+                        ],
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "content",
+                    "role"
+                ],
+                "type": "object"
+            },
+            "internal_ai_adapter_http.AgentPageContext": {
+                "properties": {
+                    "article_id": {
+                        "type": "string"
+                    },
+                    "kind": {
+                        "maxLength": 32,
+                        "type": "string"
+                    },
+                    "selected_text": {
+                        "maxLength": 4000,
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "internal_ai_adapter_http.AgentRunCreateRequest": {
+                "properties": {
+                    "intent_hint": {
+                        "maxLength": 64,
+                        "type": "string"
+                    },
+                    "messages": {
+                        "items": {
+                            "$ref": "#/components/schemas/internal_ai_adapter_http.AgentMessage"
+                        },
+                        "maxItems": 30,
+                        "minItems": 1,
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "page_context": {
+                        "$ref": "#/components/schemas/internal_ai_adapter_http.AgentPageContext"
+                    },
+                    "scope": {
+                        "maxLength": 64,
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "messages"
+                ],
+                "type": "object"
+            },
+            "internal_ai_adapter_http.AgentRunCreateResponse": {
+                "properties": {
+                    "run_id": {
+                        "type": "string"
                     }
                 },
                 "type": "object"
@@ -7005,6 +7080,20 @@
             "myblogx_internal_kernel.EmptyData": {
                 "type": "object"
             },
+            "myblogx_internal_kernel.Envelope-internal_ai_adapter_http_AgentRunCreateResponse": {
+                "properties": {
+                    "code": {
+                        "type": "integer"
+                    },
+                    "data": {
+                        "$ref": "#/components/schemas/internal_ai_adapter_http.AgentRunCreateResponse"
+                    },
+                    "msg": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "myblogx_internal_kernel.Envelope-internal_ai_adapter_http_MetaInfoResponse": {
                 "properties": {
                     "code": {
@@ -9576,6 +9665,124 @@
         "url": ""
     },
     "paths": {
+        "/ai/agent/runs": {
+            "post": {
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/internal_ai_adapter_http.AgentRunCreateRequest",
+                                "summary": "body",
+                                "description": "对话请求体"
+                            }
+                        }
+                    },
+                    "description": "对话请求体",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/myblogx_internal_kernel.Envelope-internal_ai_adapter_http_AgentRunCreateResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "创建智能体对话运行态",
+                "tags": [
+                    "ai"
+                ]
+            }
+        },
+        "/ai/agent/runs/{id}/cancel": {
+            "post": {
+                "parameters": [
+                    {
+                        "description": "运行态 ID",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/myblogx_internal_kernel.Envelope-myblogx_internal_kernel_EmptyData"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "取消智能体运行态",
+                "tags": [
+                    "ai"
+                ]
+            }
+        },
+        "/ai/agent/runs/{id}/stream": {
+            "get": {
+                "parameters": [
+                    {
+                        "description": "运行态 ID",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "断点游标（Redis Stream ID）",
+                        "in": "query",
+                        "name": "after",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "text/event-stream": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        },
+                        "description": "SSE 事件流"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "订阅智能体运行态 SSE 事件流",
+                "tags": [
+                    "ai"
+                ]
+            }
+        },
         "/ai/diagnose": {
             "post": {
                 "requestBody": {

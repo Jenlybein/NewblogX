@@ -359,6 +359,7 @@ func validateAIDailyLimits(limits conf.DailyLimits) error {
 		{"search_rewrite", limits.SearchRewrite},
 		{"search_answer", limits.SearchAnswer},
 		{"moderation", limits.Moderation},
+		{"agent_chat", limits.AgentChat},
 	}
 	for _, f := range fields {
 		if f.value < 0 || f.value > config.MaxAIDailyLimit {

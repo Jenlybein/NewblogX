@@ -24,6 +24,11 @@ func AIRouter(r *gin.RouterGroup, runtimeMw mw.Runtime, app *aihttp.Handler) {
 	authGroup.POST("search/list", mw.BindJson[aihttp.BaseRequest], app.SearchList)
 	authGroup.POST("search/llm", mw.BindJson[aihttp.BaseRequest], app.SearchLLM)
 
+	// 全站智能体运行态（创建 / 断点续传 SSE / 主动取消）。
+	authGroup.POST("agent/runs", mw.BindJson[aihttp.AgentRunCreateRequest], app.AgentRunCreate)
+	authGroup.GET("agent/runs/:id/stream", mw.BindUri[aihttp.AgentRunIDRequest], app.AgentRunStream)
+	authGroup.POST("agent/runs/:id/cancel", mw.BindUri[aihttp.AgentRunIDRequest], app.AgentRunCancel)
+
 	// 模型配置列表（管理员）：静态路径必须先于 :id 注册，否则会被通配吃掉。
 	adminGroup.GET("providers/vendors", app.ProviderVendors)
 	adminGroup.GET("providers", app.ProviderList)

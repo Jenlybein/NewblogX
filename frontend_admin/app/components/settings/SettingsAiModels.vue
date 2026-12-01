@@ -43,6 +43,7 @@ const SCENE_ITEMS = [
   { key: 'diagnose', label: '选区内容诊断', desc: '写作页划词语法与表达诊断' },
   { key: 'search_rewrite', label: '搜索改写', desc: '站内检索意图识别与关键词改写' },
   { key: 'search_answer', label: '搜索作答', desc: '基于站内检索结果的流式回答' },
+  { key: 'agent_chat', label: '智能体对话', desc: '全站右下角捏捏的导览、伴读与客服对话' },
 ] as const
 
 const message = useMessage()

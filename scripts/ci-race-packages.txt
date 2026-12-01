@@ -31,6 +31,7 @@ myblogx/internal/platform/idgen
 myblogx/internal/platform/http/router
 myblogx/internal/chat/adapter/http
 myblogx/internal/ai/app
+myblogx/internal/ai/agent
 myblogx/internal/ai/search
 myblogx/internal/ai/overwrite
 myblogx/internal/testkit/mysqlcontainer

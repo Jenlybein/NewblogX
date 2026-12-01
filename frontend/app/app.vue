@@ -16,6 +16,9 @@ import sora700Woff2 from "@fontsource/sora/files/sora-latin-700-normal.woff2";
 import interWoff2 from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2";
 import tokensCss from "~/assets/css/tokens.css?raw";
 import CursorCharm from "~/components/deco/CursorCharm.vue";
+import JellyAiPanel from "~/components/jelly/JellyAiPanel.vue";
+import JellyLauncher from "~/components/jelly/JellyLauncher.vue";
+import { provideJellyAssistant } from "~/composables/useJellyAssistant";
 import { themeBodyClass, themeHtmlClass, themeRootClass } from "~/utils/themeClass";
 import { buildThemeInitScript } from "~/utils/themePreference";
 import { beginThemeSwitch } from "~/utils/themeTransition";
@@ -29,6 +32,12 @@ import {
 } from "~/utils/brand";
 
 const uiStore = useUiStore();
+const siteStore = useSiteStore();
+
+// 全站根层单次引导 + 提供捏捏共享状态实例：覆盖默认 / 创作 / 写作全部布局，
+// 跨布局跳页时面板不销毁、正在进行的 SSE 流不断线（修订 ADR-0010 / 票 536）。
+void siteStore.ensurePublicBootstrap();
+const jellyAssistant = provideJellyAssistant();
 
 const theme = computed<GlobalTheme | null>(() => (uiStore.theme === "dark" ? darkTheme : null));
 
@@ -147,11 +156,13 @@ watch(
                 <NuxtLayout>
                   <NuxtPage />
                 </NuxtLayout>
-                <!-- 光标挂件挂在应用根层（不是页面布局层）：默认 / 创作 / 写作三个布局
-                     因此都被覆盖。ClientOnly：位置依赖指针、媒体查询依赖 window，
-                     SSR 渲染它只会产生一段无意义且会闪的标记。 -->
+                <!-- 光标挂件与全站常驻捏捏挂在应用根层（位于 NuxtLayout 之外）：
+                     默认 / 创作 / 写作三个布局全部覆盖，跨布局跳页不断流。
+                     ClientOnly：视口/AnimatePresence 退场仅在客户端有意义。 -->
                 <ClientOnly>
                   <CursorCharm />
+                  <JellyLauncher :assistant="jellyAssistant" />
+                  <JellyAiPanel :assistant="jellyAssistant" :ai-info="siteStore.aiInfo" />
                 </ClientOnly>
               </div>
             </NLoadingBarProvider>

@@ -106,6 +106,7 @@ const (
 	DefaultAIDailyLimitSearchRewrite = 50
 	DefaultAIDailyLimitSearchAnswer  = 50
 	DefaultAIDailyLimitModeration    = 20
+	DefaultAIDailyLimitAgentChat     = 50
 
 	// MaxAIDailyLimit 是后台可填的上界；超过它按非法配置处理。
 	MaxAIDailyLimit = 9999
@@ -150,6 +151,7 @@ func DefaultAIDailyLimits() conf.DailyLimits {
 		SearchRewrite: DefaultAIDailyLimitSearchRewrite,
 		SearchAnswer:  DefaultAIDailyLimitSearchAnswer,
 		Moderation:    DefaultAIDailyLimitModeration,
+		AgentChat:     DefaultAIDailyLimitAgentChat,
 	}
 }
 
@@ -175,6 +177,7 @@ func NormalizeAIDailyLimits(in conf.DailyLimits) conf.DailyLimits {
 		SearchRewrite: normalize(in.SearchRewrite, def.SearchRewrite),
 		SearchAnswer:  normalize(in.SearchAnswer, def.SearchAnswer),
 		Moderation:    normalize(in.Moderation, def.Moderation),
+		AgentChat:     normalize(in.AgentChat, def.AgentChat),
 	}
 }
 

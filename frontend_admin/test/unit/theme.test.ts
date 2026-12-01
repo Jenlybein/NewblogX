@@ -289,4 +289,67 @@ describe("字体与语义细节保持既有口径", () => {
     expect(common.infoColorHover).toBe(lightPalette.inkMuted);
     expect(common.infoColorPressed).toBe(lightPalette.ink);
   });
+
+  it("暗色控件根治：输入框与下拉框相对卡片下沉并带显式边界，占位符柔和", () => {
+    expect(ALPHA.placeholder).toBe(0.5);
+
+    for (const [label, palette, overrides] of [
+      ["亮色", lightPalette, lightOverrides],
+      ["暗色", darkPalette, darkOverrides],
+    ] as const) {
+      // 输入框底色相对抬升卡片下沉一级（不再与 cardColor/modalColor 融为一体）。
+      expect(overrides.common?.inputColor, label).toBe(palette.surface);
+      expect(overrides.common?.inputColor, label).not.toBe(overrides.common?.cardColor);
+
+      expect(overrides.Input?.color, label).toBe(palette.surface);
+      expect(overrides.Input?.colorFocus, label).toBe(palette.surface);
+      expect(overrides.Input?.border, label).toBe(`1px solid ${palette.inkFaint}`);
+      expect(overrides.Input?.borderHover, label).toBe(`1px solid ${palette.inkMuted}`);
+      expect(overrides.Input?.borderFocus, label).toBe(`1px solid ${palette.link}`);
+      expect(overrides.Input?.boxShadowFocus, label).toContain(palette.focusSoft);
+
+      const selection = overrides.Select?.peers?.InternalSelection;
+      expect(selection?.color, label).toBe(palette.surface);
+      expect(selection?.colorActive, label).toBe(palette.surface);
+      expect(selection?.border, label).toBe(`1px solid ${palette.inkFaint}`);
+      expect(selection?.borderHover, label).toBe(`1px solid ${palette.inkMuted}`);
+      expect(selection?.borderFocus, label).toBe(`1px solid ${palette.link}`);
+      expect(selection?.boxShadowFocus, label).toContain(palette.focusSoft);
+    }
+  });
+
+  it("暗色开关、标签页与警告按钮对比度达标", () => {
+    for (const [label, palette, overrides] of [
+      ["亮色", lightPalette, lightOverrides],
+      ["暗色", darkPalette, darkOverrides],
+    ] as const) {
+      // Switch：开启轨道用墨色 + 反色滑块（两态均 > 15:1）。
+      expect(overrides.Switch?.railColorActive, label).toBe(palette.ink);
+      expect(overrides.Switch?.buttonColor, label).toBe(palette.onStrong);
+      expect(
+        contrastRatio(String(overrides.Switch?.buttonColor), String(overrides.Switch?.railColorActive)),
+        `${label} Switch 对比度`,
+      ).toBeGreaterThanOrEqual(4.5);
+
+      // Tabs：分段底槽与激活胶囊分层，线性/分段标签区分未选与激活态。
+      expect(overrides.Tabs?.colorSegment, label).toBe(palette.bgSubtle);
+      expect(overrides.Tabs?.tabColorSegment, label).toBe(palette.surfaceRaised);
+      expect(overrides.Tabs?.colorSegment, label).not.toBe(overrides.Tabs?.tabColorSegment);
+      expect(overrides.Tabs?.tabTextColorLine, label).toBe(palette.inkMuted);
+      expect(overrides.Tabs?.tabTextColorActiveLine, label).toBe(palette.ink);
+      expect(overrides.Tabs?.tabTextColorSegment, label).toBe(palette.inkMuted);
+      expect(overrides.Tabs?.tabTextColorActiveSegment, label).toBe(palette.ink);
+      expect(overrides.Tabs?.tabFontWeightActive, label).toBe("600");
+
+      // Button warning：黄底实心按钮在明暗两态都必须配固定深墨文字（暗色下不能翻白）。
+      expect(overrides.Button?.textColorWarning, label).toBe(palette.onDanger);
+      expect(overrides.Button?.textColorHoverWarning, label).toBe(palette.onDanger);
+      expect(overrides.Button?.textColorFocusWarning, label).toBe(palette.onDanger);
+      expect(overrides.Button?.textColorPressedWarning, label).toBe(palette.onDanger);
+      expect(
+        contrastRatio(String(overrides.Button?.textColorWarning), "#f5c518"),
+        `${label} warning 按钮对比度`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
 });

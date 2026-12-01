@@ -111,12 +111,19 @@
   font-size: 14px;
   text-decoration: none;
   cursor: pointer;
+  transition:
+    color var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .cf-tab:hover {
     color: var(--color-ink);
   }
+}
+
+.cf-tab:active {
+  transform: scale(0.97);
 }
 
 .cf-tab.is-active {
@@ -161,6 +168,7 @@
 
 .cf-filter-select {
   width: 140px;
+  min-width: 0;
   max-width: 140px;
 }
 
@@ -559,12 +567,19 @@
   font-size: 12px;
   line-height: 1;
   cursor: pointer;
+  transition:
+    color var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .cf-tag__x:hover {
     color: var(--color-ink);
   }
+}
+
+.cf-tag__x:active {
+  transform: scale(0.97);
 }
 
 .cf-scope {
@@ -651,7 +666,16 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cf-word {
+  .cf-word,
+  .cf-tab,
+  .cf-tag__x {
     transition-duration: 0ms;
+  }
+
+  .cf-word:hover,
+  .cf-word:active,
+  .cf-tab:active,
+  .cf-tag__x:active {
+    transform: none;
   }
 }

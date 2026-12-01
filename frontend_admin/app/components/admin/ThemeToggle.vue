@@ -32,8 +32,10 @@ const themeLabel = computed(() => (isDark.value ? "切换到浅色主题" : "切
     <template #icon>
       <NIcon :size="18">
         <!-- 暗色下显示太阳（提示"可以切回浅色"），浅色下显示月亮。 -->
-        <IconSunHigh v-if="isDark" />
-        <IconMoonStars v-else />
+        <Transition name="admin-theme-swap" mode="out-in">
+          <IconSunHigh v-if="isDark" key="sun" />
+          <IconMoonStars v-else key="moon" />
+        </Transition>
       </NIcon>
     </template>
   </NButton>

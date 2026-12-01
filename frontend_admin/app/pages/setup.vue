@@ -87,28 +87,21 @@ async function submit() {
     <div class="admin-login-shell">
       <section class="admin-login-hero">
         <div class="flex items-center gap-3">
-          <AdminBrandLogo :size="52" />
-          <div>
-            <AdminBrandWordmark size="lg" layout="stack" tone="inverse" />
-            <p class="muted m-0 mt-1 text-sm">运营后台</p>
-          </div>
+          <AdminBrandLogo :size="48" />
+          <AdminBrandWordmark size="lg" layout="stack" tone="inverse" />
         </div>
 
         <div class="admin-login-copy">
-          <h1>初始化</h1>
-          <p class="muted mt-4 max-w-[680px] leading-7">
-            站点还没有管理员账号。设置好之后这个入口会永久关闭，
-            后续新增账号请用管理员身份在「用户」页操作。
+          <h1>初始化站点</h1>
+          <p class="muted mt-4 max-w-[420px] leading-7">
+            创建首位管理员账号。完成后此入口将自动关闭，后续请在「用户管理」中维护账号。
           </p>
         </div>
       </section>
 
       <NCard class="admin-login-card p-2" size="large">
         <template #header>
-          <div>
-            <h2 class="m-0 text-3xl font-semibold">创建管理员</h2>
-            <p class="muted m-0 mt-2">这是唯一一次不需要登录就能建账号的机会。</p>
-          </div>
+          <h2 class="m-0 text-2xl font-semibold">创建管理员</h2>
         </template>
 
         <form @submit.prevent="submit">

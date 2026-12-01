@@ -195,7 +195,7 @@ function resetDefaults() {
 .deco-clamp-notice {
   display: block;
   margin-top: 4px;
-  color: var(--color-danger);
+  color: var(--color-danger-ink);
   font-size: 12px;
   line-height: 1.5;
 }

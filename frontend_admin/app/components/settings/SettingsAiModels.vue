@@ -244,7 +244,7 @@ function updateSceneRoute(scene: string, value: string | null) {
         <div
           v-for="{ key, profile } in orderedProfiles"
           :key="key"
-          class="mb-4 rounded border border-[var(--border-subtle)] p-3"
+          class="mb-4 rounded border border-[var(--color-line)] p-3"
           :data-profile-key="key"
         >
           <div class="mb-3 flex items-center justify-between gap-2">
@@ -373,7 +373,7 @@ function updateSceneRoute(scene: string, value: string | null) {
         <div
           v-for="item in SCENE_ITEMS"
           :key="item.key"
-          class="mb-3 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3 last:mb-0 last:border-b-0 last:pb-0"
+          class="mb-3 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-line)] pb-3 last:mb-0 last:border-b-0 last:pb-0"
         >
           <div>
             <div class="font-medium">{{ item.label }} <span class="muted font-mono text-xs">({{ item.key }})</span></div>

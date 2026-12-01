@@ -127,28 +127,21 @@ async function submit() {
     <div class="admin-login-shell">
       <section class="admin-login-hero">
         <div class="flex items-center gap-3">
-          <AdminBrandLogo :size="52" />
-          <div>
-            <AdminBrandWordmark size="lg" layout="stack" tone="inverse" />
-            <p class="muted m-0 mt-1 text-sm">运营后台</p>
-          </div>
+          <AdminBrandLogo :size="48" />
+          <AdminBrandWordmark size="lg" layout="stack" tone="inverse" />
         </div>
 
         <div class="admin-login-copy">
           <h1>管理后台</h1>
-          <p class="muted mt-4 max-w-[680px] leading-7">
-            统一处理内容审核、站点配置与运行观测。
+          <p class="muted mt-4 max-w-[420px] leading-7">
+            内容审核、站点配置与运行观测。
           </p>
         </div>
-
       </section>
 
       <NCard class="admin-login-card p-2" size="large">
         <template #header>
-          <div>
-            <h2 class="m-0 text-3xl font-semibold">后台登录</h2>
-            <p class="muted m-0 mt-2">请输入管理员账号与密码。</p>
-          </div>
+          <h2 class="m-0 text-2xl font-semibold">管理员登录</h2>
         </template>
 
         <form @submit.prevent="submit">

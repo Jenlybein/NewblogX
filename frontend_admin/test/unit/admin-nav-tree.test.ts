@@ -1,5 +1,5 @@
 import { createApp, defineComponent, h, nextTick, ref } from 'vue'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AdminNavTree from '~/components/admin/AdminNavTree.vue'
 import { ADMIN_NAV_TREE, buildAdminNavMenu } from '~/utils/menu'
 import type { AdminNavMenuEntry } from '~/utils/menu'
@@ -90,11 +90,13 @@ describe('AdminNavTree', () => {
     const toggle = articleGroup?.querySelector<HTMLButtonElement>('button')
     expect(toggle?.getAttribute('aria-expanded')).toBe('true')
 
-    // 用户收起：展开态来自 props，父组件把 key 移除后子项消失。
+    // 用户收起：展开态来自 props，父组件把 key 移除后子项经收起过渡移除。
     const collapsed = buildAdminNavMenu(ADMIN_NAV_TREE, '/articles/hot-top', [])
     entries.value = collapsed
     await nextTick()
-    expect(container.querySelector('a[href="/articles/hot-top"]')).toBeNull()
+    await vi.waitFor(() => {
+      expect(container.querySelector('a[href="/articles/hot-top"]')).toBeNull()
+    })
     expect(
       container.querySelector<HTMLButtonElement>('.admin-nav__group--active button')?.getAttribute('aria-expanded'),
     ).toBe('false')
@@ -138,5 +140,31 @@ describe('AdminNavTree', () => {
     const home = container.querySelector('a[href="/"]')
     expect(home?.getAttribute('aria-current')).toBe('page')
     expect(container.querySelector('button')).toBeNull()
+  })
+
+  it('顶层项展示图标，depth >= 1 的子菜单项去掉冗余图标并用可折叠容器承载展开动画', () => {
+    const { container } = mount(
+      buildAdminNavMenu(ADMIN_NAV_TREE, '/site/deco', [
+        'group:站点配置',
+        'group:站点配置 / 站点界面',
+      ]),
+    )
+
+    // 顶层链接（数据概览）与顶层分组（站点配置）有图标。
+    const topItems = [...container.querySelectorAll<HTMLElement>('.admin-nav__item[data-depth="0"]')]
+    expect(topItems.length).toBeGreaterThan(0)
+    expect(topItems[0]!.querySelector('.admin-nav__icon')).not.toBeNull()
+
+    // depth >= 1 的叶子链接（装饰）与二级分组（站点界面）不再重复渲染图标。
+    const nestedLink = container.querySelector<HTMLAnchorElement>('a[href="/site/deco"]')
+    expect(nestedLink).not.toBeNull()
+    expect(nestedLink!.querySelector('.admin-nav__icon')).toBeNull()
+
+    const nestedGroup = container.querySelector<HTMLElement>('.admin-nav__item[data-depth="1"] > .admin-nav__group')
+    expect(nestedGroup).not.toBeNull()
+    expect(nestedGroup!.querySelector('.admin-nav__icon')).toBeNull()
+
+    // 展开后的子菜单包在 grid 折叠动画容器内。
+    expect(container.querySelector('.admin-nav__collapse > .admin-nav__children')).not.toBeNull()
   })
 })

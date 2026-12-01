@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from "vue";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 import {
   buildMarkdownThemeCss,
@@ -8,6 +8,7 @@ import {
 } from "~/utils/markdownTheme";
 import { MARKDOWN_THEME_CSS } from "~/utils/markdownThemeCss";
 import { prefersReducedMotionFrom } from "~/utils/motion";
+import { readShadowSelection, type ShadowSelectionSnapshot } from "~/utils/shadowSelection";
 import { REDUCED_MOTION_QUERY } from "~/composables/useMotionPreference";
 
 const props = withDefaults(
@@ -41,6 +42,10 @@ const props = withDefaults(
   },
 );
 
+const emit = defineEmits<{
+  "selection-change": [value: ShadowSelectionSnapshot | null];
+}>();
+
 // 主题 CSS 在模块级构建一次；shadow root 里注入的是字符串，不产生全局样式。
 const MARKDOWN_THEME_STYLE = buildMarkdownThemeCss(MARKDOWN_THEME_CSS);
 
@@ -55,6 +60,8 @@ type MermaidRuntime = {
 };
 
 let shadowRootRef: ShadowRoot | null = null;
+let shadowSelectionBound = false;
+let lastEmittedSelectionKey = "";
 let themeStyleRef: HTMLStyleElement | null = null;
 let articleRef: HTMLElement | null = null;
 let extraStyleLinks: HTMLLinkElement[] = [];
@@ -62,6 +69,10 @@ let mermaidRef: MermaidRuntime | null = null;
 /** 上一次 initialize 用的模式：与当前 props 不同就要重新 initialize（换肤要跟手）。 */
 let mermaidModeRef: MarkdownThemeMode | null = null;
 let renderTicket = 0;
+let highlightTimer: ReturnType<typeof setTimeout> | null = null;
+let highlightedHeading: HTMLElement | null = null;
+const HEADING_HIGHLIGHT_DURATION_MS = 1800;
+const HEADING_HIGHLIGHT_CLASS = "jelly-heading-highlight";
 const MERMAID_CACHE_LIMIT = 120;
 const mermaidSvgCache = new Map<string, string>();
 
@@ -106,6 +117,20 @@ function ensureShadowRoot() {
     }
     *, *::before, *::after {
       box-sizing: border-box;
+    }
+    .${HEADING_HIGHLIGHT_CLASS} {
+      background: var(--color-highlight);
+      border-radius: var(--radius-sm);
+      outline: 2px solid var(--color-focus);
+      outline-offset: 2px;
+      transition:
+        background-color var(--motion-base) var(--motion-ease),
+        outline-color var(--motion-base) var(--motion-ease);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .${HEADING_HIGHLIGHT_CLASS} {
+        transition: none;
+      }
     }
   `;
 
@@ -242,29 +267,95 @@ async function renderMermaid(targetArticle: HTMLElement, ticket: number) {
   }
 }
 
-function scrollToHeading(id: string) {
-  if (!shadowRootRef || !id) {
-    return false;
+function clearHeadingHighlight() {
+  if (highlightTimer !== null) {
+    clearTimeout(highlightTimer);
+    highlightTimer = null;
+  }
+  if (highlightedHeading) {
+    highlightedHeading.classList.remove(HEADING_HIGHLIGHT_CLASS);
+    delete highlightedHeading.dataset.jellyHighlighted;
+    highlightedHeading = null;
+  }
+}
+
+function isReducedMotionPreferred() {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    prefersReducedMotionFrom(window.matchMedia(REDUCED_MOTION_QUERY))
+  );
+}
+
+function findHeadingByTarget(target: { headingId?: string; headingText?: string }): HTMLElement | null {
+  if (!shadowRootRef) {
+    return null;
+  }
+  const headingId = String(target.headingId || "").trim();
+  if (headingId) {
+    const exact = shadowRootRef.getElementById(headingId) as HTMLElement | null;
+    if (exact) {
+      return exact;
+    }
   }
 
-  const heading = shadowRootRef.getElementById(id);
+  const headings = Array.from(
+    shadowRootRef.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6"),
+  );
+  if (headingId) {
+    const normalizedId = headingId.toLowerCase();
+    const byIdCaseInsensitive = headings.find((el) => el.id.toLowerCase() === normalizedId);
+    if (byIdCaseInsensitive) {
+      return byIdCaseInsensitive;
+    }
+  }
+
+  const needle = String(target.headingText || headingId || "")
+    .trim()
+    .toLowerCase();
+  if (!needle) {
+    return null;
+  }
+
+  const exactTextMatch = headings.find(
+    (el) => (el.textContent || "").trim().toLowerCase() === needle,
+  );
+  if (exactTextMatch) {
+    return exactTextMatch;
+  }
+
+  return headings.find((el) => (el.textContent || "").trim().toLowerCase().includes(needle)) ?? null;
+}
+
+function scrollToHeading(id: string) {
+  return scrollToHeadingTarget({ headingId: id }, { highlight: false });
+}
+
+function scrollToHeadingTarget(
+  target: { headingId?: string; headingText?: string },
+  options: { highlight?: boolean } = {},
+) {
+  const heading = findHeadingByTarget(target);
   if (!heading) {
     return false;
   }
 
-  // 点击目录跳转本来就要把整页滚到标题处，用 scrollIntoView 是对的；
-  // 但必须尊重"减少动效"偏好——该偏好下直接定位，不做平滑动画。
-  // 复用既有的媒体查询工具，不另写一份 matchMedia 字符串：动效档位的
-  // 判据必须只有一处，否则两份预算会各自漂移。
-  const reduceMotion =
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    prefersReducedMotionFrom(window.matchMedia(REDUCED_MOTION_QUERY));
-
+  // 点击目录跳转或 AI 伴读滚章节都尊重"减少动效"偏好：该偏好下直接定位，不做平滑动画。
+  const reduceMotion = isReducedMotionPreferred();
   heading.scrollIntoView({
     behavior: reduceMotion ? "auto" : "smooth",
     block: "start",
   });
+
+  if (options.highlight) {
+    clearHeadingHighlight();
+    heading.classList.add(HEADING_HIGHLIGHT_CLASS);
+    heading.dataset.jellyHighlighted = "true";
+    highlightedHeading = heading;
+    highlightTimer = setTimeout(() => {
+      clearHeadingHighlight();
+    }, HEADING_HIGHLIGHT_DURATION_MS);
+  }
   return true;
 }
 
@@ -275,16 +366,76 @@ function getHeadingElement(id: string) {
   return shadowRootRef.getElementById(id) as HTMLElement | null;
 }
 
+function getSelectionSnapshot(): ShadowSelectionSnapshot | null {
+  return readShadowSelection(shadowRootRef, articleRef, hostRef.value);
+}
+
+function emitSelectionSnapshot() {
+  const snapshot = getSelectionSnapshot();
+  const nextKey = snapshot
+    ? `${snapshot.text}|${Math.round(snapshot.rect.top)}|${Math.round(snapshot.rect.left)}`
+    : "";
+  if (nextKey === lastEmittedSelectionKey) {
+    return;
+  }
+  lastEmittedSelectionKey = nextKey;
+  emit("selection-change", snapshot);
+}
+
+function handleShadowSelectionPointerEnd() {
+  emitSelectionSnapshot();
+}
+
+function handleDocumentSelectionChange() {
+  // 仅当选区已清空时同步消掉浮标；拖选过程中等 mouseup/keyup/touchend 落定再弹出，避免拖拽闪烁。
+  if (!getSelectionSnapshot() && lastEmittedSelectionKey !== "") {
+    lastEmittedSelectionKey = "";
+    emit("selection-change", null);
+  }
+}
+
+function bindShadowSelectionListeners() {
+  if (!shadowRootRef || shadowSelectionBound || typeof document === "undefined") {
+    return;
+  }
+  shadowRootRef.addEventListener("mouseup", handleShadowSelectionPointerEnd);
+  shadowRootRef.addEventListener("keyup", handleShadowSelectionPointerEnd);
+  shadowRootRef.addEventListener("touchend", handleShadowSelectionPointerEnd);
+  document.addEventListener("selectionchange", handleDocumentSelectionChange);
+  shadowSelectionBound = true;
+}
+
+function unbindShadowSelectionListeners() {
+  if (!shadowSelectionBound) {
+    return;
+  }
+  shadowRootRef?.removeEventListener("mouseup", handleShadowSelectionPointerEnd);
+  shadowRootRef?.removeEventListener("keyup", handleShadowSelectionPointerEnd);
+  shadowRootRef?.removeEventListener("touchend", handleShadowSelectionPointerEnd);
+  if (typeof document !== "undefined") {
+    document.removeEventListener("selectionchange", handleDocumentSelectionChange);
+  }
+  shadowSelectionBound = false;
+}
+
 defineExpose({
   scrollToHeading,
+  scrollToHeadingTarget,
   getHeadingElement,
+  getSelectionSnapshot,
 });
 
 onMounted(() => {
   ensureShadowRoot();
+  bindShadowSelectionListeners();
   syncExtraStyleHrefs();
   syncArticleClass();
   void syncHtml();
+});
+
+onBeforeUnmount(() => {
+  clearHeadingHighlight();
+  unbindShadowSelectionListeners();
 });
 
 watch(

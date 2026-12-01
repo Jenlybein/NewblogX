@@ -7,6 +7,7 @@ import { isAuthLikeError } from "~/services/http/errors";
 import { getSelfUserDetail } from "~/services/user";
 import type { UserSelfDetail } from "~/types/api";
 import { resolveAvatarUrl } from "~/utils/avatar";
+import { broadcastJellyAuthChanged } from "~/utils/jellyChatSync";
 
 /**
  * 刷新令牌请求的超时上限（毫秒）。
@@ -123,7 +124,8 @@ export const useAuthStore = defineStore("auth", () => {
     }
   }
 
-  function clearSession() {
+  function clearSession(options: { broadcast?: boolean } = {}) {
+    const hadSession = Boolean(accessToken.value || currentUser.value);
     accessToken.value = "";
     currentUser.value = null;
     rejected.value = false;
@@ -132,11 +134,35 @@ export const useAuthStore = defineStore("auth", () => {
       localStorage.removeItem(tokenStorageKey);
       localStorage.removeItem(profileStorageKey);
     }
+    if (options.broadcast !== false && hadSession) {
+      broadcastJellyAuthChanged("");
+    }
     // 这里**不再**去清 message / chat 两个 store。
     //
     // 它们自己 watch 本 store 的 isLoggedIn：变成 false 时清未读数、重置连接状态。
     // 方向因此是单向的（message/chat 依赖 auth），本文件不需要知道谁在关心登录态。
     // 这条单向依赖见 M6 决策留档。
+  }
+
+  /** 收到其它标签页的退出/切号广播后同步本地会话状态（不二次回播）。 */
+  function syncFromRemoteAuth(remoteUserId: string) {
+    const target = String(remoteUserId ?? "").trim();
+    if (!target) {
+      clearSession({ broadcast: false });
+      return;
+    }
+    if (!canUseBrowserStorage) return;
+    const cachedToken = localStorage.getItem(tokenStorageKey) || "";
+    accessToken.value = cachedToken;
+    rejected.value = false;
+    if (!cachedToken) {
+      currentUser.value = null;
+      return;
+    }
+    const restored = restoreCachedProfile();
+    if (!restored || restored.id !== target) {
+      void fetchCurrentUser();
+    }
   }
 
   async function fetchCurrentUser(options: { throwOnError?: boolean; retryAuth?: boolean } = {}) {
@@ -146,12 +172,16 @@ export const useAuthStore = defineStore("auth", () => {
     }
 
     try {
+      const prevUserId = currentUser.value?.id || "";
       const detail = await getSelfUserDetail({ retryAuth: options.retryAuth });
       currentUser.value = {
         ...detail,
         avatar: pickAvatar(detail),
       };
       persistCurrentUser(currentUser.value);
+      if (currentUser.value.id && currentUser.value.id !== prevUserId) {
+        broadcastJellyAuthChanged(currentUser.value.id);
+      }
       return currentUser.value;
     } catch (error) {
       if (options.throwOnError) {
@@ -388,6 +418,7 @@ export const useAuthStore = defineStore("auth", () => {
     profileAvatar,
     setAccessToken,
     clearSession,
+    syncFromRemoteAuth,
     fetchCurrentUser,
     refreshSession,
     initializeSession,

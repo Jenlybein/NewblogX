@@ -4,6 +4,128 @@
  */
 
 export interface paths {
+    "/ai/agent/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 创建智能体对话运行态 */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            /** @description 对话请求体 */
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["internal_ai_adapter_http.AgentRunCreateRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["myblogx_internal_kernel.Envelope-internal_ai_adapter_http_AgentRunCreateResponse"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ai/agent/runs/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 取消智能体运行态 */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description 运行态 ID */
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["myblogx_internal_kernel.Envelope-myblogx_internal_kernel_EmptyData"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ai/agent/runs/{id}/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 订阅智能体运行态 SSE 事件流 */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description 断点游标（Redis Stream ID） */
+                    after?: string;
+                };
+                header?: never;
+                path: {
+                    /** @description 运行态 ID */
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description SSE 事件流 */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/event-stream": string;
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ai/diagnose": {
         parameters: {
             query?: never;
@@ -8428,6 +8550,23 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        "conf.AIAgentConfig": {
+            client_actions_enabled?: boolean;
+            companion_enabled?: boolean;
+            enabled_client_actions?: string[];
+            enabled_tools?: string[];
+            explore_enabled?: boolean;
+            faq_enabled?: boolean;
+            max_tool_steps?: number;
+            site_faq?: string;
+        };
+        "conf.AIProfile": {
+            effort?: string;
+            fallback_provider_id?: string;
+            label?: string;
+            provider_id?: string;
+            temperature?: number;
+        };
         "conf.Charm": {
             /**
              * @description 每个固定步长后保留的速度比例（无量纲，0.9–1；1 表示不衰减）。
@@ -8536,6 +8675,7 @@ export interface components {
             word?: string;
         };
         "conf.DailyLimits": {
+            agent_chat?: number;
             diagnose?: number;
             metainfo?: number;
             moderation?: number;
@@ -8560,6 +8700,25 @@ export interface components {
             gateway_header_priority?: string;
             inherit_from_gateway?: boolean;
             request_id_equals_trace_id?: boolean;
+        };
+        "internal_ai_adapter_http.AgentMessage": {
+            content: string;
+            /** @enum {string} */
+            role: "user" | "assistant";
+        };
+        "internal_ai_adapter_http.AgentPageContext": {
+            article_id?: string;
+            kind?: string;
+            selected_text?: string;
+        };
+        "internal_ai_adapter_http.AgentRunCreateRequest": {
+            intent_hint?: string;
+            messages: components["schemas"]["internal_ai_adapter_http.AgentMessage"][];
+            page_context?: components["schemas"]["internal_ai_adapter_http.AgentPageContext"];
+            scope?: string;
+        };
+        "internal_ai_adapter_http.AgentRunCreateResponse": {
+            run_id?: string;
         };
         "internal_ai_adapter_http.BaseRequest": {
             content: string;
@@ -9878,6 +10037,7 @@ export interface components {
             /** @description Enable 是 AI 总闸（服务端能不能调模型），2026-11-28 起与浮窗解耦。 */
             enable?: boolean;
             nickname?: string;
+            quick_prompts?: string[];
         };
         "internal_site_adapter_http.AdminSidebarCardItem": {
             /** @description Content 是富文本卡的正文（后台编辑器回填用；其它种类为空串）。 */
@@ -10038,6 +10198,11 @@ export interface components {
         "internal_site_adapter_http.SiteSectionAiRequest": {
             abstract?: string;
             /**
+             * @description Agent 是全站智能体的能力开关、只读工具白名单、最大工具步数与站点客服 FAQ（#538）。
+             *     直接落进 runtime_config_models 的 ai 段 JSON，零 DDL、热更新立即可用。
+             */
+            agent?: components["schemas"]["conf.AIAgentConfig"];
+            /**
              * @description AssistantEnabled 是「右下角 AI 助手浮窗」开关（默认 true）。
              *
              *     只管读者站右下角那个浮窗要不要出现；关掉它不影响任何后端 AI 能力
@@ -10066,8 +10231,26 @@ export interface components {
              *     放在某个功能的设置页里会让人以为只影响那个功能。
              */
             enable?: boolean;
+            /** @description MaxConcurrentRuns 是全站同时运行中的 AI 智能体任务上限（供并发闸门使用，默认 20）。 */
+            max_concurrent_runs?: number;
             max_input_chars?: number;
             nickname?: string;
+            /**
+             * @description Profiles 是三层模型路由的中间层「模型档位」（#535）。
+             *     内置不可删除的 "default" 档位；管理员可按需新增 fast / strong 等自定义档位。
+             */
+            profiles?: {
+                [key: string]: components["schemas"]["conf.AIProfile"];
+            };
+            /** @description QuickPrompts 是读者站 AI 助手全局空态下的可配置快捷问句（最多 6 条，每条不超过 60 字；留空时前端回落默认问句）。 */
+            quick_prompts?: string[];
+            /**
+             * @description SceneRoutes 是「业务场景 → 模型档位」路由表（#535）。
+             *     未配置或指向不存在档位的场景自动回落到 "default"。
+             */
+            scene_routes?: {
+                [key: string]: string;
+            };
             /**
              * @description SceneSkills 是「哪个 AI 场景用哪份运行时策略 skill」的产品接线（#310）。
              *
@@ -10085,6 +10268,11 @@ export interface components {
         "internal_site_adapter_http.SiteSectionAiResponse": {
             abstract?: string;
             /**
+             * @description Agent 是全站智能体的能力开关、只读工具白名单、最大工具步数与站点客服 FAQ（#538）。
+             *     直接落进 runtime_config_models 的 ai 段 JSON，零 DDL、热更新立即可用。
+             */
+            agent?: components["schemas"]["conf.AIAgentConfig"];
+            /**
              * @description AssistantEnabled 是「右下角 AI 助手浮窗」开关（默认 true）。
              *
              *     只管读者站右下角那个浮窗要不要出现；关掉它不影响任何后端 AI 能力
@@ -10113,8 +10301,26 @@ export interface components {
              *     放在某个功能的设置页里会让人以为只影响那个功能。
              */
             enable?: boolean;
+            /** @description MaxConcurrentRuns 是全站同时运行中的 AI 智能体任务上限（供并发闸门使用，默认 20）。 */
+            max_concurrent_runs?: number;
             max_input_chars?: number;
             nickname?: string;
+            /**
+             * @description Profiles 是三层模型路由的中间层「模型档位」（#535）。
+             *     内置不可删除的 "default" 档位；管理员可按需新增 fast / strong 等自定义档位。
+             */
+            profiles?: {
+                [key: string]: components["schemas"]["conf.AIProfile"];
+            };
+            /** @description QuickPrompts 是读者站 AI 助手全局空态下的可配置快捷问句（最多 6 条，每条不超过 60 字；留空时前端回落默认问句）。 */
+            quick_prompts?: string[];
+            /**
+             * @description SceneRoutes 是「业务场景 → 模型档位」路由表（#535）。
+             *     未配置或指向不存在档位的场景自动回落到 "default"。
+             */
+            scene_routes?: {
+                [key: string]: string;
+            };
             /**
              * @description SceneSkills 是「哪个 AI 场景用哪份运行时策略 skill」的产品接线（#310）。
              *
@@ -11180,6 +11386,7 @@ export interface components {
         "myblogx_internal_analytics_adapter_clickhouse.AIUsagePoint": {
             /** @description Bucket 与 ClickHouse 的分桶键同构（2026-10-29 13:00:00），便于直接对账。 */
             bucket?: string;
+            cached_tokens?: number;
             calls?: number;
             completion_tokens?: number;
             failures?: number;
@@ -11191,6 +11398,7 @@ export interface components {
         "myblogx_internal_analytics_adapter_clickhouse.AIUsageSummary": {
             /** @description Available=false 表示日志库没启用，前端应显示空态而不是一条零线。 */
             available?: boolean;
+            cached_tokens?: number;
             calls?: number;
             completion_tokens?: number;
             failures?: number;
@@ -11438,6 +11646,11 @@ export interface components {
             user_nickname?: string;
         };
         "myblogx_internal_kernel.EmptyData": Record<string, never>;
+        "myblogx_internal_kernel.Envelope-internal_ai_adapter_http_AgentRunCreateResponse": {
+            code?: number;
+            data?: components["schemas"]["internal_ai_adapter_http.AgentRunCreateResponse"];
+            msg?: string;
+        };
         "myblogx_internal_kernel.Envelope-internal_ai_adapter_http_MetaInfoResponse": {
             code?: number;
             data?: components["schemas"]["internal_ai_adapter_http.MetaInfoResponse"];

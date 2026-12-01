@@ -15,8 +15,12 @@ const (
 	CodeRuntimeConfigSecretUnavailable Code = "runtimeconfig.secret_unavailable"
 	CodeRuntimeConfigTableMissing      Code = "runtimeconfig.table_missing"
 
-	CodeSiteAIDailyLimitInvalid  Code = "site.ai_daily_limit_invalid"
-	CodeSiteContentFilterInvalid Code = "site.content_filter_invalid"
+	CodeSiteAIDailyLimitInvalid    Code = "site.ai_daily_limit_invalid"
+	CodeSiteAIProfileInvalid       Code = "site.ai_profile_invalid"
+	CodeSiteAIRouteInvalid         Code = "site.ai_route_invalid"
+	CodeSiteAIMaxConcurrentInvalid Code = "site.ai_max_concurrent_invalid"
+	CodeSiteAIAgentInvalid         Code = "site.ai_agent_invalid"
+	CodeSiteContentFilterInvalid   Code = "site.content_filter_invalid"
 	CodeSiteCaptchaInvalid       Code = "site.captcha_invalid"
 	CodeSiteArticleInvalid       Code = "site.article_invalid"
 	CodeSiteStorageInvalid       Code = "site.storage_invalid"
@@ -53,6 +57,10 @@ func init() {
 
 		// AI 每日额度的保存期校验（ADR-0028）：管理员填错配置范围，归 1001 便于当场修正。
 		{CodeSiteAIDailyLimitInvalid, ProtocolValidation, "AI 每日上限必须是 0–9999 之间的整数（0 表示不限）"},
+		{CodeSiteAIProfileInvalid, ProtocolValidation, "AI 模型档位配置不合法"},
+		{CodeSiteAIRouteInvalid, ProtocolValidation, "AI 场景路由指向了不存在的模型档位"},
+		{CodeSiteAIMaxConcurrentInvalid, ProtocolValidation, "AI 最大并发运行上限必须是 1–200 之间的整数"},
+		{CodeSiteAIAgentInvalid, ProtocolValidation, "AI 智能体配置不合法：最大步数须为 1–5、工具须在只读白名单内且站点 FAQ 不得超长"},
 		{CodeSiteContentFilterInvalid, ProtocolValidation, "内容过滤词表不合法：词条不能为空，档位只有 block / watch，类目只有七类"},
 		{CodeSiteCaptchaInvalid, ProtocolValidation, "图形验证码配置不合法：类型、尺寸、有效期、字符集或颜色超出允许范围"},
 		{CodeSiteArticleInvalid, ProtocolValidation, "文章配置不合法：一篇文章的标签上限必须是 1–20 之间的整数"},

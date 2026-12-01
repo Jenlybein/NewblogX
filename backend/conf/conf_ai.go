@@ -32,9 +32,11 @@ type AI struct {
 	MaxInputChars int     `yaml:"max_input_chars" json:"max_input_chars"`
 	Temperature   float64 `yaml:"temperature" json:"temperature"`
 	TimeoutSec    int     `yaml:"timeout_sec" json:"timeout_sec"`
-	Nickname      string  `yaml:"nickname" json:"nickname"`
-	Avatar        string  `yaml:"avatar" json:"avatar"`
-	Abstract      string  `yaml:"abstract" json:"abstract"`
+	Nickname      string   `yaml:"nickname" json:"nickname"`
+	Avatar        string   `yaml:"avatar" json:"avatar"`
+	Abstract      string   `yaml:"abstract" json:"abstract"`
+	// QuickPrompts 是读者站 AI 助手全局空态下的可配置快捷问句（最多 6 条，每条不超过 60 字；留空时前端回落默认问句）。
+	QuickPrompts []string `yaml:"quick_prompts" json:"quick_prompts"`
 
 	// DailyLimits 是七个 AI 场景各自的「每人每自然日」调用上限。
 	//
@@ -51,12 +53,157 @@ type AI struct {
 	// 一个场景可以拼多份 skill，正文按顺序拼接。
 	SceneSkills map[string][]string `yaml:"scene_skills" json:"scene_skills"`
 
-	// Active 是当前启用的模型配置。
+	// MaxConcurrentRuns 是全站同时运行中的 AI 智能体任务上限（供并发闸门使用，默认 20）。
+	MaxConcurrentRuns int `yaml:"max_concurrent_runs" json:"max_concurrent_runs"`
+
+	// Profiles 是三层模型路由的中间层「模型档位」（#535）。
+	// 内置不可删除的 "default" 档位；管理员可按需新增 fast / strong 等自定义档位。
+	Profiles map[string]AIProfile `yaml:"profiles" json:"profiles"`
+
+	// SceneRoutes 是「业务场景 → 模型档位」路由表（#535）。
+	// 未配置或指向不存在档位的场景自动回落到 "default"。
+	SceneRoutes map[string]string `yaml:"scene_routes" json:"scene_routes"`
+
+	// Agent 是全站智能体的能力开关、只读工具白名单、最大工具步数与站点客服 FAQ（#538）。
+	// 直接落进 runtime_config_models 的 ai 段 JSON，零 DDL、热更新立即可用。
+	Agent AIAgentConfig `yaml:"agent" json:"agent"`
+
+	// Active 是当前启用的模型配置（兼容单模型时代与 default 档位未显式绑定时的兜底）。
 	//
 	// 由装配层每次现填（读 ProviderService 的内存快照），**不落库、不接受
 	// 请求体**：yaml/json 都是 "-"，所以后台 PUT 上来的 body 里带不了它，
 	// 整段写库时也不会把密钥写进 runtime_config。
 	Active *AIProvider `yaml:"-" json:"-"`
+
+	// Providers 是可用模型配置池的内存快照（id -> *AIProvider），供三层路由按 provider_id 查表。
+	// 与 Active 一样由装配层现填，不落库、不接受请求体。
+	Providers map[string]*AIProvider `yaml:"-" json:"-"`
+}
+
+// AIProfileDefaultKey 是内置不可删除的默认模型档位键。
+const AIProfileDefaultKey = "default"
+
+// AIProfileFastKey 是轻量高速档位的约定键（agent_router 默认优先走它）。
+const AIProfileFastKey = "fast"
+
+// 全站智能体内置只读工具名称常量（#538）：全局单一事实源，
+// 供配置校验、eino Graph 工具白名单与管理后台共用。
+const (
+	AIAgentToolSearchArticles       = "search_articles"
+	AIAgentToolGetArticleOutline    = "get_article_outline"
+	AIAgentToolSearchAuthors        = "search_authors"
+	AIAgentToolGetAuthorArticles    = "get_author_articles"
+	AIAgentToolListCollections      = "list_collections"
+	AIAgentToolGetCollectionOutline = "get_collection_outline"
+	AIAgentToolListTags             = "list_tags"
+	AIAgentToolGetHotArticles       = "get_hot_articles"
+)
+
+// AllAIAgentTools 返回全部合法内置只读工具名称（固定顺序副本）。
+func AllAIAgentTools() []string {
+	return []string{
+		AIAgentToolSearchArticles,
+		AIAgentToolGetArticleOutline,
+		AIAgentToolSearchAuthors,
+		AIAgentToolGetAuthorArticles,
+		AIAgentToolListCollections,
+		AIAgentToolGetCollectionOutline,
+		AIAgentToolListTags,
+		AIAgentToolGetHotArticles,
+	}
+}
+
+// IsKnownAIAgentTool 判断工具名是否属于内置只读工具白名单。
+func IsKnownAIAgentTool(name string) bool {
+	switch name {
+	case AIAgentToolSearchArticles,
+		AIAgentToolGetArticleOutline,
+		AIAgentToolSearchAuthors,
+		AIAgentToolGetAuthorArticles,
+		AIAgentToolListCollections,
+		AIAgentToolGetCollectionOutline,
+		AIAgentToolListTags,
+		AIAgentToolGetHotArticles:
+		return true
+	default:
+		return false
+	}
+}
+
+// 全站智能体内置前端动作白名单常量（按字母序排列，单一事实源）。
+const (
+	AIAgentActionBookmarkArticle        = "bookmark_article"
+	AIAgentActionCreateDraftWithOutline = "create_draft_with_outline"
+	AIAgentActionFollowAuthor           = "follow_author"
+	AIAgentActionLikeArticle            = "like_article"
+	AIAgentActionNavigatePage           = "navigate_page"
+	AIAgentActionOpenModal              = "open_modal"
+	AIAgentActionScrollToHeading        = "scroll_to_heading"
+	AIAgentActionSetTheme               = "set_theme"
+)
+
+// AllAIAgentClientActions 返回全部合法前端动作白名单名称（已按字母序排列）。
+func AllAIAgentClientActions() []string {
+	return []string{
+		AIAgentActionBookmarkArticle,
+		AIAgentActionCreateDraftWithOutline,
+		AIAgentActionFollowAuthor,
+		AIAgentActionLikeArticle,
+		AIAgentActionNavigatePage,
+		AIAgentActionOpenModal,
+		AIAgentActionScrollToHeading,
+		AIAgentActionSetTheme,
+	}
+}
+
+// IsKnownAIAgentClientAction 判断动作名是否属于内置前端动作白名单。
+func IsKnownAIAgentClientAction(name string) bool {
+	switch name {
+	case AIAgentActionBookmarkArticle,
+		AIAgentActionCreateDraftWithOutline,
+		AIAgentActionFollowAuthor,
+		AIAgentActionLikeArticle,
+		AIAgentActionNavigatePage,
+		AIAgentActionOpenModal,
+		AIAgentActionScrollToHeading,
+		AIAgentActionSetTheme:
+		return true
+	default:
+		return false
+	}
+}
+
+// AIAgentConfig 控制全站智能体的能力分支、只读工具白名单、前端动作白名单、最大工具轮数与站点客服 FAQ。
+type AIAgentConfig struct {
+	ExploreEnabled       bool     `yaml:"explore_enabled" json:"explore_enabled"`
+	CompanionEnabled     bool     `yaml:"companion_enabled" json:"companion_enabled"`
+	FAQEnabled           bool     `yaml:"faq_enabled" json:"faq_enabled"`
+	ClientActionsEnabled bool     `yaml:"client_actions_enabled" json:"client_actions_enabled"`
+	EnabledTools         []string `yaml:"enabled_tools" json:"enabled_tools"`
+	EnabledClientActions []string `yaml:"enabled_client_actions" json:"enabled_client_actions"`
+	MaxToolSteps         int      `yaml:"max_tool_steps" json:"max_tool_steps"`
+	SiteFAQ              string   `yaml:"site_faq" json:"site_faq"`
+}
+
+// 模型思考深度（reasoning effort）的合法取值。
+const (
+	AIEffortAuto   = ""
+	AIEffortOff    = "off"
+	AIEffortLow    = "low"
+	AIEffortMedium = "medium"
+	AIEffortHigh   = "high"
+)
+
+// AIProfile 是一个逻辑模型档位（例如 default / fast / strong）。
+//
+// ProviderID 与 FallbackProviderID 使用字符串存放雪花 ID，与 AIProvider.ID 口径一致，
+// 避免在最底层的 conf 包里引入 internal/kernel/ctype。
+type AIProfile struct {
+	Label              string  `yaml:"label" json:"label"`
+	ProviderID         string  `yaml:"provider_id" json:"provider_id"`
+	FallbackProviderID string  `yaml:"fallback_provider_id" json:"fallback_provider_id"`
+	Temperature        float64 `yaml:"temperature" json:"temperature"`
+	Effort             string  `yaml:"effort" json:"effort"`
 }
 
 // DailyLimits 是七个 AI 场景的每日调用上限（每人、每自然日）。
@@ -72,6 +219,7 @@ type DailyLimits struct {
 	SearchRewrite int `yaml:"search_rewrite" json:"search_rewrite"`
 	SearchAnswer  int `yaml:"search_answer" json:"search_answer"`
 	Moderation    int `yaml:"moderation" json:"moderation"`
+	AgentChat     int `yaml:"agent_chat" json:"agent_chat"`
 }
 
 // AIProvider 是"当前用哪条模型配置"的投影。

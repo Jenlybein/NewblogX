@@ -70,6 +70,12 @@ const (
 	// 能不能发），成本、失败率与超时都要分开统计；混在一起就没法回答
 	// "合规判定这个月花了多少钱、失败率多少"。
 	SceneModeration = "moderation"
+	// SceneAgentChat 是全站智能体对话（导览 / 伴读 / 客服，票 #536）。
+	SceneAgentChat = "agent_chat"
+	// SceneArticleCompanion 是文章阅读页上下文伴读与划词解惑（票 #537）。
+	SceneArticleCompanion = "article_companion"
+	// SceneAgentRouter 是全站智能体轻量意图分流（票 #538；未显式配置路由时默认优先走 fast 档位）。
+	SceneAgentRouter = "agent_router"
 )
 
 // callMetaKey 是 ctx 里存取 CallMeta 的私有键类型（避免和其他包的键撞车）。

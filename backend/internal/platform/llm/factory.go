@@ -17,6 +17,7 @@ import (
 	"github.com/cloudwego/eino-ext/components/model/openai"
 	"github.com/cloudwego/eino-ext/components/model/qwen"
 	"github.com/cloudwego/eino/components/model"
+	arkmodel "github.com/volcengine/volcengine-go-sdk/service/arkruntime/model"
 	"google.golang.org/genai"
 )
 
@@ -43,6 +44,26 @@ func NewFactory() *Factory {
 		models:  make(map[string]model.BaseChatModel),
 		clients: make(map[time.Duration]*http.Client),
 	}
+}
+
+// NewTestFactory 构造注入自定义构造函数的测试工厂，供跨包单测隔离模型缓存而不污染全局单例。
+func NewTestFactory(buildFn func(context.Context, ProviderSpec) (model.BaseChatModel, error)) *Factory {
+	f := NewFactory()
+	f.buildFn = buildFn
+	return f
+}
+
+// ToolCallingChatModel 返回支持并发安全 WithTools 派生的模型客户端（复用底层模型缓存）。
+func (f *Factory) ToolCallingChatModel(ctx context.Context, spec ProviderSpec) (model.ToolCallingChatModel, error) {
+	base, err := f.ChatModel(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	tc, ok := base.(model.ToolCallingChatModel)
+	if !ok {
+		return nil, apperr.Wrap(apperr.CodeAIVendorUnsupported, fmt.Errorf("vendor=%s does not support tool calling", spec.vendor()))
+	}
+	return tc, nil
 }
 
 // ChatModel 返回（并缓存）一份模型客户端。
@@ -121,6 +142,7 @@ func (f *Factory) build(ctx context.Context, spec ProviderSpec) (model.BaseChatM
 	vendor := spec.vendor()
 	baseURL := spec.resolvedBaseURL()
 	httpClient := f.httpClient(spec.timeout())
+	effort := spec.effort()
 
 	switch vendor {
 	case VendorOpenAI, VendorQianfan, VendorOpenRouter:
@@ -140,17 +162,32 @@ func (f *Factory) build(ctx context.Context, spec ProviderSpec) (model.BaseChatM
 		if spec.Temperature > 0 {
 			cfg.Temperature = float32Ptr(float32(spec.Temperature))
 		}
+		switch effort {
+		case "low":
+			cfg.ReasoningEffort = openai.ReasoningEffortLevelLow
+		case "medium":
+			cfg.ReasoningEffort = openai.ReasoningEffortLevelMedium
+		case "high":
+			cfg.ReasoningEffort = openai.ReasoningEffortLevelHigh
+		}
 		return openai.NewChatModel(ctx, cfg)
 
 	case VendorDeepSeek:
-		return deepseek.NewChatModel(ctx, &deepseek.ChatModelConfig{
+		cfg := &deepseek.ChatModelConfig{
 			APIKey:      spec.APIKey,
 			Model:       spec.Model,
 			BaseURL:     baseURL,
 			MaxTokens:   spec.MaxTokens,
 			Temperature: float32(spec.Temperature),
 			HTTPClient:  httpClient,
-		})
+		}
+		switch effort {
+		case "off":
+			cfg.ThinkingConfig = &deepseek.ThinkingConfig{Type: "disabled"}
+		case "low", "medium", "high":
+			cfg.ThinkingConfig = &deepseek.ThinkingConfig{Type: "enabled"}
+		}
+		return deepseek.NewChatModel(ctx, cfg)
 
 	case VendorQwen:
 		cfg := &qwen.ChatModelConfig{
@@ -164,6 +201,12 @@ func (f *Factory) build(ctx context.Context, spec ProviderSpec) (model.BaseChatM
 		}
 		if spec.Temperature > 0 {
 			cfg.Temperature = float32Ptr(float32(spec.Temperature))
+		}
+		switch effort {
+		case "off":
+			cfg.EnableThinking = boolPtr(false)
+		case "low", "medium", "high":
+			cfg.EnableThinking = boolPtr(true)
 		}
 		return qwen.NewChatModel(ctx, cfg)
 
@@ -181,7 +224,12 @@ func (f *Factory) build(ctx context.Context, spec ProviderSpec) (model.BaseChatM
 		if baseURL != "" {
 			cfg.BaseURL = &baseURL
 		}
-		if spec.Temperature > 0 {
+		if budget := claudeThinkingBudget(effort); budget > 0 {
+			if cfg.MaxTokens <= budget {
+				cfg.MaxTokens = budget + 1024
+			}
+			cfg.Thinking = &claude.Thinking{Enable: true, BudgetTokens: budget}
+		} else if spec.Temperature > 0 {
 			cfg.Temperature = float32Ptr(float32(spec.Temperature))
 		}
 		return claude.NewChatModel(ctx, cfg)
@@ -202,6 +250,16 @@ func (f *Factory) build(ctx context.Context, spec ProviderSpec) (model.BaseChatM
 		}
 		if spec.Temperature > 0 {
 			cfg.Temperature = float32Ptr(float32(spec.Temperature))
+		}
+		switch effort {
+		case "off":
+			cfg.ThinkingConfig = &genai.ThinkingConfig{ThinkingBudget: int32Ptr(0)}
+		case "low":
+			cfg.ThinkingConfig = &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelLow}
+		case "medium":
+			cfg.ThinkingConfig = &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelMedium}
+		case "high":
+			cfg.ThinkingConfig = &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelHigh}
 		}
 		return gemini.NewChatModel(ctx, cfg)
 
@@ -224,6 +282,19 @@ func (f *Factory) build(ctx context.Context, spec ProviderSpec) (model.BaseChatM
 		if spec.Temperature > 0 {
 			cfg.Temperature = float32Ptr(float32(spec.Temperature))
 		}
+		switch effort {
+		case "off":
+			cfg.Thinking = &arkmodel.Thinking{Type: arkmodel.ThinkingTypeDisabled}
+		case "low":
+			cfg.Thinking = &arkmodel.Thinking{Type: arkmodel.ThinkingTypeEnabled}
+			cfg.ReasoningEffort = arkEffortPtr(arkmodel.ReasoningEffortLow)
+		case "medium":
+			cfg.Thinking = &arkmodel.Thinking{Type: arkmodel.ThinkingTypeEnabled}
+			cfg.ReasoningEffort = arkEffortPtr(arkmodel.ReasoningEffortMedium)
+		case "high":
+			cfg.Thinking = &arkmodel.Thinking{Type: arkmodel.ThinkingTypeEnabled}
+			cfg.ReasoningEffort = arkEffortPtr(arkmodel.ReasoningEffortHigh)
+		}
 		return ark.NewChatModel(ctx, cfg)
 
 	default:
@@ -233,4 +304,23 @@ func (f *Factory) build(ctx context.Context, spec ProviderSpec) (model.BaseChatM
 
 func intPtr(v int) *int { return &v }
 
+func int32Ptr(v int32) *int32 { return &v }
+
+func boolPtr(v bool) *bool { return &v }
+
 func float32Ptr(v float32) *float32 { return &v }
+
+func arkEffortPtr(v arkmodel.ReasoningEffort) *arkmodel.ReasoningEffort { return &v }
+
+func claudeThinkingBudget(effort string) int {
+	switch effort {
+	case "low":
+		return 2048
+	case "medium":
+		return 4096
+	case "high":
+		return 8192
+	default:
+		return 0
+	}
+}

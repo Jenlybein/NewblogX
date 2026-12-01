@@ -68,7 +68,8 @@ func WireHTTP(infra *Infra, lc *Lifecycle) error {
 	WireImageDisplay(infra)
 
 	// site 链路：站点配置与轮播图改由 internal/site 提供。
-	handlers.Site = WireSite(infra)
+	siteSvc, siteHandler := WireSite(infra)
+	handlers.Site = siteHandler
 
 	// 内容过滤链路（票 396）：引擎已在 InitRuntimeServices 里按词表构建，
 	// 这里只把「关键词风险」读面的处理器注入路由树。
@@ -113,8 +114,14 @@ func WireHTTP(infra *Infra, lc *Lifecycle) error {
 	// 它们各自那一份服务实例。
 	WirePublishGate(infra, chatModule)
 
-	// ai 链路：AI 能力改由 internal/ai 提供。
-	handlers.AI = WireAI(infra)
+	// ai 链路：AI 能力改由 internal/ai 提供；显式把 provider 校验闭包注入 site 用例服务（不落包级全局）。
+	aiHandler, aiProviders := WireAI(infra, lc)
+	handlers.AI = aiHandler
+	if siteSvc != nil && aiProviders != nil {
+		siteSvc.SetAIProviderChecker(func(id string) bool {
+			return aiProviders.ByID(id) != nil
+		})
+	}
 
 	// analytics 链路：站点统计与日志查询改由 internal/analytics 提供。
 	// 必须在 WireUser 之后：用户列表的"最后登录"依赖同一份日志查询配置。

@@ -34,11 +34,20 @@ const (
 	CodeAIChoicesEmpty       Code = "ai.choices_empty"
 	CodeAIReplyEmpty         Code = "ai.reply_empty"
 	CodeAIProviderMissing    Code = "ai.provider_missing"
+	CodeAIProviderInUse      Code = "ai.provider_in_use"
 	CodeAIVendorUnsupported  Code = "ai.vendor_unsupported"
 	CodeAIProviderInvalid    Code = "ai.provider_invalid"
 	CodeAIPolicySkillMissing Code = "ai.policy_skill_missing"
 	CodeAIDailyLimitExceeded Code = "ai.daily_limit_exceeded"
 	CodeAIQuotaUnavailable   Code = "ai.quota_unavailable"
+	CodeAIAgentDisabled      Code = "ai.agent_disabled"
+	CodeAIRunBusy            Code = "ai.run_busy"
+	CodeAIRunCapacityFull    Code = "ai.run_capacity_full"
+	CodeAIRunNotFound        Code = "ai.run_not_found"
+	CodeAIRunForbidden       Code = "ai.run_forbidden"
+	CodeAIRunInvalidInput    Code = "ai.run_invalid_input"
+	CodeAIArticleUnavailable Code = "ai.article_unavailable"
+	CodeAITimeout            Code = "ai.timeout"
 )
 
 func init() {
@@ -75,10 +84,19 @@ func init() {
 		{CodeAIChoicesEmpty, ProtocolService, "AI响应无有效Choices数据"},
 		{CodeAIReplyEmpty, ProtocolService, "AI回复内容为空"},
 		{CodeAIProviderMissing, ProtocolService, "还没有启用的模型配置"},
+		{CodeAIProviderInUse, ProtocolValidation, "该模型配置正在被模型档位引用，请先解绑后再删除"},
 		{CodeAIVendorUnsupported, ProtocolService, "不支持的模型供应商"},
 		{CodeAIProviderInvalid, ProtocolService, "模型配置不完整"},
 		{CodeAIPolicySkillMissing, ProtocolService, "AI 场景配置引用的运行时策略文本缺失"},
 		{CodeAIDailyLimitExceeded, ProtocolService, "今天的 AI 使用次数已用完，明天恢复"},
 		{CodeAIQuotaUnavailable, ProtocolService, "AI 次数校验服务暂不可用，请稍后再试"},
+		{CodeAIAgentDisabled, ProtocolValidation, "AI 助手浮窗已关闭"},
+		{CodeAIRunBusy, ProtocolValidation, "您已有一个回答正在生成中，请稍候或先停止当前回答"},
+		{CodeAIRunCapacityFull, ProtocolService, "当前使用人数较多，请稍后再试"},
+		{CodeAIRunNotFound, ProtocolValidation, "该次对话运行记录不存在或已过期"},
+		{CodeAIRunForbidden, ProtocolValidation, "无权访问该对话运行记录"},
+		{CodeAIRunInvalidInput, ProtocolValidation, "对话消息不能为空"},
+		{CodeAIArticleUnavailable, ProtocolValidation, "当前文章未公开发布或不可见，暂不支持伴读"},
+		{CodeAITimeout, ProtocolService, "AI 生成超时，请稍后再试"},
 	})
 }

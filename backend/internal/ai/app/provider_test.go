@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	"myblogx/internal/ai/domain"
@@ -281,5 +283,81 @@ func TestVendors_CoverAllSupported(t *testing.T) {
 		if !hasSecret {
 			t.Fatalf("%s 没有任何敏感字段，密钥会明文回显", spec.ID)
 		}
+	}
+}
+
+// TestPoolAndByID_ReturnsAllProvidersWithIsolatedCopies 验证模型池快照包含全部配置且修改副本不污染内存。
+func TestPoolAndByID_ReturnsAllProvidersWithIsolatedCopies(t *testing.T) {
+	svc, _ := newTestService(t)
+	ctx := context.Background()
+
+	p1, err := svc.Create(ctx, openAIInput())
+	if err != nil {
+		t.Fatalf("新增 p1 失败: %v", err)
+	}
+	in2 := openAIInput()
+	in2.Model = "gpt-4.1"
+	p2, err := svc.Create(ctx, in2)
+	if err != nil {
+		t.Fatalf("新增 p2 失败: %v", err)
+	}
+
+	pool := svc.Pool()
+	if len(pool) != 2 {
+		t.Fatalf("Pool 长度 = %d，期望 2", len(pool))
+	}
+	if pool[p1.ID.String()] == nil || pool[p2.ID.String()] == nil {
+		t.Fatalf("Pool 缺少已创建的配置: %+v", pool)
+	}
+
+	// 篡改返回副本的 Fields 不应污染内部缓存
+	pool[p1.ID.String()].Fields["api_key"] = "tampered"
+	again := svc.ByID(p1.ID.String())
+	if again == nil || again.Fields["api_key"] != "sk-test" {
+		t.Fatalf("ByID 读到被污染的数据: %+v", again)
+	}
+}
+
+// TestDelete_RejectsReferencedProvider 验证被任意档位（主或备用）引用的模型配置拒绝删除并列出档位名。
+func TestDelete_RejectsReferencedProvider(t *testing.T) {
+	svc, _ := newTestService(t)
+	ctx := context.Background()
+
+	created, err := svc.Create(ctx, openAIInput())
+	if err != nil {
+		t.Fatalf("新增失败: %v", err)
+	}
+
+	referenced := true
+	svc.WithRefChecker(func(providerID string) []string {
+		if referenced && providerID == created.ID.String() {
+			return []string{"fast", "default"}
+		}
+		return nil
+	})
+
+	err = svc.Delete(ctx, created.ID)
+	if !apperr.IsCode(err, apperr.CodeAIProviderInUse) {
+		t.Fatalf("被引用时删除应报 CodeAIProviderInUse，得到 %v", err)
+	}
+	var appErr *apperr.Error
+	if !errors.As(err, &appErr) {
+		t.Fatalf("期望 *apperr.Error，得到 %T", err)
+	}
+	msg := appErr.UserMessage()
+	if !strings.Contains(msg, "default") || !strings.Contains(msg, "fast") {
+		t.Fatalf("用户可见错误信息应列出引用档位名，得到 %q", msg)
+	}
+	if len(svc.List()) != 1 {
+		t.Fatal("删除被拒绝后模型配置不应被删除")
+	}
+
+	// 解绑后可正常删除
+	referenced = false
+	if err := svc.Delete(ctx, created.ID); err != nil {
+		t.Fatalf("解绑后删除失败: %v", err)
+	}
+	if len(svc.List()) != 0 {
+		t.Fatal("解绑后应已从列表删除")
 	}
 }

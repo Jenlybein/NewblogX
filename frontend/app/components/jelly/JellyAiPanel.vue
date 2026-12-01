@@ -1,14 +1,23 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, unref, watch } from "vue";
 import { AnimatePresence, Motion } from "motion-v";
 import katexCssUrl from "katex/dist/katex.min.css?url";
 
 import MarkdownRenderSurface from "~/components/common/MarkdownRenderSurface.vue";
-import { useJellyPanel } from "~/composables/useJellyPanel";
+import {
+  JELLY_ARTICLE_QUICK_ACTIONS,
+  JELLY_PANEL_ERROR_TEXTS,
+  JELLY_PANEL_REMOTE_LOCK_TEXT,
+  JELLY_QUICK_QUESTIONS,
+  useJellyPanel,
+  type JellyArticleQuickAction,
+} from "~/composables/useJellyPanel";
 import { usePointerSpecular } from "~/composables/usePointerSpecular";
 import type { JellyAssistantApi } from "~/composables/useJellyAssistant";
 import { JELLY_LAUNCHER_SIZE, JELLY_VIEWPORT_MARGIN } from "~/composables/useJellyAssistant";
+import type { JellyReaderContextApi } from "~/composables/useJellyReaderContext";
 import type { SiteAiInfo } from "~/types/api";
+import type { JellyActionCard, JellyActionCardStatus } from "~/utils/jellyChatSync";
 import { brandAiName, brandAssetUrl } from "~/utils/brand";
 import { MOTION_DURATIONS_MS, MOTION_EASE, motionSeconds } from "~/utils/motion";
 
@@ -27,10 +36,22 @@ import { MOTION_DURATIONS_MS, MOTION_EASE, motionSeconds } from "~/utils/motion"
 
 const props = defineProps<{
   assistant: JellyAssistantApi;
+  readerContext?: JellyReaderContextApi | null;
   aiInfo?: SiteAiInfo | null;
 }>();
 
-const panel = useJellyPanel({ assistant: props.assistant });
+const panel = useJellyPanel({
+  assistant: props.assistant,
+  readerContext: props.readerContext,
+  getQuickPrompts: () => props.aiInfo?.quick_prompts ?? [],
+  onRemoteAuthChanged: (userId) => {
+    try {
+      useAuthStore().syncFromRemoteAuth(userId);
+    } catch {
+      // 单测隔离环境未注册 Pinia 时忽略 store 同步。
+    }
+  },
+});
 // 面板是厚玻璃浮层：指针镜面高光走统一 composable（移动端 / 减少动态自动关闭）。
 const { handlePointerMove } = usePointerSpecular();
 const {
@@ -39,16 +60,84 @@ const {
   messages,
   draft,
   pending,
+  remoteGenerating,
   canSend,
   showEmptyState,
-  quickQuestions,
   send,
   stop,
   clear,
+  retryExpired,
   fillDraft,
   closePanel,
   handleComposerKeydown,
 } = panel;
+
+const quickQuestions = computed<readonly string[]>(() => {
+  const fromPanel = unref(panel.quickQuestions);
+  return fromPanel && fromPanel.length > 0 ? fromPanel : JELLY_QUICK_QUESTIONS;
+});
+
+const isArticleScope = computed(() => Boolean(panel.isArticleScope?.value));
+const selectedText = computed(() => panel.selectedText?.value ?? "");
+const articleQuickActions = computed<readonly JellyArticleQuickAction[]>(
+  () => panel.articleQuickActions ?? JELLY_ARTICLE_QUICK_ACTIONS,
+);
+const quickActionDisabled = computed(() => pending.value || remoteGenerating.value);
+
+function handleArticleQuickAction(action: JellyArticleQuickAction) {
+  if (quickActionDisabled.value) return;
+  if (panel.sendQuickAction) {
+    void panel.sendQuickAction(action);
+    return;
+  }
+  void send(action.prompt);
+}
+
+function handleClearSelectedText() {
+  panel.clearSelectedText?.();
+}
+
+function actionCardStatusLabel(status: JellyActionCardStatus): string {
+  switch (status) {
+    case "pending":
+      return "待确认";
+    case "running":
+      return "执行中…";
+    case "confirmed":
+      return "已执行";
+    case "dismissed":
+      return "已取消";
+    case "failed":
+      return "执行失败";
+  }
+}
+
+function actionCardDetail(card: JellyActionCard): string {
+  const params = card.params || {};
+  if (card.action === "create_draft_with_outline") {
+    const outline = typeof params.outline_markdown === "string" ? params.outline_markdown.trim() : "";
+    return outline ? outline.slice(0, 140) : "";
+  }
+  if (card.action === "like_article" || card.action === "bookmark_article") {
+    const title = typeof params.title === "string" ? params.title.trim() : "";
+    const articleId = typeof params.article_id === "string" ? params.article_id.trim() : "";
+    return title ? `目标文章：${title}` : articleId ? `文章 ID：${articleId}` : "";
+  }
+  if (card.action === "follow_author") {
+    const nickname = typeof params.nickname === "string" ? params.nickname.trim() : "";
+    const userId = typeof params.user_id === "string" ? params.user_id.trim() : "";
+    return nickname ? `目标作者：${nickname}` : userId ? `用户 ID：${userId}` : "";
+  }
+  return "";
+}
+
+function handleConfirmActionCard(messageId: string, actionId: string) {
+  void panel.confirmActionCard?.(messageId, actionId);
+}
+
+function handleDismissActionCard(messageId: string, actionId: string) {
+  panel.dismissActionCard?.(messageId, actionId);
+}
 
 const assistantName = computed(() => brandAiName(props.aiInfo?.nickname));
 const assistantTagline = computed(
@@ -149,6 +238,12 @@ watch(isOpen, (open) => {
   }
 });
 
+watch(selectedText, (next, prev) => {
+  if (next && next !== prev && isOpen.value) {
+    void nextTick(() => composerRef.value?.focus());
+  }
+});
+
 onMounted(() => {
   hydrated.value = true;
   syncViewport();
@@ -184,7 +279,10 @@ onBeforeUnmount(() => {
       <header class="jelly-panel__head">
         <img class="jelly-panel__glyph" :src="glyphUrl" alt="" aria-hidden="true" width="28" height="28">
         <div class="jelly-panel__title-block">
-          <div class="jelly-panel__title">{{ assistantName }}</div>
+          <div class="jelly-panel__title-row">
+            <div class="jelly-panel__title">{{ assistantName }}</div>
+            <span v-if="isArticleScope" class="jelly-panel__scope-badge">本文伴读</span>
+          </div>
           <p class="jelly-panel__tagline">{{ assistantTagline }}</p>
         </div>
         <div class="jelly-panel__tools">
@@ -222,34 +320,152 @@ onBeforeUnmount(() => {
                 正在整理回答…
               </span>
               <MarkdownRenderSurface
-                v-else
+                v-else-if="message.content"
                 :source="message.content"
                 :extra-style-hrefs="markdownExtraStyleHrefs"
-                 article-class="jelly-panel__markdown markdown-body"
+                article-class="jelly-panel__markdown markdown-body"
               />
+              <div
+                v-if="message.actions && message.actions.length"
+                class="jelly-panel__action-cards"
+                role="group"
+                aria-label="待确认站内操作"
+              >
+                <section
+                  v-for="card in message.actions"
+                  :key="card.actionId"
+                  class="jelly-action-card"
+                  :class="`jelly-action-card--${card.status}`"
+                  :data-action-id="card.actionId"
+                  :data-action-status="card.status"
+                >
+                  <div class="jelly-action-card__head">
+                    <span class="jelly-action-card__title">{{ card.label }}</span>
+                    <span class="jelly-action-card__status">{{ actionCardStatusLabel(card.status) }}</span>
+                  </div>
+                  <p v-if="actionCardDetail(card)" class="jelly-action-card__detail">
+                    {{ actionCardDetail(card) }}
+                  </p>
+                  <p v-if="card.resultText && card.status === 'confirmed'" class="jelly-action-card__result">
+                    {{ card.resultText }}
+                  </p>
+                  <p v-if="card.errorMessage" class="jelly-action-card__error" role="alert">
+                    {{ card.errorMessage }}
+                  </p>
+                  <div
+                    v-if="card.status === 'pending' || card.status === 'failed' || card.status === 'running'"
+                    class="jelly-action-card__footer"
+                  >
+                    <button
+                      type="button"
+                      class="jelly-action-card__confirm"
+                      :disabled="card.status === 'running'"
+                      @click="handleConfirmActionCard(message.id, card.actionId)"
+                    >
+                      {{
+                        card.status === "running"
+                          ? "执行中…"
+                          : card.status === "failed"
+                            ? "重试执行"
+                            : "确认执行"
+                      }}
+                    </button>
+                    <button
+                      type="button"
+                      class="jelly-action-card__dismiss"
+                      :disabled="card.status === 'running'"
+                      @click="handleDismissActionCard(message.id, card.actionId)"
+                    >
+                      取消
+                    </button>
+                  </div>
+                </section>
+              </div>
               <span v-if="message.streaming" class="jelly-panel__caret" aria-hidden="true" />
               <span v-if="message.stopped" class="jelly-panel__stopped">已停止</span>
+              <div v-if="message.expired" class="jelly-panel__expired">
+                <span class="jelly-panel__expired-hint">{{ JELLY_PANEL_ERROR_TEXTS.expired }}</span>
+                <button
+                  v-if="message.retryPrompt"
+                  type="button"
+                  class="jelly-panel__retry"
+                  :disabled="pending"
+                  @click="retryExpired(message.id)"
+                >
+                  重试
+                </button>
+              </div>
             </div>
           </article>
         </template>
 
         <div v-else-if="showEmptyState" class="jelly-panel__empty">
-          <p class="jelly-panel__empty-hint">可以这样问：</p>
-          <div class="jelly-panel__chips">
-            <button
-              v-for="question in quickQuestions"
-              :key="question"
-              type="button"
-              class="jelly-panel__chip"
-              @click="fillDraft(question)"
-            >
-              {{ question }}
-            </button>
-          </div>
+          <template v-if="isArticleScope">
+            <p class="jelly-panel__empty-hint">针对当前文章，一键伴读：</p>
+            <div class="jelly-panel__chips jelly-panel__chips--companion">
+              <button
+                v-for="action in articleQuickActions"
+                :key="action.intentHint"
+                type="button"
+                class="jelly-panel__chip jelly-panel__chip--companion"
+                :disabled="quickActionDisabled"
+                @click="handleArticleQuickAction(action)"
+              >
+                {{ action.label }}
+              </button>
+            </div>
+          </template>
+          <template v-else>
+            <p class="jelly-panel__empty-hint">可以这样问：</p>
+            <div class="jelly-panel__chips">
+              <button
+                v-for="question in quickQuestions"
+                :key="question"
+                type="button"
+                class="jelly-panel__chip"
+                @click="fillDraft(question)"
+              >
+                {{ question }}
+              </button>
+            </div>
+          </template>
         </div>
       </div>
 
       <div class="jelly-panel__composer">
+        <p v-if="remoteGenerating" class="jelly-panel__remote-lock" role="status">
+          {{ JELLY_PANEL_REMOTE_LOCK_TEXT }}
+        </p>
+        <div
+          v-if="isArticleScope && !showEmptyState"
+          class="jelly-panel__companion-bar"
+          aria-label="本文伴读快捷入口"
+        >
+          <button
+            v-for="action in articleQuickActions"
+            :key="action.intentHint"
+            type="button"
+            class="jelly-panel__companion-pill"
+            :disabled="quickActionDisabled"
+            @click="handleArticleQuickAction(action)"
+          >
+            {{ action.label }}
+          </button>
+        </div>
+        <div v-if="selectedText" class="jelly-panel__quote-pill" role="region" aria-label="已引用文章选区">
+          <div class="jelly-panel__quote-body">
+            <span class="jelly-panel__quote-label">已引用划选内容</span>
+            <p class="jelly-panel__quote-text">{{ selectedText }}</p>
+          </div>
+          <button
+            type="button"
+            class="jelly-panel__quote-clear"
+            aria-label="移除引用片段"
+            @click="handleClearSelectedText()"
+          >
+            ×
+          </button>
+        </div>
         <textarea
           ref="composerRef"
           v-model="draft"
@@ -258,7 +474,18 @@ onBeforeUnmount(() => {
           name="jelly-ai-draft"
           autocomplete="off"
           aria-label="向 AI 助手提问"
-          :placeholder="isAvailable ? '问点什么…（Enter 发送，Shift + Enter 换行）' : 'AI 还开着小差，暂时不能提问'"
+          :disabled="remoteGenerating"
+          :placeholder="
+            !isAvailable
+              ? 'AI 还开着小差，暂时不能提问'
+              : remoteGenerating
+                ? JELLY_PANEL_REMOTE_LOCK_TEXT
+                : selectedText
+                  ? '围绕引用片段提问…（Enter 发送，Shift + Enter 换行）'
+                  : isArticleScope
+                    ? '围绕当前文章自由追问…（Enter 发送，Shift + Enter 换行）'
+                    : '问点什么…（Enter 发送，Shift + Enter 换行）'
+          "
           @keydown="handleComposerKeydown"
         />
         <div class="jelly-panel__actions">
@@ -315,6 +542,25 @@ onBeforeUnmount(() => {
 .jelly-panel__title-block {
   min-width: 0;
   flex: 1;
+}
+
+.jelly-panel__title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.jelly-panel__scope-badge {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-pill);
+  padding: 1px 8px;
+  background: var(--color-surface-raised);
+  color: var(--color-ink-muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
 }
 
 .jelly-panel__title {
@@ -452,6 +698,168 @@ onBeforeUnmount(() => {
   letter-spacing: 0.08em;
 }
 
+.jelly-panel__expired {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--color-line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.jelly-panel__expired-hint {
+  color: var(--color-ink-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.jelly-panel__retry {
+  flex-shrink: 0;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-sm);
+  padding: 4px 10px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.jelly-panel__retry:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.jelly-panel__action-cards {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.jelly-action-card {
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  background: var(--color-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.jelly-action-card--failed {
+  border-color: var(--color-danger-line);
+  background: var(--color-danger-soft);
+}
+
+.jelly-action-card--dismissed {
+  border-color: var(--color-line);
+  opacity: 0.72;
+}
+
+.jelly-action-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.jelly-action-card__title {
+  color: var(--color-ink);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.jelly-action-card__status {
+  flex-shrink: 0;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-pill);
+  padding: 1px 7px;
+  background: var(--color-bg-subtle);
+  color: var(--color-ink-muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.jelly-action-card--failed .jelly-action-card__status {
+  border-color: var(--color-danger-line);
+  color: var(--color-danger-ink);
+}
+
+.jelly-action-card__detail {
+  margin: 0;
+  color: var(--color-ink-muted);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.jelly-action-card__result {
+  margin: 0;
+  color: var(--color-ink-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.jelly-action-card__error {
+  margin: 0;
+  color: var(--color-danger-ink);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.jelly-action-card__footer {
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.jelly-action-card__confirm {
+  border: 1px solid var(--color-ink);
+  border-radius: var(--radius-sm);
+  padding: 5px 11px;
+  background: var(--color-ink);
+  color: var(--color-on-strong);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    transform var(--motion-fast) var(--motion-ease),
+    opacity var(--motion-fast) var(--motion-ease);
+}
+
+.jelly-action-card__dismiss {
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  padding: 5px 10px;
+  background: transparent;
+  color: var(--color-ink-muted);
+  font-size: 11px;
+  cursor: pointer;
+  transition:
+    transform var(--motion-fast) var(--motion-ease),
+    border-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease);
+}
+
+.jelly-action-card__confirm:disabled,
+.jelly-action-card__dismiss:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.jelly-panel__remote-lock {
+  margin: 0 0 8px;
+  color: var(--color-ink-muted);
+  font-size: 11px;
+}
+
 .jelly-panel__empty {
   margin: auto 0;
   padding: 16px 4px;
@@ -551,6 +959,82 @@ onBeforeUnmount(() => {
 .jelly-panel__send:disabled {
   cursor: not-allowed;
   opacity: 0.55;
+}
+
+.jelly-panel__companion-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.jelly-panel__companion-pill {
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-pill);
+  padding: 4px 10px;
+  background: var(--color-surface-raised);
+  color: var(--color-ink-muted);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    border-color var(--motion-fast) var(--motion-ease),
+    background-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease);
+}
+
+.jelly-panel__companion-pill:disabled,
+.jelly-panel__chip--companion:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.jelly-panel__quote-pill {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  border: 1px solid var(--color-line-strong);
+  border-left: 3px solid var(--color-ink);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  background: var(--color-surface-raised);
+}
+
+.jelly-panel__quote-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.jelly-panel__quote-label {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--color-ink-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.jelly-panel__quote-text {
+  margin: 0;
+  color: var(--color-ink);
+  font-size: 12px;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.jelly-panel__quote-clear {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-ink-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
 }
 
 .jelly-panel__clear:not(:disabled):active,

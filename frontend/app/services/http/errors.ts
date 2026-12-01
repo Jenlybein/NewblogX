@@ -2,13 +2,15 @@ export class ApiBusinessError<T = unknown> extends Error {
   code: number;
   data?: T;
   statusCode?: number;
+  errorCode?: string;
 
-  constructor(message: string, code: number, data?: T, statusCode?: number) {
+  constructor(message: string, code: number, data?: T, statusCode?: number, errorCode?: string) {
     super(message);
     this.name = "ApiBusinessError";
     this.code = code;
     this.data = data;
     this.statusCode = statusCode;
+    this.errorCode = errorCode;
   }
 }
 

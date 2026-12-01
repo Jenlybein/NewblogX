@@ -19,10 +19,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// WireSite 装配站点模块并返回路由处理器。
-func WireSite(infra *Infra) *sitehttp.Handler {
+// WireSite 装配站点模块并返回用例服务与路由处理器（供 WireHTTP 显式注入跨模块校验闭包）。
+func WireSite(infra *Infra) (*siteapp.Service, *sitehttp.Handler) {
 	if infra == nil {
-		return nil
+		return nil, nil
 	}
 	var runtimePort siteapp.RuntimeConfig
 	if infra.RuntimeSite != nil {
@@ -64,7 +64,7 @@ func WireSite(infra *Infra) *sitehttp.Handler {
 	svc.SetContentFilterChangedHook(func(contentFilter conf.ContentFilter) {
 		rebuildContentFilter(infra, contentFilter)
 	})
-	return sitehttp.NewHandler(svc, func(ip, userAgent string) {
+	return svc, sitehttp.NewHandler(svc, func(ip, userAgent string) {
 		redis_site.SetFlow(redisOpts, ip, userAgent)
 	}, sitehttp.WithSidebar(sidebar), sitehttp.WithDisplay(ImageDisplay()))
 }

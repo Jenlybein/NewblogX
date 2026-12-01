@@ -3,15 +3,22 @@ package app
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strings"
 
 	"myblogx/conf"
 	"myblogx/internal/ai"
 	aihttp "myblogx/internal/ai/adapter/http"
 	aimysql "myblogx/internal/ai/adapter/mysql"
 	airedis "myblogx/internal/ai/adapter/redis"
+	"myblogx/internal/ai/agent"
+	"myblogx/internal/ai/agent/tools"
 	aiapp "myblogx/internal/ai/app"
 	"myblogx/internal/ai/domain"
 	"myblogx/internal/apperr"
+	articleapp "myblogx/internal/article/app"
+	articledomain "myblogx/internal/article/domain"
+	"myblogx/internal/kernel/ctype"
 	"myblogx/internal/platform/llm"
 	"myblogx/internal/platform/log/writer"
 	redis_service "myblogx/internal/platform/redis"
@@ -26,10 +33,10 @@ import (
 // aiService 供 outbox 中继补评分。
 var aiService *aiapp.Service
 
-// WireAI 装配 AI 模块并返回路由处理器。
-func WireAI(infra *Infra) *aihttp.Handler {
+// WireAI 装配 AI 模块并返回路由处理器与模型配置服务（后者经装配层显式注入 site 校验闭包，不落包级全局）。
+func WireAI(infra *Infra, lc *Lifecycle) (*aihttp.Handler, *aiapp.ProviderService) {
 	if infra == nil {
-		return nil
+		return nil, nil
 	}
 	redisOptions := redis_service.NewOptions(infra.Redis, infra.Logger)
 	catalog := aimysql.NewCatalog(infra.DB)
@@ -43,40 +50,107 @@ func WireAI(infra *Infra) *aihttp.Handler {
 	// onChange 挂到 factory.Invalidate 上：配置一改就把 eino 的模型缓存清掉，
 	// 否则旧的连接与旧的密钥还会被用一阵子。
 	providers := aiapp.NewProviderService(aimysql.NewProvider(infra.DB), infra.Logger).
-		WithOnChange(llm.SharedFactory().Invalidate)
+		WithOnChange(llm.SharedFactory().Invalidate).
+		WithRefChecker(func(providerID string) []string {
+			if infra.RuntimeSite == nil {
+				return nil
+			}
+			return referencedAIProfiles(infra.RuntimeSite.GetRuntimeAI().Profiles, providerID)
+		})
 	// 加载失败不阻断启动：AI 会返回"还没有启用的模型配置"，其它功能照常。
 	// 最常见的原因是部署时忘了跑一次 -db（新表不会被 entrypoint 自动创建）。
 	if err := providers.Load(context.Background()); err != nil {
 		infra.Logger.Errorf("加载模型配置失败（AI 将不可用，检查是否已建 ai_provider_models 表）: %v", err)
 	}
 
+	aiConfLoader := func() conf.AI {
+		if infra.RuntimeSite == nil {
+			return conf.AI{}
+		}
+		cfg := infra.RuntimeSite.GetRuntimeAI()
+		// 每次现填而不是缓存整份 conf.AI：站点级设置与"用哪条模型"是
+		// 两处数据源，任一处改了都要立刻生效。
+		cfg.Active = providers.Active()
+		cfg.Providers = providers.Pool()
+		// 额度在此归一化（越界值回落到默认值）：出站口每调用一次都要用
+		// 它做判定，不该让一个手改的负数变成"全站 AI 立刻不可用"。
+		cfg.DailyLimits = infra.Effective.AIDailyLimits()
+		cfg.Agent = infra.Effective.AIAgent()
+		return cfg
+	}
+
+	skillReader := sceneSkillCatalog{catalog: infra.Skills}
+	searcher := &aiSearcher{
+		counters: searchredis.NewCounters(redisOptions),
+		esClient: infra.ESClient,
+		index:    infra.Config.ES.Index,
+		// AI 搜索复用 type 1，因此同样受「显示非管理员发布文章」开关约束。
+		onlyAdminAuthors: onlyAdminAuthors(infra.Effective),
+	}
 	svc := aiapp.New(
 		aimysql.New(infra.DB),
 		catalog,
 		catalog, // 同一个适配器同时实现候选读取与标签标题
-		&aiSearcher{
-			counters: searchredis.NewCounters(redisOptions),
-			esClient: infra.ESClient,
-			index:    infra.Config.ES.Index,
-			// AI 搜索复用 type 1，因此同样受「显示非管理员发布文章」开关约束。
-			onlyAdminAuthors: onlyAdminAuthors(infra.Effective),
-		},
-		func() conf.AI {
-			if infra.RuntimeSite == nil {
-				return conf.AI{}
-			}
-			cfg := infra.RuntimeSite.GetRuntimeAI()
-			// 每次现填而不是缓存整份 conf.AI：站点级设置与"用哪条模型"是
-			// 两处数据源，任一处改了都要立刻生效。
-			cfg.Active = providers.Active()
-			// 额度在此归一化（越界值回落到默认值）：出站口每调用一次都要用
-			// 它做判定，不该让一个手改的负数变成"全站 AI 立刻不可用"。
-			cfg.DailyLimits = infra.Effective.AIDailyLimits()
-			return cfg
-		},
+		searcher,
+		aiConfLoader,
 		infra.Logger,
 	).WithRawLogger(infra.Logger).
-		WithSceneSkills(sceneSkillCatalog{catalog: infra.Skills})
+		WithSceneSkills(skillReader)
+
+	var runStore agent.RunStore
+	if infra.Redis != nil {
+		runStore = airedis.NewRunStore(redisOptions)
+	} else {
+		runStore = agent.NewMemoryRunStore()
+	}
+	onlyAdminFn := onlyAdminAuthors(infra.Effective)
+	articleLoader := agent.NewCachedArticleLoader(
+		&publicArticleReaderAdapter{
+			articles:         infra.ArticleService,
+			onlyAdminAuthors: onlyAdminFn,
+		},
+		agent.ArticleLoaderOptions{
+			TTL: agent.DefaultArticleCacheTTL,
+			ScopeKey: func() string {
+				if onlyAdminFn != nil && onlyAdminFn() {
+					return "admin-only"
+				}
+				return "all"
+			},
+		},
+	)
+
+	// RunManager 与 Toolkit 共享同一份公开文章单飞短缓存实例，确保可见性口径与内存占用唯一。
+	toolkit := tools.NewToolkit(buildAgentReadPorts(infra, searcher, catalog, articleLoader), 0)
+	var agentRunner agent.Runner
+	graphRunner, err := agent.NewGraphRunner(agent.GraphRunnerOptions{
+		ModelFactory:    llm.SharedFactory(),
+		Toolkit:         toolkit,
+		SceneSkills:     skillReader,
+		CompanionPrompt: agent.NewPromptBuilder(),
+	})
+	if err != nil {
+		if infra.Logger != nil {
+			infra.Logger.Errorf("初始化智能体 eino Graph 失败，回落直答执行器: %v", err)
+		}
+		agentRunner = agent.NewDirectRunner(skillReader).WithArticleReader(articleLoader)
+	} else {
+		agentRunner = graphRunner
+	}
+
+	runManager := agent.NewRunManager(agent.ManagerOptions{
+		Store:         runStore,
+		Runner:        agentRunner,
+		ArticleReader: articleLoader,
+		AIConfig:      aiConfLoader,
+		MaxConcurrent: infra.Effective.AIMaxConcurrentRunsFunc(),
+		Logger:        infra.Logger,
+	})
+	if lc != nil {
+		lc.OnStop("ai-agent-runs", func(ctx context.Context) error {
+			return runManager.Shutdown(ctx)
+		})
+	}
 
 	aiService = svc
 	// 评分开关的现读闭包：AI handler 用它把三个评分 type 一起关掉（2026-11-28）。
@@ -86,7 +160,7 @@ func WireAI(infra *Infra) *aihttp.Handler {
 			return true
 		}
 		return infra.Effective.Article().ScoreEnabled
-	})
+	}).WithRunManager(runManager)
 
 	// 安装 AI 调用上报：每次调用的场景、模型、token 用量、耗时都落
 	// ai_call_logs（ClickHouse + 每日文件）。
@@ -94,7 +168,7 @@ func WireAI(infra *Infra) *aihttp.Handler {
 	// 装在这里而不是 ai 包内部：internal/ai 只管"该记什么"，不 import
 	// 日志写入层（platform/log/writer）—— 落点属于装配层的决定。
 	installCallReporter(infra)
-	return h
+	return h, providers
 }
 
 // installCallReporter 把 ai 包的上报出口接到日志管道上。
@@ -191,4 +265,75 @@ func (s *aiSearcher) Search(ctx context.Context, req searchdomain.Request) (sear
 		req.OnlyAdminAuthors = s.onlyAdminAuthors()
 	}
 	return searchapp.Search(req, nil, nil, s.counters, s.esClient, s.index)
+}
+
+// referencedAIProfiles 返回所有把 providerID 绑为主模型或备用模型的档位键（按字典序）。
+func referencedAIProfiles(profiles map[string]conf.AIProfile, providerID string) []string {
+	target := strings.TrimSpace(providerID)
+	if target == "" || len(profiles) == 0 {
+		return nil
+	}
+	var refs []string
+	for key, profile := range profiles {
+		if strings.TrimSpace(profile.ProviderID) == target ||
+			strings.TrimSpace(profile.FallbackProviderID) == target {
+			refs = append(refs, key)
+		}
+	}
+	sort.Strings(refs)
+	return refs
+}
+
+// publicArticleReaderAdapter 把 article 用例服务的匿名公开读面适配成 AI 智能体的伴读文章端口。
+//
+// 安全底线：
+//   - 固定传入 articledomain.Anonymous()，强制要求「已发布且公开可见」，绝不以当前登录者或管理员身份绕过；
+//   - 联动站点「仅显示管理员文章」开关（onlyAdminAuthors），保持与读者站公开页面同一可见性口径；
+//   - 对草稿、待审、隐藏、已删除或不存在的文章统一返回 CodeAIArticleUnavailable。
+type publicArticleReaderAdapter struct {
+	articles         *articleapp.Service
+	onlyAdminAuthors func() bool
+}
+
+var _ agent.PublicArticleReader = (*publicArticleReaderAdapter)(nil)
+
+func (a *publicArticleReaderAdapter) ReadPublicArticle(ctx context.Context, articleID ctype.ID) (*agent.PublicArticle, error) {
+	if a == nil || a.articles == nil || articleID.IsZero() {
+		return nil, apperr.New(apperr.CodeAIArticleUnavailable)
+	}
+	onlyAdmin := false
+	if a.onlyAdminAuthors != nil {
+		onlyAdmin = a.onlyAdminAuthors()
+	}
+	view, err := a.articles.Detail(ctx, articledomain.ArticleID(articleID), articledomain.Anonymous(), onlyAdmin)
+	if err != nil {
+		if apperr.IsCode(err, apperr.CodeArticleNotFound) {
+			return nil, apperr.New(apperr.CodeAIArticleUnavailable)
+		}
+		return nil, err
+	}
+	if view == nil || !view.Article.IsPubliclyVisible() {
+		return nil, apperr.New(apperr.CodeAIArticleUnavailable)
+	}
+
+	authorName := strings.TrimSpace(view.Author.Nickname)
+	if authorName == "" {
+		authorName = strings.TrimSpace(view.Author.Username)
+	}
+	tags := make([]string, 0, len(view.Tags))
+	for _, tag := range view.Tags {
+		if title := strings.TrimSpace(tag.Title); title != "" {
+			tags = append(tags, title)
+		}
+	}
+
+	return &agent.PublicArticle{
+		ID:        ctype.ID(view.Article.ID()),
+		Title:     view.Article.Title(),
+		Abstract:  view.Article.Abstract(),
+		Content:   view.Article.Content(),
+		Author:    authorName,
+		Tags:      tags,
+		ViewCount: view.Article.Counters().View,
+	}, nil
 }

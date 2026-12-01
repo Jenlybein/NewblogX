@@ -154,6 +154,8 @@ ai:
   # 读者站右下角的 AI 助手浮窗是否显示（默认 true，与总闸解耦）。
   # 关掉它不影响任何后端 AI 能力：评分、合规判定照旧跑。
   assistant_enabled: true
+  # 读者站 AI 助手全局空态下的快捷问句（最多 6 条，每条不超过 60 字；留空走前端内置默认问句）
+  quick_prompts: []
   # 请求超时时间，单位：秒；<=0 按 60 秒处理
   timeout_sec: 60
   # 单次送入 AI 的最大输入字符数；过长内容会先截断或归一化
@@ -181,6 +183,8 @@ ai:
     search_answer: 50
     # 投稿合规判定（异步）。挂在作者头上，所以额度恢复后文章会自动重审。
     moderation: 20
+    # 全站智能体对话（导览 / 伴读 / 客服；按动作计，一次提问只扣 1 次）。
+    agent_chat: 50
   # 对外展示给用户的 AI 助手简介
   abstract: "你好！我是我的博客的AI助手，可以帮助你找到喜欢的文章！"
   # 对外展示给用户的 AI 助手昵称
@@ -206,6 +210,45 @@ ai:
     # 分档数字与 JSON 形状仍在代码里——那是解析契约，不能让文案改坏。
     scoring:
       - scoring
+  # 全站同时运行中的 AI 智能体任务上限（默认 20；1–200）。
+  max_concurrent_runs: 20
+  # 三层模型路由的中间层「模型档位」（#535）：只内置不可删除的 default 档位，
+  # 自定义档位（fast / strong 等）由管理员在后台按需新增，避免重启合并复活已删档位。
+  profiles:
+    default:
+      label: "默认主力"
+      provider_id: ""
+      fallback_provider_id: ""
+      temperature: 0.7
+      effort: ""
+  # 业务场景 → 模型档位路由表；未单独配置的场景自动回落 default。
+  scene_routes: {}
+  # 全站智能体编排配置（#538）：能力开关、只读工具白名单、最大工具轮数与站点客服 FAQ。
+  agent:
+    explore_enabled: true
+    companion_enabled: true
+    faq_enabled: true
+    client_actions_enabled: true
+    enabled_tools:
+      - search_articles
+      - get_article_outline
+      - search_authors
+      - get_author_articles
+      - list_collections
+      - get_collection_outline
+      - list_tags
+      - get_hot_articles
+    enabled_client_actions:
+      - bookmark_article
+      - create_draft_with_outline
+      - follow_author
+      - like_article
+      - navigate_page
+      - open_modal
+      - scroll_to_heading
+      - set_theme
+    max_tool_steps: 3
+    site_faq: ""
 
 # 邮件通道（腾讯云 SES）。
 # 后台「邮件」页填的就是这一段；默认凭据全空 + 模板 ID 为 0，

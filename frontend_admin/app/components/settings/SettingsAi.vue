@@ -1,94 +1,93 @@
 <script setup lang="ts">
-import { NAlert, NButton, NDivider, NForm, NFormItem, NInput, NInputNumber, NSpace, NSwitch } from 'naive-ui'
+import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NSwitch } from 'naive-ui'
 import { useRuntimeSectionEditor } from '~/composables/useRuntimeSectionEditor'
-// 必须显式 import：components/ 下的子目录会带路径前缀注册成 `SettingsAiProviderList`，
-// 模板里写 `<AiProviderList />` 解析不到（不报错、不渲染，整块 UI 静默消失）。
-import AiProviderList from '~/components/settings/AiProviderList.vue'
 
-// 归属切片 `ai.assistant`：读-改-写只覆盖浮窗与额度字段，保留 `ai.enable`（站点基础页）与 `scene_skills`。
-const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor('ai.assistant', {
-  loadErrorMessage: 'AI 配置加载失败',
-  saveSuccessMessage: 'AI 助手配置已保存',
+const quickPromptsText = ref('')
+
+// 归属切片 `ai.basics`：管理 AI 总闸与右下角助手浮窗外观（含全局快捷问句），
+// 读-改-写不会覆盖 `ai.routing`（模型档位/场景路由）、`ai.quotas`（额度/并发）与 `scene_skills`。
+const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor('ai.basics', {
+  loadErrorMessage: 'AI 基础配置加载失败',
+  saveSuccessMessage: 'AI 基础与外观配置已保存',
+  hydrate(raw) {
+    return {
+      ...raw,
+      quick_prompts: Array.isArray(raw.quick_prompts) ? [...raw.quick_prompts] : [],
+    }
+  },
+  onLoad(data) {
+    quickPromptsText.value = (data.quick_prompts ?? []).join('\n')
+  },
+  prepare(draft) {
+    const prompts = quickPromptsText.value
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(Boolean)
+    return {
+      ...draft,
+      quick_prompts: prompts,
+    }
+  },
 })
 </script>
 
 <template>
   <div class="admin-settings-panel">
     <NAlert type="info" :bordered="false" class="mb-4">
-      这里管的是<strong>读者站右下角那个 AI 助手浮窗</strong>：要不要出现、叫什么、长什么样。
-      <strong>AI 总闸</strong>（服务端能不能调模型）已迁到「站点基础」页 —— 它管评分、
-      合规判定、摘要、搜索向量，与浮窗是两个独立决定：关掉浮窗不影响 AI 能力，反之亦然。
-      下方「模型配置」里<strong>启用</strong>的那一条决定实际用哪家模型。
+      这里集中管理<strong>AI 总闸</strong>与<strong>读者站右下角 AI 助手浮窗</strong>外观。
+      模型配置池、模型档位与场景路由在「模型与路由」子页；每日额度与并发策略在「额度与策略」子页。
     </NAlert>
 
     <NForm v-if="loaded" label-placement="top" :disabled="loading">
-      <NFormItem label="显示右下角 AI 助手浮窗">
-        <NSwitch v-model:value="config.assistant_enabled" />
-      </NFormItem>
-      <NAlert type="info" :bordered="false" class="mb-4">
-        关掉只是让浮窗不出现：后端 AI 能力（评分 / 合规判定 / 摘要 / 搜索向量）
-        完全不受影响。要停掉它们请去「站点基础」关 AI 总闸。
-      </NAlert>
-      <NFormItem label="助手昵称">
-        <NInput v-model:value="config.nickname" class="admin-field--key" />
-      </NFormItem>
-      <NFormItem label="助手头像 URL">
-        <NInput v-model:value="config.avatar" class="admin-field--url" />
-      </NFormItem>
-      <NFormItem label="助手简介">
-        <NInput v-model:value="config.abstract" class="admin-field--long" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" />
-      </NFormItem>
-      <NSpace :size="12" class="w-full">
-        <NFormItem label="请求超时（秒）">
-          <NInputNumber v-model:value="config.timeout_sec" class="admin-field--number" :min="1" :max="600" />
+      <NCard class="admin-card mb-4" title="AI 总闸" size="small">
+        <NFormItem label="启用 AI 能力（服务端可调用模型）">
+          <NSwitch v-model:value="config.enable" />
         </NFormItem>
-        <NFormItem label="最大输入字符">
-          <NInputNumber v-model:value="config.max_input_chars" class="admin-field--number" :min="100" />
-        </NFormItem>
-        <NFormItem label="采样温度">
-          <NInputNumber v-model:value="config.temperature" class="admin-field--number" :min="0" :max="2" :step="0.1" />
-        </NFormItem>
-      </NSpace>
+        <NAlert type="info" :bordered="false" class="mb-3">
+          关掉之后服务端<strong>不再调用任何模型</strong>：文章质量评分、AI 合规判定、
+          摘要元信息、润色诊断与站内搜索问答全部不可用。右下角浮窗由下方独立开关控制，两者不联动。
+        </NAlert>
+        <NAlert v-if="!config.enable" type="warning" :bordered="false">
+          AI 总闸已关闭。此时「文章审核设置」里的质量闸门与 AI 合规判定均失去判据：
+          闸门保存会被拒绝，合规判定会走「AI 不可用落点」。
+        </NAlert>
+      </NCard>
 
-      <!-- 每日额度按场景分设（ADR-0028）：一次 30 秒的评分和一次两行的改写
-           成本差两个数量级，共用一个预算只会让运营在无感的地方先撞墙。
-           0 表示不限；负数与超过 9999 的值保存时会被拒绝。 -->
-      <NDivider />
-      <NAlert type="info" :bordered="false" class="mb-4">
-        每人每自然日的调用上限，<strong>0 表示不限</strong>。计量口径是「一次模型调用算一次」，
-        唯一例外是评分：一次评分动作只算一次（长文按段落分块，内部多次调用不重复扣）。
-        AI 搜索一次问答会各消耗「改写」与「作答」各一次；管理员不受这些上限约束。
-      </NAlert>
-      <NSpace :size="12" class="w-full">
-        <NFormItem label="评分（投稿闸门 / 主动重评）">
-          <NInputNumber v-model:value="config.daily_limits.scoring" class="admin-field--number" :min="0" :max="9999" />
+      <NCard class="admin-card mb-4" title="右下角助手浮窗与外观" size="small">
+        <NFormItem label="显示右下角 AI 助手浮窗">
+          <NSwitch v-model:value="config.assistant_enabled" />
         </NFormItem>
-        <NFormItem label="元信息（标题/摘要/标签）">
-          <NInputNumber v-model:value="config.daily_limits.metainfo" class="admin-field--number" :min="0" :max="9999" />
+        <NAlert type="info" :bordered="false" class="mb-4">
+          关掉只是让读者站浮窗不出现：后端 AI 能力（评分 / 合规判定 / 元信息 / 润色）完全不受影响。
+        </NAlert>
+        <NFormItem label="助手昵称">
+          <NInput v-model:value="config.nickname" class="admin-field--key" />
         </NFormItem>
-        <NFormItem label="改写（选区改写）">
-          <NInputNumber v-model:value="config.daily_limits.overwrite" class="admin-field--number" :min="0" :max="9999" />
+        <NFormItem label="助手头像 URL">
+          <NInput v-model:value="config.avatar" class="admin-field--url" />
         </NFormItem>
-        <NFormItem label="诊断（选区诊断）">
-          <NInputNumber v-model:value="config.daily_limits.diagnose" class="admin-field--number" :min="0" :max="9999" />
+        <NFormItem label="助手简介">
+          <NInput
+            v-model:value="config.abstract"
+            class="admin-field--long"
+            type="textarea"
+            :autosize="{ minRows: 2, maxRows: 4 }"
+          />
         </NFormItem>
-        <NFormItem label="搜索改写（检索意图）">
-          <NInputNumber v-model:value="config.daily_limits.search_rewrite" class="admin-field--number" :min="0" :max="9999" />
+        <NFormItem label="全局空态快捷问句（每行 1 条，最多 6 条，每条 ≤ 60 字；留空使用默认问句）">
+          <NInput
+            v-model:value="quickPromptsText"
+            class="admin-field--long"
+            data-role="ai-quick-prompts"
+            type="textarea"
+            :autosize="{ minRows: 3, maxRows: 6 }"
+            placeholder="例如：&#10;帮我找几篇讲 Go 并发的文章&#10;站内有哪些高赞的 Nuxt 笔记？"
+          />
         </NFormItem>
-        <NFormItem label="搜索作答（检索结果回答）">
-          <NInputNumber v-model:value="config.daily_limits.search_answer" class="admin-field--number" :min="0" :max="9999" />
-        </NFormItem>
-        <NFormItem label="合规判定（异步机审）">
-          <NInputNumber v-model:value="config.daily_limits.moderation" class="admin-field--number" :min="0" :max="9999" />
-        </NFormItem>
-      </NSpace>
+      </NCard>
 
-      <NButton type="primary" :loading="saving" @click="save">保存 AI 助手配置</NButton>
+      <NButton type="primary" :loading="saving" @click="save">保存基础与外观配置</NButton>
     </NForm>
     <div v-else class="admin-empty">{{ loading ? '配置加载中' : '配置加载失败，刷新页面重试' }}</div>
-
-    <NDivider />
-
-    <AiProviderList />
   </div>
 </template>

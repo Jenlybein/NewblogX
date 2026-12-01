@@ -41,6 +41,7 @@ type AIInfo struct {
 	Nickname         string
 	Avatar           string
 	Abstract         string
+	QuickPrompts     []string
 }
 
 // LoginCapabilities 是读者站「能用哪些登录方式 + 哪些入口要图形验证码」的公开快照。
@@ -78,8 +79,9 @@ type Service struct {
 	runtime RuntimeConfig
 	version string
 	qqURL   func() string
-	logger  Logger
-	aiReady func() bool
+	logger           Logger
+	aiReady          func() bool
+	aiProviderExists func(id string) bool
 
 	// contentFilterChanged 在词表段保存成功后被调用，用来按新词表重建过滤引擎。
 	//
@@ -162,6 +164,7 @@ func (s *Service) PublicAI() AIInfo {
 		Nickname:         ai.Nickname,
 		Avatar:           ai.Avatar,
 		Abstract:         ai.Abstract,
+		QuickPrompts:     config.NormalizeAIQuickPrompts(ai.QuickPrompts),
 	}
 }
 
@@ -208,10 +211,15 @@ func (s *Service) AdminSite() conf.Site { return s.PublicSite() }
 
 // AdminAI 返回管理端的 AI 配置。
 //
-// 这一段只剩站点级设置（总闸、展示信息、输入限制）：模型密钥与接口地址已经
-// 搬到 ai_provider_models 表，由 AI 模块自己的接口管理并做遮蔽。
-// 所以这里不再需要"遮蔽 + 占位符回滚"那一套。
-func (s *Service) AdminAI() conf.AI { return s.snapshot().AI }
+// 这一段只剩站点级设置（总闸、展示信息、输入限制、档位与路由）：模型密钥与接口地址
+// 已经搬到 ai_provider_models 表，由 AI 模块自己的接口管理并做遮蔽。
+func (s *Service) AdminAI() conf.AI { return normalizeAdminAI(s.snapshot().AI) }
+
+// SetAIProviderChecker 注入「模型配置 ID 是否存在」的现读校验闭包。
+// 装配层把 ProviderService.ByID 接进来，避免 site 模块直接依赖 ai 模块（R11）。
+func (s *Service) SetAIProviderChecker(fn func(id string) bool) {
+	s.aiProviderExists = fn
+}
 
 // UpdateSite 覆盖站点配置。
 //
@@ -331,10 +339,11 @@ func (s *Service) UpdateAI(ai conf.AI) error {
 		return apperr.New(apperr.CodeSiteConfigMissing)
 	}
 	return s.runtime.Mutate([]config.SectionName{config.SectionAI}, func(cfg *config.RuntimeConfig) error {
-		if err := validateAIDailyLimits(ai.DailyLimits); err != nil {
+		normalized, err := normalizeAndValidateAI(cfg.AI, ai, s.aiProviderExists)
+		if err != nil {
 			return err
 		}
-		cfg.AI = ai
+		cfg.AI = normalized
 		return nil
 	})
 }
@@ -352,6 +361,7 @@ func validateAIDailyLimits(limits conf.DailyLimits) error {
 		{"search_rewrite", limits.SearchRewrite},
 		{"search_answer", limits.SearchAnswer},
 		{"moderation", limits.Moderation},
+		{"agent_chat", limits.AgentChat},
 	}
 	for _, f := range fields {
 		if f.value < 0 || f.value > config.MaxAIDailyLimit {

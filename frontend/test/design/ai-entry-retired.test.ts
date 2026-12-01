@@ -72,24 +72,28 @@ describe("旧 AI 入口已退场（票 #10）", () => {
     expect(leftovers.map((file) => relative(appDir, file))).toEqual([]);
   });
 
-  it("AI 入口收敛到捏捏：布局同时挂角色与面板，且两者共享同一实例", () => {
-    const layout = read("layouts/default.vue");
+  it("AI 入口收敛到捏捏：应用根壳层（app.vue）同时挂角色与面板，且两者共享同一实例", () => {
+    const rootShell = read("app.vue");
+    const defaultLayout = read("layouts/default.vue");
 
-    expect(layout).toContain("JellyLauncher");
-    expect(layout).toContain("JellyAiPanel");
+    expect(rootShell).toContain("JellyLauncher");
+    expect(rootShell).toContain("JellyAiPanel");
     // 面板与角色必须吃同一份实例（谁也别自己 new）。
-    expect(layout).toMatch(/:assistant="jellyAssistant"/u);
-    expect(layout).not.toMatch(/useJellyAssistant\(\)/u);
+    expect(rootShell).toMatch(/:assistant="jellyAssistant"/u);
+    expect(rootShell).not.toMatch(/useJellyAssistant\(\)/u);
+    // 已经上移至根壳层，default.vue 不再重复挂载（跨布局跳页不断流）。
+    expect(defaultLayout).not.toContain("JellyLauncher");
+    expect(defaultLayout).not.toContain("JellyAiPanel");
   });
 
   it("AnimatePresence 退场有客户端挂载守卫（SSR 不会把面板内联成 opacity:0）", () => {
     const panel = read("components/jelly/JellyAiPanel.vue");
-    const layout = read("layouts/default.vue");
+    const rootShell = read("app.vue");
 
     expect(panel).toContain("AnimatePresence");
     // 挂载后才渲染动画容器：SSR 阶段不产出 initial 内联样式（#3 报告踩过的坑）。
     expect(panel).toMatch(/<AnimatePresence v-if="hydrated">/u);
-    // 布局侧再包一层 ClientOnly 双保险。
-    expect(layout).toMatch(/<ClientOnly>[\s\S]*JellyAiPanel[\s\S]*<\/ClientOnly>/u);
+    // 根壳层再包一层 ClientOnly 双保险。
+    expect(rootShell).toMatch(/<ClientOnly>[\s\S]*JellyAiPanel[\s\S]*<\/ClientOnly>/u);
   });
 });

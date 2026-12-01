@@ -84,3 +84,8 @@ func (u *CallUsage) mergeMessage(msg *schema.Message) {
 	}
 	u.merge(msg.ResponseMeta.Usage)
 }
+
+// MergeMessage 供内部编排子包（如 eino Graph）在直接消费 ToolCallingChatModel 响应时汇总 token 与缓存命中用量。
+func (u *CallUsage) MergeMessage(msg *schema.Message) {
+	u.mergeMessage(msg)
+}

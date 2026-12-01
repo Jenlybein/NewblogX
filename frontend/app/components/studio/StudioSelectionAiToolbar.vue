@@ -48,7 +48,8 @@ const actions: Array<{ key: StudioAiAction; label: string }> = [
  * 悬浮控件用薄玻璃：材料（填充/模糊/边缘/噪点）来自 .glass-thin，这里只留布局。 */
 .studio-selection-ai-toolbar {
   position: fixed;
-  z-index: 34;
+  /* 高于捏捏面板(39)与角色(40)，确保写作页划词工具栏不被遮挡；低于收起把手(50)与弹窗(60)。 */
+  z-index: 45;
   display: inline-flex;
   align-items: center;
   gap: 8px;

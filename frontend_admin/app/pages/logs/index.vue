@@ -152,13 +152,20 @@ const columnsByKind: Record<LogKind, DataTableColumns<LogRow>> = {
       render: row => `${text(row, 'vendor') || '-'} / ${text(row, 'model') || '-'}`,
     },
     {
-      title: 'Token（提示/补全/合计）',
+      title: 'Token（提示/缓存/补全/合计）',
       key: 'total_tokens',
-      width: 200,
+      width: 240,
       // 上游没回用量时显示 "-" 而不是 0：0 会被读成"这个模型不要钱"。
-      render: row => (Number(row.usage_available) === 1
-        ? `${text(row, 'prompt_tokens')} / ${text(row, 'completion_tokens')} / ${text(row, 'total_tokens')}`
-        : '-'),
+      render: (row) => {
+        if (Number(row.usage_available) !== 1) return '-'
+        const prompt = text(row, 'prompt_tokens') || '0'
+        const cached = text(row, 'cached_tokens') || '0'
+        const completion = text(row, 'completion_tokens') || '0'
+        const total = text(row, 'total_tokens') || '0'
+        const reasoning = Number(row.reasoning_tokens) || 0
+        const tip = `提示 ${prompt} · 缓存命中 ${cached} · 补全 ${completion}${reasoning > 0 ? ` · 思考 ${reasoning}` : ''} · 合计 ${total}`
+        return h('span', { title: tip, class: 'tabular-nums' }, `${prompt} / ${cached} / ${completion} / ${total}`)
+      },
     },
     { title: '耗时(ms)', key: 'latency_ms', width: 100 },
     {

@@ -189,14 +189,18 @@ func Fail(err error, c *gin.Context) {
 			}
 		}
 	}
-	data := map[string]any{}
+	if hasCode {
+		// 通过响应头透出稳定的领域错误码，同时保持失败载荷 data 恒为空对象 `{}`
+		//（见 #285 错误协议契约），避免前端再按中文文案关键词做分支判断。
+		c.Header("X-Error-Code", string(code))
+	}
 
 	switch protocol {
 	case apperr.ProtocolValidation:
-		Response{Code: FailValidCode, Data: data, Msg: msg}.Json(c)
+		Response{Code: FailValidCode, Data: map[string]any{}, Msg: msg}.Json(c)
 	case apperr.ProtocolAuth:
-		Response{Code: FailAuthCode, Data: data, Msg: msg}.Json(c)
+		Response{Code: FailAuthCode, Data: map[string]any{}, Msg: msg}.Json(c)
 	default:
-		Response{Code: FailServiceCode, Data: data, Msg: msg}.Json(c)
+		Response{Code: FailServiceCode, Data: map[string]any{}, Msg: msg}.Json(c)
 	}
 }

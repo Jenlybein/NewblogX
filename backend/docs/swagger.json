@@ -1,6 +1,63 @@
 {
     "components": {
         "schemas": {
+            "conf.AIAgentConfig": {
+                "properties": {
+                    "client_actions_enabled": {
+                        "type": "boolean"
+                    },
+                    "companion_enabled": {
+                        "type": "boolean"
+                    },
+                    "enabled_client_actions": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "enabled_tools": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "explore_enabled": {
+                        "type": "boolean"
+                    },
+                    "faq_enabled": {
+                        "type": "boolean"
+                    },
+                    "max_tool_steps": {
+                        "type": "integer"
+                    },
+                    "site_faq": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "conf.AIProfile": {
+                "properties": {
+                    "effort": {
+                        "type": "string"
+                    },
+                    "fallback_provider_id": {
+                        "type": "string"
+                    },
+                    "label": {
+                        "type": "string"
+                    },
+                    "provider_id": {
+                        "type": "string"
+                    },
+                    "temperature": {
+                        "type": "number"
+                    }
+                },
+                "type": "object"
+            },
             "conf.Charm": {
                 "properties": {
                     "damping": {
@@ -156,6 +213,9 @@
             },
             "conf.DailyLimits": {
                 "properties": {
+                    "agent_chat": {
+                        "type": "integer"
+                    },
                     "diagnose": {
                         "type": "integer"
                     },
@@ -224,6 +284,78 @@
                     },
                     "request_id_equals_trace_id": {
                         "type": "boolean"
+                    }
+                },
+                "type": "object"
+            },
+            "internal_ai_adapter_http.AgentMessage": {
+                "properties": {
+                    "content": {
+                        "maxLength": 8000,
+                        "type": "string"
+                    },
+                    "role": {
+                        "enum": [
+                            "user",
+                            "assistant"
+                        ],
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "content",
+                    "role"
+                ],
+                "type": "object"
+            },
+            "internal_ai_adapter_http.AgentPageContext": {
+                "properties": {
+                    "article_id": {
+                        "type": "string"
+                    },
+                    "kind": {
+                        "maxLength": 32,
+                        "type": "string"
+                    },
+                    "selected_text": {
+                        "maxLength": 4000,
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "internal_ai_adapter_http.AgentRunCreateRequest": {
+                "properties": {
+                    "intent_hint": {
+                        "maxLength": 64,
+                        "type": "string"
+                    },
+                    "messages": {
+                        "items": {
+                            "$ref": "#/components/schemas/internal_ai_adapter_http.AgentMessage"
+                        },
+                        "maxItems": 30,
+                        "minItems": 1,
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "page_context": {
+                        "$ref": "#/components/schemas/internal_ai_adapter_http.AgentPageContext"
+                    },
+                    "scope": {
+                        "maxLength": 64,
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "messages"
+                ],
+                "type": "object"
+            },
+            "internal_ai_adapter_http.AgentRunCreateResponse": {
+                "properties": {
+                    "run_id": {
+                        "type": "string"
                     }
                 },
                 "type": "object"
@@ -4141,6 +4273,13 @@
                     },
                     "nickname": {
                         "type": "string"
+                    },
+                    "quick_prompts": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
                     }
                 },
                 "type": "object"
@@ -4571,6 +4710,10 @@
                     "abstract": {
                         "type": "string"
                     },
+                    "agent": {
+                        "$ref": "#/components/schemas/conf.AIAgentConfig",
+                        "description": "Agent 是全站智能体的能力开关、只读工具白名单、最大工具步数与站点客服 FAQ（#538）。\n直接落进 runtime_config_models 的 ai 段 JSON，零 DDL、热更新立即可用。"
+                    },
                     "assistant_enabled": {
                         "description": "AssistantEnabled 是「右下角 AI 助手浮窗」开关（默认 true）。\n\n只管读者站右下角那个浮窗要不要出现；关掉它不影响任何后端 AI 能力\n（评分、合规判定照旧跑）。读者站通过 GET /api/site/ai_info 读它。",
                         "type": "boolean"
@@ -4586,11 +4729,37 @@
                         "description": "Enable 是「AI 总闸」：**服务端能不能调模型**。\n\n它管的是能力本身 —— 评分、合规判定、摘要、搜索向量、图片审核全部经过\nllm 层的前置检查（internal/ai/llm.go 的 Ready），关掉之后这些能力一律不可用。\n\n2026-11-28 语义澄清：它**不再**表示\"右下角要不要显示 AI 助手\"。那个是\nAssistantEnabled。两个开关各管一层：一个是能力、一个是入口，互不改值。\n\nUI 位置同时从「站点配置 → AI 助手」迁到「站点配置 → 站点」：它管的是全站能力，\n放在某个功能的设置页里会让人以为只影响那个功能。",
                         "type": "boolean"
                     },
+                    "max_concurrent_runs": {
+                        "description": "MaxConcurrentRuns 是全站同时运行中的 AI 智能体任务上限（供并发闸门使用，默认 20）。",
+                        "type": "integer"
+                    },
                     "max_input_chars": {
                         "type": "integer"
                     },
                     "nickname": {
                         "type": "string"
+                    },
+                    "profiles": {
+                        "additionalProperties": {
+                            "$ref": "#/components/schemas/conf.AIProfile"
+                        },
+                        "description": "Profiles 是三层模型路由的中间层「模型档位」（#535）。\n内置不可删除的 \"default\" 档位；管理员可按需新增 fast / strong 等自定义档位。",
+                        "type": "object"
+                    },
+                    "quick_prompts": {
+                        "description": "QuickPrompts 是读者站 AI 助手全局空态下的可配置快捷问句（最多 6 条，每条不超过 60 字；留空时前端回落默认问句）。",
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "scene_routes": {
+                        "additionalProperties": {
+                            "type": "string"
+                        },
+                        "description": "SceneRoutes 是「业务场景 → 模型档位」路由表（#535）。\n未配置或指向不存在档位的场景自动回落到 \"default\"。",
+                        "type": "object"
                     },
                     "scene_skills": {
                         "additionalProperties": {
@@ -4616,6 +4785,10 @@
                     "abstract": {
                         "type": "string"
                     },
+                    "agent": {
+                        "$ref": "#/components/schemas/conf.AIAgentConfig",
+                        "description": "Agent 是全站智能体的能力开关、只读工具白名单、最大工具步数与站点客服 FAQ（#538）。\n直接落进 runtime_config_models 的 ai 段 JSON，零 DDL、热更新立即可用。"
+                    },
                     "assistant_enabled": {
                         "description": "AssistantEnabled 是「右下角 AI 助手浮窗」开关（默认 true）。\n\n只管读者站右下角那个浮窗要不要出现；关掉它不影响任何后端 AI 能力\n（评分、合规判定照旧跑）。读者站通过 GET /api/site/ai_info 读它。",
                         "type": "boolean"
@@ -4631,11 +4804,37 @@
                         "description": "Enable 是「AI 总闸」：**服务端能不能调模型**。\n\n它管的是能力本身 —— 评分、合规判定、摘要、搜索向量、图片审核全部经过\nllm 层的前置检查（internal/ai/llm.go 的 Ready），关掉之后这些能力一律不可用。\n\n2026-11-28 语义澄清：它**不再**表示\"右下角要不要显示 AI 助手\"。那个是\nAssistantEnabled。两个开关各管一层：一个是能力、一个是入口，互不改值。\n\nUI 位置同时从「站点配置 → AI 助手」迁到「站点配置 → 站点」：它管的是全站能力，\n放在某个功能的设置页里会让人以为只影响那个功能。",
                         "type": "boolean"
                     },
+                    "max_concurrent_runs": {
+                        "description": "MaxConcurrentRuns 是全站同时运行中的 AI 智能体任务上限（供并发闸门使用，默认 20）。",
+                        "type": "integer"
+                    },
                     "max_input_chars": {
                         "type": "integer"
                     },
                     "nickname": {
                         "type": "string"
+                    },
+                    "profiles": {
+                        "additionalProperties": {
+                            "$ref": "#/components/schemas/conf.AIProfile"
+                        },
+                        "description": "Profiles 是三层模型路由的中间层「模型档位」（#535）。\n内置不可删除的 \"default\" 档位；管理员可按需新增 fast / strong 等自定义档位。",
+                        "type": "object"
+                    },
+                    "quick_prompts": {
+                        "description": "QuickPrompts 是读者站 AI 助手全局空态下的可配置快捷问句（最多 6 条，每条不超过 60 字；留空时前端回落默认问句）。",
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "scene_routes": {
+                        "additionalProperties": {
+                            "type": "string"
+                        },
+                        "description": "SceneRoutes 是「业务场景 → 模型档位」路由表（#535）。\n未配置或指向不存在档位的场景自动回落到 \"default\"。",
+                        "type": "object"
                     },
                     "scene_skills": {
                         "additionalProperties": {
@@ -6192,6 +6391,9 @@
                         "description": "Bucket 与 ClickHouse 的分桶键同构（2026-10-29 13:00:00），便于直接对账。",
                         "type": "string"
                     },
+                    "cached_tokens": {
+                        "type": "integer"
+                    },
                     "calls": {
                         "type": "integer"
                     },
@@ -6219,6 +6421,9 @@
                     "available": {
                         "description": "Available=false 表示日志库没启用，前端应显示空态而不是一条零线。",
                         "type": "boolean"
+                    },
+                    "cached_tokens": {
+                        "type": "integer"
                     },
                     "calls": {
                         "type": "integer"
@@ -6947,6 +7152,20 @@
                 "type": "object"
             },
             "myblogx_internal_kernel.EmptyData": {
+                "type": "object"
+            },
+            "myblogx_internal_kernel.Envelope-internal_ai_adapter_http_AgentRunCreateResponse": {
+                "properties": {
+                    "code": {
+                        "type": "integer"
+                    },
+                    "data": {
+                        "$ref": "#/components/schemas/internal_ai_adapter_http.AgentRunCreateResponse"
+                    },
+                    "msg": {
+                        "type": "string"
+                    }
+                },
                 "type": "object"
             },
             "myblogx_internal_kernel.Envelope-internal_ai_adapter_http_MetaInfoResponse": {
@@ -9520,6 +9739,124 @@
         "url": ""
     },
     "paths": {
+        "/ai/agent/runs": {
+            "post": {
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/internal_ai_adapter_http.AgentRunCreateRequest",
+                                "summary": "body",
+                                "description": "对话请求体"
+                            }
+                        }
+                    },
+                    "description": "对话请求体",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/myblogx_internal_kernel.Envelope-internal_ai_adapter_http_AgentRunCreateResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "创建智能体对话运行态",
+                "tags": [
+                    "ai"
+                ]
+            }
+        },
+        "/ai/agent/runs/{id}/cancel": {
+            "post": {
+                "parameters": [
+                    {
+                        "description": "运行态 ID",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/myblogx_internal_kernel.Envelope-myblogx_internal_kernel_EmptyData"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "取消智能体运行态",
+                "tags": [
+                    "ai"
+                ]
+            }
+        },
+        "/ai/agent/runs/{id}/stream": {
+            "get": {
+                "parameters": [
+                    {
+                        "description": "运行态 ID",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "断点游标（Redis Stream ID）",
+                        "in": "query",
+                        "name": "after",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "text/event-stream": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        },
+                        "description": "SSE 事件流"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "订阅智能体运行态 SSE 事件流",
+                "tags": [
+                    "ai"
+                ]
+            }
+        },
         "/ai/diagnose": {
             "post": {
                 "requestBody": {

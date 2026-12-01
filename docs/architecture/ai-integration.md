@@ -1,14 +1,12 @@
-# AI 接入与模型配置（2026-10-29 定稿）
+# AI 接入与模型配置
 
-> **这份文档是什么**：模型调用从自研 HTTP 客户端换成 CloudWeGo eino 的经过，以及
-> "模型配置列表"这套设计的取舍——为什么存成表、为什么供应商元数据在后端、
-> 为什么有的供应商不能用自己的 SDK。
+> **这份文档是什么**：底层 8 家大模型供应商经 CloudWeGo `eino` 接入、`ai_provider_models` 模型配置池、三层开关与每日额度、密钥遮蔽以及 ClickHouse Token 审计的现行架构。
 >
 > **什么时候翻它**：
 > - 要加一个新供应商 → §四 的映射表 + §三 的元数据
-> - 调用报"还没有启用的模型配置" → §五 两层开关
-> - 想给 AI 加工具调用 / 多步编排 → §七 说明现在的边界
-> - 部署后 AI 不可用 → §八 第 2 步（新表不会被自动创建）
+> - 调用报「还没有启用的模型配置」→ §五 三层开关与路由
+> - 查阅三层模型路由、全站智能体 `eino` Graph 编排、只读工具与 5 分钟续传 → 见 [`ai-agent-design.md`](./ai-agent-design.md) 与 [ADR-0038](../adr/0038-ai-agent-multi-model-routing-and-resumable-runs.md)
+> - 部署后 AI 不可用 → §九 第 2 步（新表不会被自动创建）
 
 ---
 
@@ -25,7 +23,7 @@
 | 各家协议差异 | 每家的报文/鉴权/字段名都要手写 | eino-ext 的组件各自适配，本包只做配置映射 |
 | 报文解析 | 手写 SSE 扫描 + `[DONE]` 处理 | 组件内部消化，对外是 `StreamReader.Recv()` |
 | 新增供应商 | 复制一份 HTTP + 解析代码 | 在 `factory.go` 加一个 `case` |
-| 工具调用 / 编排 | 没有 | eino 有现成的 `ToolCallingChatModel`，暂未使用 |
+| 工具调用 / 编排 | 没有 | 通过 `Factory.ToolCallingChatModel` 与 `eino` `compose.Graph` 支撑全站智能体与有界只读工具循环（见 [`ai-agent-design.md`](./ai-agent-design.md)） |
 
 **没有改动的地方**（这也是能一次改完的原因）：全仓只有 `platform/llm` 真正发 HTTP，
 业务 6 个子包与 HTTP 层都经由 `internal/ai/llm.go` 的 `Chat` / `ChatStream` 两个函数。
@@ -36,14 +34,14 @@
 ## 二、调用链
 
 ```
-业务子包（metainfo / diagnose / overwrite / scoring / search）
-    │  ai.Chat(ctx, conf.AI, msgs)
+业务子包（metainfo / diagnose / overwrite / scoring / search / moderation）或全站智能体（agent/graph_runner）
+    │  ai.Chat / ai.ChatStream（或 GraphRunner 经 ai.ResolveRoute + ModelFactory.ToolCallingChatModel）
     ▼
-internal/ai/llm.go          取 conf.AI.Active → 映射成 llm.ProviderSpec
+internal/ai/routing.go      三层模型路由：Scene → Profile（档位）→ Provider（主/备 ProviderSpec）
     ▼
-platform/llm/chat.go        Generate / Stream + 重试 + 错误码 + channel 契约
+platform/llm/chat.go        ChatDetailedWithFallback / ChatStreamDetailedWithFallback + 重试 + 主备自动降级
     ▼
-platform/llm/factory.go     按 vendor 分发到 eino 组件，按配置指纹缓存
+platform/llm/factory.go     按 vendor 分发到 eino 组件（ChatModel / ToolCallingChatModel），按配置指纹缓存
     ▼
 eino-ext 组件               openai / claude / gemini / ark / deepseek / qwen
 ```
@@ -77,9 +75,7 @@ gemini 要 project、qianfan 有自己的网关。而项目的 `-db` 只执行
 `WHERE enabled = 1` 要查的东西。把常用字段放进列，能让"这是哪家的哪个模型"
 直接用 SQL 看到，不必解 JSON。
 
-**启用唯一性靠服务层事务**：`SetEnabled` 在同一个事务里"先把所有行置 0、再把目标置 1"。
-不是数据库约束——并发两条同时启用理论上可能都成功，概率极低；要做强约束得加
-生成列 + UNIQUE，与零 DDL 冲突，暂不做。
+**模型配置池与兼容兜底**：`ai_provider_models` 现作为多实例可用模型池（`Provider` Pool），供三层模型路由（`ai.profiles` / `ai.scene_routes`，零 DDL 存于 `runtime_config_models` 的 `ai` 段）按 `provider_id` 引用；被任意档位（主或备）引用的配置拒绝删除并返回 `ai.provider_in_use`。`enabled=1` 仍经服务层事务维持单行启用，仅作 `profiles.default.provider_id` 尚未显式绑定时的老数据兼容兜底（详见 [ADR-0038](../adr/0038-ai-agent-multi-model-routing-and-resumable-runs.md)）。
 
 ---
 
@@ -108,21 +104,18 @@ AK/SK 写进去之后所有 `NewChatModel` 共用——在这套"多条配置并
 
 ---
 
-## 五、三层开关
+## 五、三层开关与限额
 
-| 层 | 在哪 | 关掉之后 |
+| 层 | 在哪 | 关掉/超限之后 |
 | --- | --- | --- |
-| 站点总闸 `ai.enable` | runtime_config 的 `ai` 段 | 整站 AI 不可用，即使有启用的模型配置 |
-| 条目 `enabled` | `ai_provider_models` 表 | 站内 AI 报「还没有启用的模型配置」 |
-| 每人每日额度 `ai.daily_limits` | runtime_config 的 `ai` 段（七个场景各一个数字） | 该场景当天额度用尽 → `ai.daily_limit_exceeded`（明天再来，不是整站故障） |
+| 站点总闸 `ai.enable` | runtime_config 的 `ai` 段（后台「AI 助手 → 基础与外观」） | 整站服务端不再调用任何模型，即使有可用模型配置 |
+| 右下角浮窗 `ai.assistant_enabled` | runtime_config 的 `ai` 段（同页，与总闸解耦） | 读者站不渲染捏捏浮窗，不影响评分/合规等后端能力 |
+| 路由可用模型 | `ai.profiles` / `ai.scene_routes` → `ai_provider_models` | 目标场景解析不到有效实例 → `ai.provider_missing` |
+| 每人每日额度 `ai.daily_limits` | runtime_config 的 `ai` 段（后台「AI 助手 → 额度与策略」，八项场景各一个数字） | 该场景当天额度用尽 → `ai.daily_limit_exceeded`（明天再来，不是整站故障） |
 
-前两层分开是有意的：想临时关掉 AI（比如费用失控）不该丢掉已配好的密钥与模型。
-后台把三者的区别写在提示里，否则用户会以为是同一个开关。
+前几层分开是有意的：想临时关掉整站 AI 或只隐藏读者端浮窗，都不应丢掉已配好的密钥、档位与路由。
 
-第三层（ADR-0028）不是"再关一个开关"，而是**按场景的用量上限**：一次 30 秒的
-投稿评分和一次两行的选区改写成本差两个数量级，共用一个预算只会让运营在对成本
-无感的地方先撞墙。计量单位是一次出站调用，唯一例外是评分——一次评分动作只算
-一次（长文按段落分块，内部多次调用不重复扣）。
+每人每日额度（[ADR-0028](../adr/0028-ai-daily-quota.md)）按场景管控成本，包含 `scoring` / `metainfo` / `overwrite` / `diagnose` / `search_rewrite` / `search_answer` / `moderation` / `agent_chat` 共八项。默认计量单位是一次出站调用；两类多步场景按**动作级预扣（`BillingPrecharged`）**计量——一次评分动作（`scoring`）只算一次，一次全站智能体提问（`agent_chat` 与 `article_companion` 共用 `agent_chat` 桶，`agent_router` 随同次预扣）在 `RunManager.CreateRun` 入口只扣一次。
 
 ## 六、评分场景：口径在 skill、底线在代码
 
@@ -158,31 +151,25 @@ AK/SK 写进去之后所有 `NewChatModel` 共用——在这套"多条配置并
 
 ---
 
-## 八、现在的边界（没做的部分）
+## 八、现行实现边界
 
-- **只有"一问一答"**：`Generate` / `Stream`，没有工具调用、没有多步编排、
-  没有多模型路由与降级。eino 的 `ToolCallingChatModel` 与 graph 编排都还没用上，
-  要做"AI 能查文章、能写草稿"那类功能时才是引入它们的时候。
-- **重试是自己写的**：eino 本身不做指数退避，`openai` 组件也没有 `RetryTimes`
-  （`ark` / `qianfan` 有）。所以退避统一放在 `chat.go`，判据是"网络错误或 429/5xx"，
-  4xx 一律不重试——把 401 重试三遍只会让用户多等两轮。
-- **`temperature` / `max_tokens` 是站点级 + 条目级的混合**：温度取站点级
-  （所有场景一致），`max_tokens` 取条目级（同一家不同模型上限不同）。
+- **多模型路由、自动降级与 `eino` Graph 编排已上线**：三层模型路由（`Scene → Profile → Provider`）、主备自动降级（`ChatDetailedWithFallback` / `ChatStreamDetailedWithFallback`）以及基于 `ToolCallingChatModel` + `compose.Graph` 的全站智能体详见 [`ai-agent-design.md`](./ai-agent-design.md) 与 [ADR-0038](../adr/0038-ai-agent-multi-model-routing-and-resumable-runs.md)。
+- **重试与退避在 `platform/llm/chat.go` 统一实现**：判据是「网络错误或 429/5xx」，4xx 一律不重试；流式调用在收到首个有效内容帧前失败可回退至 `fallback_provider_id`，已吐出内容后不重试/不切换。
+- **`temperature` / `effort` / `max_tokens` 分层生效**：档位 `Profile` 可按需覆盖站点级默认 `temperature` 与思考深度 `effort`（`""` / `off` / `low` / `medium` / `high`），`max_tokens` 仍以条目级配置为基准并支持按次上限覆盖（`ChatWithLimit`）。
 
 ---
 
 ## 九、部署要点
 
-1. 常规：`git pull` → `build blogx_server` → `build blogx_admin`
-2. **手动建表**（这一步漏了 AI 就不可用，而且只会在日志里留一行 warning）：
+1. 常规：`git pull` → 串行低内存构建 `blogx_server`、`blogx_web`、`blogx_admin`
+2. **手动建表**（首次引入 `ai_provider_models` 时；新增字段/配置段均零 DDL）：
    ```bash
-   docker exec blogx-server /app/server -f /app/config/settings.yaml -db
+   docker compose exec blogx_server /app/server -f config/settings.yaml -db
    ```
    为什么不能靠自动：`entrypoint.sh` 只在 `runtime_config_models` 缺失时才跑 `-db`，
    而这张表早就在了，所以新表不会被创建。
-3. `up -d blogx_server blogx_admin` → `scripts/verify-deploy.sh`
-4. 后台「AI 助手」页：添加一条配置 → 点「启用」→ 打开「启用 AI 助手」总闸 →
-   用写作页的 AI 改写做一次真实调用
+3. `up -d` → `scripts/verify-deploy.sh`
+4. 后台「站点配置 → AI 助手 → 模型与路由」（`/site/ai/models`）添加模型配置并绑定 `default`（及可选 `fast`）档位，在「基础与外观」（`/site/ai`）打开「启用 AI 能力」总闸，随后验证写作辅助与全站捏捏智能体。
 
 ---
 
@@ -223,9 +210,9 @@ channel：多一条 channel 就多一条"必须有人读"的契约，没人读�
 user_id / request_id / trace_id 在 `adapter/http/handler.go` 的 `callCtx(c)` 打。
 不改 10 个调用点签名，是因为这些信息对业务毫无用途，纯粹给日志看。
 
-7 个场景：`scoring / metainfo / overwrite / diagnose / search_rewrite / search_answer / moderation`。
+10 个场景：`scoring / metainfo / overwrite / diagnose / search_rewrite / search_answer / moderation / agent_chat / article_companion / agent_router`（集中定义在 `internal/ai/callmeta.go`）。
 `EnsureScoreIfMissing` 的 ctx 来自 outbox 中继，所以日志里 `scene=scoring, user_id=0`
-就是"异步补评分"。
+就是"异步补评分"；智能体运行态日志同时带 `cached_tokens` 供核验 KV Cache 命中率。
 
 ### 落到哪
 

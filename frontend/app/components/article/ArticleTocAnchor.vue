@@ -51,7 +51,7 @@ const plotRef = ref<HTMLElement | null>(null);
  * 与侧栏 `position: sticky → static` 的断点保持一致（1024px）：窄屏下侧栏退化为
  * 静态、目录掉到文档底部，此时任何"滚动到可见"都会把整页往下拽。
  */
-const TOC_SIDEBAR_MIN_WIDTH = 1024;
+const TOC_SIDEBAR_MIN_WIDTH = 1101;
 const tocVisible = ref(true);
 let mediaQuery: MediaQueryList | null = null;
 
@@ -231,9 +231,8 @@ onBeforeUnmount(() => {
     :data-toc-pinned="pinnedId ? 'true' : 'false'"
   >
     <div class="article-toc__head">
-      <p class="article-eyebrow"><span class="article-eyebrow__mark" aria-hidden="true" />Contents</p>
       <h2 class="article-toc__title">目录</h2>
-      <span class="article-toc__progress">{{ formatProgressPercent(progressPercent) }}</span>
+      <span class="article-toc__progress tabular-nums">{{ formatProgressPercent(progressPercent) }}</span>
     </div>
 
     <div

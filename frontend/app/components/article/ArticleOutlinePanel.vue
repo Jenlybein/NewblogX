@@ -112,18 +112,28 @@ const { collapsed, toggle } = useOutlineCollapsed(kind, ownerId);
     transform var(--motion-fast) var(--motion-ease);
 }
 
-.article-outline__pager-link:hover {
-  background: var(--color-bg-subtle);
-  border-color: var(--color-line-faint);
+@media (hover: hover) and (pointer: fine) {
+  .article-outline__pager-link:hover {
+    background: var(--color-bg-subtle);
+    border-color: var(--color-line-faint);
+  }
+
+  /* 方向靠位移暗示：上一篇向左退一点，下一篇向右探一点。 */
+  .article-outline__pager-link[data-outline-neighbour="previous"]:hover {
+    transform: translateX(-2px);
+  }
+
+  .article-outline__pager-link[data-outline-neighbour="next"]:hover {
+    transform: translateX(2px);
+  }
+
+  a.article-outline__pager-link:hover .article-outline__pager-title {
+    color: var(--color-link);
+  }
 }
 
-/* 方向靠位移暗示：上一篇向左退一点，下一篇向右探一点。 */
-.article-outline__pager-link[data-outline-neighbour="previous"]:hover {
-  transform: translateX(-2px);
-}
-
-.article-outline__pager-link[data-outline-neighbour="next"]:hover {
-  transform: translateX(2px);
+.article-outline__pager-link:active {
+  transform: scale(0.98);
 }
 
 .article-outline__pager-dir {
@@ -142,10 +152,6 @@ const { collapsed, toggle } = useOutlineCollapsed(kind, ownerId);
   transition: color var(--motion-fast) var(--motion-ease);
 }
 
-a.article-outline__pager-link:hover .article-outline__pager-title {
-  color: var(--color-link);
-}
-
 .article-outline__pager :is(a):focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
@@ -156,7 +162,8 @@ a.article-outline__pager-link:hover .article-outline__pager-title {
     transition: none;
   }
 
-  .article-outline__pager-link:hover {
+  .article-outline__pager-link:hover,
+  .article-outline__pager-link:active {
     transform: none;
   }
 }

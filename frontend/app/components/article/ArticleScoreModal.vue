@@ -4,6 +4,7 @@ import { computed } from "vue";
 import { NButton, NCard, NEmpty, NModal, NProgress, NTag } from "naive-ui";
 import { formatDateTimeLabel } from "~/utils/format";
 import { scoreDimensionLabel } from "~/utils/scoreDimensions";
+import { useMotionPreference } from "~/composables/useMotionPreference";
 import { usePointerSpecular } from "~/composables/usePointerSpecular";
 
 const props = defineProps<{
@@ -24,6 +25,7 @@ const emit = defineEmits<{
 
 // 弹窗是厚玻璃浮层：指针镜面高光由统一 composable 写入 --mx/--my（移动端 / 减少动态关闭）。
 const { handlePointerMove } = usePointerSpecular();
+const { prefersReducedMotion } = useMotionPreference();
 
 // 契约里 dimension.name 是 string（后端是 string，没有枚举约束），
 // 所以 map 用 string 做 key，查不到时用下面的兜底值。
@@ -96,12 +98,12 @@ function resolveIssueAnchor(issue: AiArticleScoringIssue) {
       <div v-else class="article-score-body">
         <section class="article-score-hero">
           <div>
-            <div class="article-score-hero__eyebrow">QUALITY SCORE</div>
-            <div class="article-score-hero__total">{{ totalScoreLabel }}</div>
+            <div class="article-score-hero__eyebrow">综合评分</div>
+            <div class="article-score-hero__total tabular-nums">{{ totalScoreLabel }}</div>
             <div class="article-score-hero__meta">
               <NTag v-if="data.score_level" round size="small" :bordered="false" type="info">{{ data.score_level }}</NTag>
               <NTag v-if="data.article_type" round size="small" :bordered="false">{{ data.article_type }}</NTag>
-              <span v-if="data.created_at" class="article-score-hero__time">
+              <span v-if="data.created_at" class="article-score-hero__time tabular-nums">
                 {{ formatDateTimeLabel(data.created_at) }}
               </span>
             </div>
@@ -109,7 +111,7 @@ function resolveIssueAnchor(issue: AiArticleScoringIssue) {
 
           <div v-if="typeof data.ai_total_score === 'number'" class="article-score-hero__side">
             <span class="article-score-hero__side-label">AI 原始分</span>
-            <strong>{{ data.ai_total_score }}</strong>
+            <strong class="tabular-nums">{{ data.ai_total_score }}</strong>
           </div>
         </section>
 
@@ -120,14 +122,14 @@ function resolveIssueAnchor(issue: AiArticleScoringIssue) {
             class="article-score-dimension">
             <div class="article-score-dimension__top">
               <strong>{{ scoreDimensionLabel(dimension.name) }}</strong>
-              <span>{{ dimension.score }}</span>
+              <span class="tabular-nums">{{ dimension.score }}</span>
             </div>
             <NProgress
               type="line"
               :percentage="dimension.score"
               :height="8"
               :show-indicator="false"
-              processing
+              :processing="!prefersReducedMotion"
               :color="getDimensionMeta(dimension.name).color"
               :rail-color="getDimensionMeta(dimension.name).railColor" />
             <p v-if="dimension.reason" class="article-score-dimension__reason">{{ dimension.reason }}</p>
@@ -135,15 +137,15 @@ function resolveIssueAnchor(issue: AiArticleScoringIssue) {
         </section>
 
         <section v-if="data.overall_comment" class="article-score-section">
-          <div class="article-score-section__title">综合建议</div>
+          <h3 class="article-score-section__title">综合建议</h3>
           <p class="article-score-section__comment">{{ data.overall_comment }}</p>
         </section>
 
         <section v-if="issues.length" class="article-score-section">
-          <div class="article-score-section__title">主要问题</div>
+          <h3 class="article-score-section__title">主要问题</h3>
           <div class="article-score-issues">
             <article v-for="(issue, index) in issues" :key="index" class="article-score-issue">
-              <div class="article-score-issue__index">0{{ index + 1 }}</div>
+              <div class="article-score-issue__index tabular-nums">{{ String(index + 1).padStart(2, "0") }}</div>
               <div class="article-score-issue__content">
                 <p class="article-score-issue__reason">{{ issue.reason }}</p>
                 <p v-if="resolveIssueAnchor(issue)" class="article-score-issue__anchor">{{ resolveIssueAnchor(issue) }}</p>
@@ -154,7 +156,7 @@ function resolveIssueAnchor(issue: AiArticleScoringIssue) {
         </section>
 
         <section v-if="!hasDetails" class="article-score-section article-score-section--compact">
-          <div class="article-score-section__title">维度摘要</div>
+          <h3 class="article-score-section__title">维度摘要</h3>
           <p class="article-score-section__comment">当前模式只展示公开维度分与等级，详细问题和综合建议仅作者可见。</p>
         </section>
       </div>

@@ -41,6 +41,10 @@ async function handleSubmit() {
   }
 
   emit("submit", content.value.trim());
+}
+
+/** 提交成功后再清空输入，避免接口失败时丢失已写草稿。 */
+function clear() {
   content.value = "";
 }
 
@@ -49,13 +53,13 @@ function focus() {
   inputRef.value?.focus();
 }
 
-defineExpose({ focus });
+defineExpose({ focus, clear });
 </script>
 
 <template>
   <div class="comment-composer comment-composer--sheet">
     <div class="comment-composer__head">
-      <div class="comment-composer__title">{{ props.title || "发表评论" }}</div>
+      <h2 class="comment-composer__title">{{ props.title || "发表评论" }}</h2>
     </div>
 
     <NInput

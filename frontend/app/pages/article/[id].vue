@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ArticleHeadingAnchor } from "~/composables/useArticleMarkdown";
-import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref } from "vue";
-import { IconEye, IconHeart, IconMessageCircle2, IconMessageCirclePlus, IconThumbUp } from "@tabler/icons-vue";
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { IconEye, IconHeart, IconMessageCircle2, IconMessageCirclePlus, IconThumbUp, IconX } from "@tabler/icons-vue";
 import { useDialog, useMessage } from "naive-ui";
 import ArticleActionsBar from "~/components/article/ArticleActionsBar.vue";
 import ArticlePageSkeleton from "~/components/article/ArticlePageSkeleton.vue";
@@ -145,6 +145,13 @@ function handleArticleAsideKeydown(event: KeyboardEvent) {
   closeArticleAside(true);
 }
 
+watch(
+  () => route.fullPath,
+  () => {
+    closeArticleAside(false);
+  },
+);
+
 const articleLoadError = computed(() => {
   const error = articleError.value;
   if (!error) {
@@ -198,6 +205,7 @@ function closeCommentSheet() {
 // 页面只负责接线与模板渲染，逻辑与登录前置都在 composable 里（可单测）。
 const {
   comments,
+  submitting: commentSubmitting,
   replyTarget,
   clearReplyTarget,
   replyLoading,
@@ -384,15 +392,20 @@ function handleScrollToTop() {
   window.scrollTo({ top: 0, behavior: prefersReducedMotion.value ? "auto" : "smooth" });
 }
 
+const commentSheetRef = ref<InstanceType<typeof CommentComposerSheet> | null>(null);
+const authorFollowPending = ref(false);
+
 /** 互动条的「评论」：直接开输入面板（未登录先弹登录框），不再滚动 + 聚焦。 */
 function handleCommentJump() {
+  closeArticleAside(false);
   void openCommentSheet();
 }
 
-/** 面板提交：成功后收起面板（失败时 composer 已经弹了错误提示，面板保留输入）。 */
+/** 面板提交：成功后清空输入并收起面板（失败时 composer 保留用户输入）。 */
 async function handleCommentSubmit(content: string) {
   const sent = await handleCreateComment(content);
   if (sent) {
+    commentSheetRef.value?.clear();
     closeCommentSheet();
   }
 }
@@ -431,6 +444,10 @@ function handleArticleScoreOpen() {
 }
 
 async function handleAuthorFollow() {
+  if (authorFollowPending.value) {
+    return;
+  }
+
   if (!(await requireLogin())) {
     return;
   }
@@ -444,6 +461,7 @@ async function handleAuthorFollow() {
     return;
   }
 
+  authorFollowPending.value = true;
   try {
     if (isFollowing(authorProfile.value?.relation)) {
       await unfollowUser(authorId.value);
@@ -456,6 +474,8 @@ async function handleAuthorFollow() {
     await refreshAuthorInfo();
   } catch (error) {
     message.error(errorMessage(error, "关注操作失败"));
+  } finally {
+    authorFollowPending.value = false;
   }
 }
 
@@ -489,6 +509,7 @@ function handleTocJump(id: string) {
     return;
   }
 
+  closeArticleAside(false);
   // 标题渲染在正文的 shadow DOM 里，跳转必须经由预览组件提供的入口。
   // 这里没有 document.getElementById 的回退：主文档里根本查不到这些 id，
   // 写了也永远是 null（原实现留下的死代码，随目录滚动一并清理）。
@@ -614,7 +635,6 @@ useHead(() => {
     <ArticlePageSkeleton v-if="articleSkeleton" />
 
     <section v-else-if="articleLoadError" class="article-paper article-paper--state">
-      <p class="article-eyebrow">Article</p>
       <h1 class="article-state__title">文章详情暂不可用</h1>
       <p class="article-state__copy">
         {{ articleLoadError === "文章不存在" ? "当前文章详情暂不可用，请稍后重试或返回列表选择其他文章。" : articleLoadError }}
@@ -630,7 +650,7 @@ useHead(() => {
         <div class="article-hero__main">
           <p class="article-eyebrow">
             <span class="article-eyebrow__mark motion-parallax" aria-hidden="true" :style="parallaxStyle" />
-            Article / 阅读
+            阅读
           </p>
           <h1 class="article-hero__title">{{ article?.title }}</h1>
           <p class="article-hero__abstract">{{ article?.abstract }}</p>
@@ -714,13 +734,16 @@ useHead(() => {
       >
         文章栏
       </button>
-      <button
-        v-if="articleAsideOpen"
-        type="button"
-        class="article-aside-scrim"
-        aria-label="关闭文章侧栏"
-        @click="closeArticleAside(true)"
-      ></button>
+      <Transition name="aside-scrim">
+        <button
+          v-if="articleAsideOpen"
+          type="button"
+          class="article-aside-scrim"
+          aria-label="关闭文章侧栏"
+          tabindex="-1"
+          @click="closeArticleAside(true)"
+        ></button>
+      </Transition>
 
       <div class="article-layout">
         <div class="article-main">
@@ -811,6 +834,9 @@ useHead(() => {
           id="article-aside-panel"
           class="article-aside article-aside-drawer"
           data-drawer-label="文章栏"
+          :role="articleAsideOpen ? 'dialog' : undefined"
+          :aria-modal="articleAsideOpen ? 'true' : undefined"
+          aria-label="文章栏"
           :class="{ 'is-aside-open': articleAsideOpen }"
         >
           <button
@@ -820,13 +846,9 @@ useHead(() => {
             aria-label="收起文章侧栏"
             @click="closeArticleAside(true)"
           >
-            ×
+            <IconX :size="16" aria-hidden="true" />
           </button>
           <section class="article-paper article-author">
-            <p class="article-eyebrow">
-              <span class="article-eyebrow__mark" aria-hidden="true" />
-              Author
-            </p>
 
             <div class="article-author__head">
               <!-- 头像 / 昵称 / @id 三处都指向作者的公开主页：之前整张卡是死的，
@@ -877,7 +899,7 @@ useHead(() => {
             </div>
 
             <p class="article-author__abstract">
-              {{ article?.author_abstract || authorProfile?.abstract || `${article?.author_name} 持续分享前端工程化、接口设计与页面组织相关内容。` }}
+              {{ article?.author_abstract || authorProfile?.abstract || "这位作者暂未补充个人简介。" }}
             </p>
 
             <dl class="article-author__stats">
@@ -896,7 +918,13 @@ useHead(() => {
             </dl>
 
             <div class="article-author__actions">
-              <button type="button" class="article-action" @click="handleAuthorFollow">
+              <button
+                type="button"
+                class="article-action"
+                :disabled="authorFollowPending || isSelfAuthor"
+                :aria-busy="authorFollowPending"
+                @click="handleAuthorFollow"
+              >
                 {{ isSelfAuthor ? "这是你" : authorRelationText }}
               </button>
               <button type="button" class="article-action" @click="handlePrivateMessage">私信</button>
@@ -950,8 +978,9 @@ useHead(() => {
     <!-- 底部评论输入面板（决定清单 §4）：宽 min(92vw,640px)、居中、无暗色遮罩、
          点面板外 / Esc / × 都可关闭；提交成功后面板自动收起。 -->
     <CommentComposerSheet
+      ref="commentSheetRef"
       v-model:show="commentSheetOpen"
-      :loading="commentsPending"
+      :loading="commentSubmitting || commentsPending"
       :title="replyTarget ? `回复 ${replyTarget.nickname}` : '发表评论'"
       :placeholder="replyTarget ? '补充你的回复内容…' : '写下你的看法，帮助更多读者补齐思路。'"
       :submit-label="replyTarget ? '发送回复' : '发表评论'"

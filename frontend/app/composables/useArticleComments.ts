@@ -223,6 +223,9 @@ export function useArticleComments(deps: ArticleCommentsDeps) {
     deps.openComposer();
   }
 
+  const submitting = ref(false);
+  const diggingIds = ref<string[]>([]);
+
   function clearReplyTarget() {
     replyTarget.value = null;
   }
@@ -235,26 +238,32 @@ export function useArticleComments(deps: ArticleCommentsDeps) {
    * 根评论 → 根评论当前页。
    */
   async function handleCommentDigg(commentId: string, isDigg: boolean) {
+    if (diggingIds.value.includes(commentId)) {
+      return;
+    }
+
     if (!(await deps.requireLogin())) {
       return;
     }
 
+    diggingIds.value = [...diggingIds.value, commentId];
     try {
       await deps.diggComment(commentId);
       deps.notify.success(isDigg ? "已取消评论点赞" : "评论点赞成功");
+
+      const location = locateComment(commentId);
+      if (location?.isReply) {
+        const state = ensureReplyState(location.rootId);
+        await loadReplyPage(location.rootId, state.currentPage || 1, true);
+        return;
+      }
+
+      await deps.pager.refreshCurrentPage();
     } catch (error) {
       deps.notify.error(errorMessage(error, "评论点赞失败"));
-      return;
+    } finally {
+      diggingIds.value = diggingIds.value.filter((id) => id !== commentId);
     }
-
-    const location = locateComment(commentId);
-    if (location?.isReply) {
-      const state = ensureReplyState(location.rootId);
-      await loadReplyPage(location.rootId, state.currentPage || 1, true);
-      return;
-    }
-
-    await deps.pager.refreshCurrentPage();
   }
 
   /**
@@ -301,6 +310,10 @@ export function useArticleComments(deps: ArticleCommentsDeps) {
    * 刷新也回到那条评论所属楼层的回复页。未登录时不发请求，也不刷新任何列表。
    */
   async function handleCreateComment(content: string): Promise<boolean> {
+    if (submitting.value) {
+      return false;
+    }
+
     const trimmed = content.trim();
     if (!trimmed) {
       return false;
@@ -310,6 +323,7 @@ export function useArticleComments(deps: ArticleCommentsDeps) {
       return false;
     }
 
+    submitting.value = true;
     const target = replyTarget.value;
     try {
       const created = await deps.createComment({
@@ -337,6 +351,8 @@ export function useArticleComments(deps: ArticleCommentsDeps) {
     } catch (error) {
       deps.notify.error(errorMessage(error, "评论失败"));
       return false;
+    } finally {
+      submitting.value = false;
     }
   }
 
@@ -375,6 +391,8 @@ export function useArticleComments(deps: ArticleCommentsDeps) {
 
   return {
     comments,
+    submitting,
+    diggingIds,
     replyTarget,
     clearReplyTarget,
     replyLoading,

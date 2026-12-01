@@ -273,6 +273,10 @@ onBeforeUnmount(() => {
     document.removeEventListener("keydown", onKeydown);
   }
 });
+
+defineExpose({
+  clear: () => composerRef.value?.clear(),
+});
 </script>
 
 <template>

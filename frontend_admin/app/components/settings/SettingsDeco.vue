@@ -90,7 +90,7 @@ function resetDefaults() {
     </NAlert>
     <NAlert type="warning" :bordered="false" class="mb-4">
       关掉总开关后，读者站不再挂载这一层，也不再加载站标素材；改完参数保存后，
-      读者**下一次页面请求**就能看到，不用重新构建镜像。
+      读者<strong>下一次页面请求</strong>就能看到，不用重新构建镜像。
     </NAlert>
 
     <NForm v-if="loaded" label-placement="top" :disabled="loading">

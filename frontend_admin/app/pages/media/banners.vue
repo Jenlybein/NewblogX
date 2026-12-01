@@ -20,7 +20,7 @@ import { formatDateTime } from '~/utils/format'
 const message = useMessage()
 const dialog = useDialog()
 
-const loadingBanners = ref(false)
+const loadingBanners = ref(true)
 const BANNER_PAGE_SIZE = 10
 const bannerPage = ref(1)
 const bannerShowFilter = ref<BannerShowFilter>('all')
@@ -77,7 +77,7 @@ const bannerColumns = [
     key: 'cover',
     width: 180,
     render: (row: BannerModel) =>
-      h('div', { class: 'admin-cover' }, row.cover ? [h('img', { src: row.cover, alt: row.href })] : []),
+      h('div', { class: 'admin-cover' }, row.cover ? [h('img', { src: row.cover, alt: row.title || '轮播封面' })] : []),
   },
   {
     title: '标题',
@@ -180,9 +180,13 @@ function removeBanner(row: BannerModel) {
     positiveText: '删除',
     negativeText: '取消',
     async onPositiveClick() {
-      await deleteBanners([row.id])
-      message.success('已删除')
-      await refreshBanners()
+      try {
+        await deleteBanners([row.id])
+        message.success('已删除')
+        await refreshBanners()
+      } catch (error) {
+        message.error(error instanceof Error ? `删除失败：${error.message}` : '删除失败，请稍后重试')
+      }
     },
   })
 }
@@ -216,7 +220,13 @@ onMounted(() => {
       </NSpace>
     </template>
 
-    <NDataTable :columns="bannerColumns" :data="banners" :loading="loadingBanners" :bordered="false" />
+    <NDataTable
+      :columns="bannerColumns"
+      :data="banners"
+      :loading="loadingBanners"
+      :row-key="(row: BannerModel) => row.id"
+      :scroll-x="960"
+      :bordered="false" />
     <div class="mt-4 flex justify-end gap-2">
       <NButton :disabled="bannerPage <= 1" @click="bannerPage--">上一页</NButton>
       <NButton :disabled="!hasMoreBanners" @click="bannerPage++">下一页</NButton>

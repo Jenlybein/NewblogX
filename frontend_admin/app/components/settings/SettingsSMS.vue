@@ -15,7 +15,7 @@ const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor(
       所以这里<strong>不需要选验证码长度或文案</strong>，只需填控制台给的那一套签名与模板。
     </NAlert>
     <NAlert type="warning" :bordered="false" class="mb-4">
-      本页的「手机号登录」开关决定读者站显示不显示这个入口（票 481 把它按通道搬到这里）。
+      本页的「手机号登录」开关决定读者站是否显示这个入口。
       开关与配置是独立的：配置为空时打开开关，用户点「发送验证码」会直接报错。
     </NAlert>
 

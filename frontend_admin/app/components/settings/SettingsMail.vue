@@ -24,8 +24,8 @@ const regionOptions = [
       四个场景（注册、重置密码、绑定邮箱、邮箱登录）共用同一个模板。
     </NAlert>
     <NAlert type="info" :bordered="false" class="mb-4">
-      本页的「邮箱验证码登录」开关决定读者站显示不显示这个入口：密钥没填完就打开，
-      用户点「获取验证码」会直接报错。发码频率也在本页（票 481 把这三类策略按通道拆开）。
+      本页的「邮箱验证码登录」开关决定读者站是否显示这个入口：密钥没填完就打开，
+      用户点「获取验证码」会直接报错。发码频率限流也在本页统一配置。
     </NAlert>
 
     <NForm v-if="loaded" label-placement="top" :disabled="loading">

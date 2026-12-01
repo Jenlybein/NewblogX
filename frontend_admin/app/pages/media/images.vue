@@ -6,6 +6,7 @@
 //
 // `/images` 是 page/count 分页（后端 `res.OkWithList` → `{list, count}`），没有 has_more，
 // 所以"下一页"要按总数自己算。
+import { h, onBeforeUnmount } from 'vue'
 import { NButton, NCard, NDataTable, NDatePicker, NInput, NSpace, NTag, useDialog, useMessage } from 'naive-ui'
 
 import { deleteImages, getImages } from '~/services/admin'
@@ -16,7 +17,7 @@ import { hasNextPage } from '~/utils/pagination'
 const message = useMessage()
 const dialog = useDialog()
 
-const loadingImages = ref(false)
+const loadingImages = ref(true)
 const IMAGE_PAGE_SIZE = 20
 const imagePage = ref(1)
 const hasMoreImages = ref(false)
@@ -47,7 +48,7 @@ const imageColumns = [
     },
   },
   { title: '文件名', key: 'file_name', minWidth: 180, render: (row: ImageListItem) => String(row.file_name || '-') },
-  { title: '对象 key', key: 'object_key', minWidth: 260, render: (row: ImageListItem) => String(row.object_key || '-') },
+  { title: '文件标识', key: 'object_key', minWidth: 260, render: (row: ImageListItem) => String(row.object_key || '-') },
   { title: '大小', key: 'size', width: 110, render: (row: ImageListItem) => `${Math.round((Number(row.size) || 0) / 1024)} KB` },
   {
     title: '状态',
@@ -72,7 +73,11 @@ const imageColumns = [
   },
 ]
 
+let refreshSeq = 0
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+
 async function refreshImages() {
+  const seq = ++refreshSeq
   loadingImages.value = true
   try {
     const data = await getImages({
@@ -84,13 +89,14 @@ async function refreshImages() {
       start_at: dateRange.value ? toDay(dateRange.value[0]) : undefined,
       end_at: dateRange.value ? toDay(dateRange.value[1]) : undefined,
     })
+    if (seq !== refreshSeq) return
     images.value = data.list || []
     imageTotal.value = data.count ?? 0
     hasMoreImages.value = hasNextPage(imagePage.value, IMAGE_PAGE_SIZE, imageTotal.value)
   } catch (error) {
-    message.error(`图片资源加载失败：${(error as Error).message}`)
+    if (seq === refreshSeq) message.error(`图片资源加载失败：${(error as Error).message}`)
   } finally {
-    loadingImages.value = false
+    if (seq === refreshSeq) loadingImages.value = false
   }
 }
 
@@ -120,12 +126,27 @@ function removeImage(row: ImageListItem) {
   })
 }
 
-// 换筛选条件时回到第一页：否则会停在"第 3 页的空结果"，看起来像没数据。
-watch([keyword, dateRange], () => {
-  imagePage.value = 1
+function applyFilter() {
+  if (imagePage.value !== 1) {
+    imagePage.value = 1
+    return
+  }
   void refreshImages()
+}
+
+// 换筛选条件时回到第一页：否则会停在"第 3 页的空结果"，看起来像没数据。
+watch(dateRange, applyFilter)
+watch(keyword, () => {
+  if (searchTimer) clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    searchTimer = null
+    applyFilter()
+  }, 300)
 })
 watch(imagePage, refreshImages)
+onBeforeUnmount(() => {
+  if (searchTimer) clearTimeout(searchTimer)
+})
 onMounted(() => {
   void refreshImages()
 })
@@ -136,14 +157,20 @@ onMounted(() => {
     <NSpace class="mb-4" align="center">
       <NInput
         v-model:value="keyword"
-        placeholder="搜文件名或对象 key"
+        placeholder="搜文件名或标识"
         clearable
         class="admin-field--select"
         data-role="image-search" />
       <NDatePicker v-model:value="dateRange" type="daterange" clearable data-role="image-date-range" />
-      <span class="text-sm opacity-70">共 {{ imageTotal }} 张已过审图片</span>
+      <span class="text-sm opacity-70 tabular-nums">共 {{ imageTotal }} 张已过审图片</span>
     </NSpace>
-    <NDataTable :columns="imageColumns" :data="images" :loading="loadingImages" :bordered="false" />
+    <NDataTable
+      :columns="imageColumns"
+      :data="images"
+      :loading="loadingImages"
+      :row-key="(row: ImageListItem) => String(row.id || row.object_key || '')"
+      :scroll-x="1050"
+      :bordered="false" />
     <div class="mt-4 flex justify-end gap-2">
       <NButton :disabled="imagePage <= 1" @click="imagePage--">
         上一页

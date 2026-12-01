@@ -103,7 +103,7 @@ async function submit() {
     :show="show"
     preset="card"
     :title="item ? '编辑模型配置' : '添加模型配置'"
-    class="w-[560px]"
+    class="w-[560px] max-w-full"
     :bordered="false"
     @update:show="value => emit('update:show', value)"
   >

@@ -972,4 +972,32 @@ describe("页头：滚动方向感知与阈值", () => {
   });
 });
 
+describe("页头：SSR 首屏水合一致性与登录入口无白底闪屏", () => {
+  it("账户区不再用 NSkeleton 胶囊作 SSR 兜底（消除右上角登录入口白底闪屏）", () => {
+    const source = readFileSync(join(process.cwd(), FILENAME), "utf8");
+    expect(source).not.toContain("<NSkeleton");
+    expect(source).not.toContain("NSkeleton");
+  });
+
+  it("客户端水合首帧与 SSR 一致：即便 localStorage 已恢复登录态，也在挂载后再展示登录专属项", async () => {
+    vi.stubGlobal("__useNuxtAppMock", () => ({ isHydrating: true }));
+    hub.authLoggedIn!.value = true;
+
+    const wrapper = mountHeader();
+
+    // 同步首帧（水合期间）：与 SSR 一致，不抢先插入消息 / 历史 / 头像菜单，避免 Hydration mismatch。
+    expect(wrapper.find('[data-chrome="messages"]').exists()).toBe(false);
+    expect(wrapper.find('[data-chrome="history"]').exists()).toBe(false);
+    expect(wrapper.find(".site-messages-mobile").exists()).toBe(false);
+    expect(wrapper.find(".site-history-mobile").exists()).toBe(false);
+    expect(wrapper.get("[data-chrome=account]").text()).toContain("登录 / 注册");
+
+    // 挂载后的下一帧（水合完成）：自动切换为已登录态。
+    await nextTick();
+    expect(wrapper.find('[data-chrome="messages"]').exists()).toBe(true);
+    expect(wrapper.find('[data-chrome="history"]').exists()).toBe(true);
+    expect(wrapper.get('button[aria-label="打开账户菜单"]').exists()).toBe(true);
+  });
+});
+
 

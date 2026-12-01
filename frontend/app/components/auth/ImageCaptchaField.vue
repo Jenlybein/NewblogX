@@ -20,7 +20,7 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <div class="flex items-center gap-3">
+  <div class="flex w-full items-center gap-3">
     <button
       type="button"
       class="shrink-0 cursor-pointer rounded-field p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
@@ -36,6 +36,7 @@ const emit = defineEmits<{
       </span>
     </button>
     <NInput
+      class="min-w-0 flex-1"
       :value="code"
       maxlength="6"
       placeholder="图形验证码"

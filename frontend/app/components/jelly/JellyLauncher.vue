@@ -8,6 +8,7 @@ import {
   JELLY_HANDLE_WIDTH,
   JELLY_LAUNCHER_SIZE,
   JELLY_VIEWPORT_MARGIN,
+  JELLY_WRITE_BOTTOM_OFFSET,
   useJellyAssistant,
 } from "~/composables/useJellyAssistant";
 import type { JellyAssistantApi } from "~/composables/useJellyAssistant";
@@ -32,7 +33,17 @@ import { usePointerSpecular } from "~/composables/usePointerSpecular";
 
 // 状态实例：布局会传入页面级共享实例（AI 面板消费同一份）；
 // 不传时退回自己创建一份，让组件在独立使用/单测里也能跑。
-const props = defineProps<{ assistant?: JellyAssistantApi }>();
+const props = withDefaults(
+  defineProps<{
+    assistant?: JellyAssistantApi;
+    /** 创作页底部有固定状态栏时抬高浮球与收起把手底距，避免遮挡双栏视图 / 字数统计。 */
+    avoidBottomBar?: boolean;
+  }>(),
+  {
+    assistant: undefined,
+    avoidBottomBar: false,
+  },
+);
 
 const assistant = props.assistant ?? useJellyAssistant();
 const {
@@ -84,6 +95,7 @@ const { handlePointerMove } = usePointerSpecular();
 const rootStyle = {
   "--jelly-size": `${JELLY_LAUNCHER_SIZE}px`,
   "--jelly-margin": `${JELLY_VIEWPORT_MARGIN}px`,
+  "--jelly-write-offset": `${JELLY_WRITE_BOTTOM_OFFSET}px`,
   "--jelly-handle-width": `${JELLY_HANDLE_WIDTH}px`,
   "--jelly-handle-height": `${JELLY_HANDLE_HEIGHT}px`,
   "--jelly-handle-hit": `${JELLY_HANDLE_HIT_WIDTH}px`,
@@ -308,7 +320,13 @@ onBeforeUnmount(() => {
   <div
     v-if="shouldRender"
     class="jelly-launcher"
-    :class="[`jelly-launcher--${state}`, { 'jelly-launcher--reduced': isReducedMotion }]"
+    :class="[
+      `jelly-launcher--${state}`,
+      {
+        'jelly-launcher--reduced': isReducedMotion,
+        'jelly-launcher--avoid-statusbar': avoidBottomBar,
+      },
+    ]"
     :style="rootStyle"
   >
     <div
@@ -781,6 +799,13 @@ onBeforeUnmount(() => {
   top: auto;
   right: calc(max(var(--jelly-margin), env(safe-area-inset-right)) + var(--jelly-handle-hit) + 8px);
   bottom: calc(var(--jelly-margin) + env(safe-area-inset-bottom));
+}
+
+/* 创作页（/studio/write）底部状态栏避让：角色本体、收起把手与收起提示同步上移。 */
+.jelly-launcher--avoid-statusbar,
+.jelly-launcher--avoid-statusbar .jelly-launcher__handle,
+.jelly-launcher--avoid-statusbar.jelly-launcher--collapsed .jelly-hint {
+  bottom: calc(var(--jelly-margin) + var(--jelly-write-offset) + env(safe-area-inset-bottom));
 }
 
 /* 不可用提示：展开态挂在角色上方，读屏可读（role=status）。 */

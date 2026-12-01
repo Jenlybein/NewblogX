@@ -502,15 +502,44 @@ export const MARKDOWN_THEME_CSS = `/* ==========================================
   font-weight: 700;
 }
 
-/* ---- 表格：发丝线（1px line-faint）+ 暖灰表头 + 极淡斑马纹；窄屏横向滚动 ----
- * 参考主题的表格是"发丝线框"，这里把原来的 2px 表头线收成 1px。 */
-.markdown-body table {
-  display: block;
+/* ---- 表格：发丝线（1px line-faint）+ 暖灰表头 + 极淡斑马纹；外包横向滚动容器 ----
+ * 参考主题的表格是"发丝线框"，这里把原来的 2px 表头线收成 1px。
+ * 外层 .markdown-table-wrap 负责横向滚动，table 取 max-content 且保底 100%，
+ * 配合表头不折行与单元格最小宽，420px AI 面板里的多列表格绝不再压成单字竖排。 */
+.markdown-body .markdown-table-wrap {
   width: 100%;
+  max-width: 100%;
   margin: 1.5em 0;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line-strong) transparent;
+}
+
+.markdown-body .markdown-table-wrap::-webkit-scrollbar {
+  height: 6px;
+}
+
+.markdown-body .markdown-table-wrap::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.markdown-body .markdown-table-wrap::-webkit-scrollbar-thumb {
+  border-radius: var(--radius-pill);
+  background: var(--color-line-strong);
+}
+
+.markdown-body table {
+  display: table;
+  width: max-content;
+  min-width: 100%;
+  margin: 1.5em 0;
   border-collapse: collapse;
   font-size: 0.94em;
+}
+
+.markdown-body .markdown-table-wrap > table {
+  margin: 0;
 }
 
 .markdown-body thead {
@@ -519,21 +548,44 @@ export const MARKDOWN_THEME_CSS = `/* ==========================================
 
 .markdown-body th,
 .markdown-body td {
+  min-width: 5.5em;
+  max-width: 24em;
   padding: 0.5em 0.75em;
   border: 1px solid var(--color-line-faint);
   text-align: start;
   vertical-align: top;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .markdown-body th {
+  max-width: none;
   background: var(--color-bg-subtle);
   color: var(--color-ink);
   font-weight: 700;
   letter-spacing: var(--type-tracking-dense);
+  white-space: nowrap;
 }
 
 .markdown-body tbody tr:nth-child(even) {
   background: var(--color-surface-raised);
+}
+
+/* AI 面板（420px 宽）紧凑排版：字号随面板收敛，表格外层横滚、列宽保持可读。 */
+.markdown-body.jelly-panel__markdown {
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.markdown-body.jelly-panel__markdown .markdown-table-wrap {
+  margin: 0.85em 0;
+}
+
+.markdown-body.jelly-panel__markdown th,
+.markdown-body.jelly-panel__markdown td {
+  padding: 0.4em 0.65em;
+  min-width: 5em;
+  max-width: 18em;
 }
 
 /* ---- 数学公式：katex 自带布局样式，主题只负责颜色与横向溢出 ---- */

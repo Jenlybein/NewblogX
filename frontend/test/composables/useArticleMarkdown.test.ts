@@ -35,10 +35,13 @@ describe("正文渲染：代码块 / 表格 / 数学公式", () => {
     expect(html).toContain("answer");
   });
 
-  it("表格保留 thead/tbody 结构，便于主题给表头与斑马纹上色", () => {
-    const { html } = renderArticleMarkdown("| 列 A | 列 B |\n| --- | --- |\n| 1 | 2 |");
+  it("表格保留 thead/tbody 结构并外包横向滚动容器，窄面板不挤成单字竖排", () => {
+    const { html } = renderArticleMarkdown(
+      "| 层级 | 模块 | 职责 | 备注 |\n| --- | --- | --- | --- |\n| 1 | 后端 | 编排与鉴权 | 零 DDL |",
+    );
 
-    expect(html).toContain("<table>");
+    expect(html).toContain('<div class="markdown-table-wrap"><table>');
+    expect(html).toMatch(/<\/table>\s*<\/div>/u);
     expect(html).toContain("<th>");
     expect(html).toContain("<td>");
   });

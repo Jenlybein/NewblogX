@@ -3,7 +3,6 @@ package ai
 import (
 	"context"
 	"strconv"
-	"time"
 
 	"myblogx/conf"
 	"myblogx/internal/apperr"
@@ -20,37 +19,13 @@ type (
 	Request = llm.Request
 )
 
-// specFromConfig 把 conf.AI 里的 Active 投影成 llm 层的输入。
-//
-// 这里做的是"领域字段 → 供应商字段"的翻译：配置表里 Fields 是
-// map[string]string（键由供应商元数据定义），llm 层则要强类型的字段。
-func specFromConfig(aiConf conf.AI) (llm.ProviderSpec, error) {
-	active := aiConf.Active
-	if active == nil {
-		return llm.ProviderSpec{}, apperr.New(apperr.CodeAIProviderMissing)
-	}
-	fields := active.Fields
-	return llm.ProviderSpec{
-		Vendor:      active.Vendor,
-		Model:       active.Model,
-		APIKey:      fields["api_key"],
-		BaseURL:     fields["base_url"],
-		Region:      fields["region"],
-		AccessKey:   fields["access_key"],
-		SecretKey:   fields["secret_key"],
-		MaxTokens:   atoiOrZero(fields["max_tokens"]),
-		Temperature: aiConf.Temperature,
-		Timeout:     time.Duration(aiConf.TimeoutSec) * time.Second,
-	}, nil
-}
-
 // Chat 非流式 AI 对话。
 //
 // ctx 由调用方一路传进来：客户端断开时上游请求要能一起取消，否则一次点开
 // 又关掉的对话会让上游白跑满整个超时。
 //
 // 每次调用都会向日志管道上报一条用量记录（成功/失败都报）。两个早退分支
-// （未开启、没有启用的模型配置）不报：它们没有真正打到上游，记进去只会
+// （未开启、没有可用的模型配置）不报：它们没有真正打到上游，记进去只会
 // 把"调用次数"这个指标污染成"用户点了多少次"。
 func Chat(ctx context.Context, aiConf conf.AI, msgList []Message) (string, error) {
 	return ChatWithLimit(ctx, aiConf, msgList, 0)
@@ -67,12 +42,17 @@ func ChatWithLimit(ctx context.Context, aiConf conf.AI, msgList []Message, maxTo
 	if !aiConf.Enable {
 		return "", apperr.New(apperr.CodeAIServiceOff)
 	}
-	spec, err := specFromConfig(aiConf)
+	route, err := ResolveRoute(aiConf, callMetaFrom(ctx).Scene)
 	if err != nil {
 		return "", err
 	}
 	if maxTokens > 0 {
-		spec.MaxTokens = maxTokens
+		route.Primary.MaxTokens = maxTokens
+		if route.Fallback != nil {
+			fb := *route.Fallback
+			fb.MaxTokens = maxTokens
+			route.Fallback = &fb
+		}
 	}
 	// 每日额度：出站口是唯一的收费点，业务侧不需要各写一遍（ADR-0028）。
 	lease, err := chargeCall(ctx, aiConf)
@@ -82,7 +62,7 @@ func ChatWithLimit(ctx context.Context, aiConf conf.AI, msgList []Message, maxTo
 		reportCall(ctx, llm.CallUsage{}, err, false)
 		return "", err
 	}
-	content, usage, err := llm.ChatDetailed(ctx, llm.SharedFactory(), spec, msgList)
+	content, usage, err := llm.ChatDetailedWithFallback(ctx, llm.SharedFactory(), route.Primary, route.Fallback, msgList)
 	reportCall(ctx, usage, err, false)
 	if err != nil {
 		// 没有真正拿到结论的系统性失败不占额度（与投稿配额同一条口径）。
@@ -108,7 +88,7 @@ func ChatStream(ctx context.Context, aiConf conf.AI, msgList []Message) (chan st
 	if !aiConf.Enable {
 		return closedStream(apperr.New(apperr.CodeAIServiceOff))
 	}
-	spec, err := specFromConfig(aiConf)
+	route, err := ResolveRoute(aiConf, callMetaFrom(ctx).Scene)
 	if err != nil {
 		return closedStream(err)
 	}
@@ -118,7 +98,7 @@ func ChatStream(ctx context.Context, aiConf conf.AI, msgList []Message) (chan st
 		return closedStream(err)
 	}
 	// 用量只能在流的写协程退出前拿到（收尾帧里），所以走回调而不是返回值。
-	return llm.ChatStreamDetailed(ctx, llm.SharedFactory(), spec, msgList,
+	return llm.ChatStreamDetailedWithFallback(ctx, llm.SharedFactory(), route.Primary, route.Fallback, msgList,
 		func(usage llm.CallUsage, streamErr error) {
 			reportCall(ctx, usage, streamErr, true)
 			if streamErr != nil {

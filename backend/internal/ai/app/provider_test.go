@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -339,8 +340,13 @@ func TestDelete_RejectsReferencedProvider(t *testing.T) {
 	if !apperr.IsCode(err, apperr.CodeAIProviderInUse) {
 		t.Fatalf("被引用时删除应报 CodeAIProviderInUse，得到 %v", err)
 	}
-	if !strings.Contains(err.Error(), "default") || !strings.Contains(err.Error(), "fast") {
-		t.Fatalf("错误信息应列出引用档位名，得到 %q", err.Error())
+	var appErr *apperr.Error
+	if !errors.As(err, &appErr) {
+		t.Fatalf("期望 *apperr.Error，得到 %T", err)
+	}
+	msg := appErr.UserMessage()
+	if !strings.Contains(msg, "default") || !strings.Contains(msg, "fast") {
+		t.Fatalf("用户可见错误信息应列出引用档位名，得到 %q", msg)
 	}
 	if len(svc.List()) != 1 {
 		t.Fatal("删除被拒绝后模型配置不应被删除")

@@ -8428,6 +8428,13 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        "conf.AIProfile": {
+            effort?: string;
+            fallback_provider_id?: string;
+            label?: string;
+            provider_id?: string;
+            temperature?: number;
+        };
         "conf.Charm": {
             /**
              * @description 每个固定步长后保留的速度比例（无量纲，0.9–1；1 表示不衰减）。
@@ -10066,8 +10073,24 @@ export interface components {
              *     放在某个功能的设置页里会让人以为只影响那个功能。
              */
             enable?: boolean;
+            /** @description MaxConcurrentRuns 是全站同时运行中的 AI 智能体任务上限（供并发闸门使用，默认 20）。 */
+            max_concurrent_runs?: number;
             max_input_chars?: number;
             nickname?: string;
+            /**
+             * @description Profiles 是三层模型路由的中间层「模型档位」（#535）。
+             *     内置不可删除的 "default" 档位；管理员可按需新增 fast / strong 等自定义档位。
+             */
+            profiles?: {
+                [key: string]: components["schemas"]["conf.AIProfile"];
+            };
+            /**
+             * @description SceneRoutes 是「业务场景 → 模型档位」路由表（#535）。
+             *     未配置或指向不存在档位的场景自动回落到 "default"。
+             */
+            scene_routes?: {
+                [key: string]: string;
+            };
             /**
              * @description SceneSkills 是「哪个 AI 场景用哪份运行时策略 skill」的产品接线（#310）。
              *
@@ -10113,8 +10136,24 @@ export interface components {
              *     放在某个功能的设置页里会让人以为只影响那个功能。
              */
             enable?: boolean;
+            /** @description MaxConcurrentRuns 是全站同时运行中的 AI 智能体任务上限（供并发闸门使用，默认 20）。 */
+            max_concurrent_runs?: number;
             max_input_chars?: number;
             nickname?: string;
+            /**
+             * @description Profiles 是三层模型路由的中间层「模型档位」（#535）。
+             *     内置不可删除的 "default" 档位；管理员可按需新增 fast / strong 等自定义档位。
+             */
+            profiles?: {
+                [key: string]: components["schemas"]["conf.AIProfile"];
+            };
+            /**
+             * @description SceneRoutes 是「业务场景 → 模型档位」路由表（#535）。
+             *     未配置或指向不存在档位的场景自动回落到 "default"。
+             */
+            scene_routes?: {
+                [key: string]: string;
+            };
             /**
              * @description SceneSkills 是「哪个 AI 场景用哪份运行时策略 skill」的产品接线（#310）。
              *

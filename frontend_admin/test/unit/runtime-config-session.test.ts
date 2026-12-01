@@ -94,25 +94,44 @@ describe('命中处置归一化（ADR-0037）', () => {
 })
 
 describe('跨页读-改-写与线上缺陷回归', () => {
-  it('回归 B1：保存 ai.assistant 不会覆盖站点基础页拥有的 ai.enable 与无 UI 的 scene_skills', async () => {
+  it('回归 B1：ai 三片（basics / routing / quotas）跨页读-改-写互不覆盖，且保留只读 scene_skills', async () => {
     const store = createMemoryRuntimeConfigTransport({
       ai: { ...defaultAiFixture(), enable: false, nickname: '旧名字' },
     })
 
-    // AI 助手页加载时拿到的旧快照
-    const assistantDraft = await loadRuntimeSlice(store, 'ai.assistant')
-    // 期间站点基础页把总闸切成了 true
-    const basicsDraft = await loadRuntimeSlice(store, 'ai.enable')
-    basicsDraft.enable = true
-    await saveRuntimeSlice(store, 'ai.enable', basicsDraft)
+    // 基础与外观页加载时拿到的旧快照
+    const basicsDraft = await loadRuntimeSlice(store, 'ai.basics')
+    // 期间模型与路由页新增了 fast 档位并绑定了 overwrite 场景
+    const routingDraft = await loadRuntimeSlice(store, 'ai.routing')
+    routingDraft.profiles = {
+      ...routingDraft.profiles,
+      fast: {
+        label: '轻量高速',
+        provider_id: '1002',
+        fallback_provider_id: '1003',
+        temperature: 0.3,
+        effort: 'off',
+      },
+    }
+    routingDraft.scene_routes = { overwrite: 'fast' }
+    await saveRuntimeSlice(store, 'ai.routing', routingDraft)
 
-    // AI 助手页拿着旧快照（里面 enable 还是 false）改昵称并保存
-    assistantDraft.nickname = '新助手'
-    await saveRuntimeSlice(store, 'ai.assistant', assistantDraft)
+    // 期间额度与策略页调高了全站最大并发
+    const quotasDraft = await loadRuntimeSlice(store, 'ai.quotas')
+    quotasDraft.max_concurrent_runs = 32
+    await saveRuntimeSlice(store, 'ai.quotas', quotasDraft)
+
+    // 基础与外观页拿着旧快照改总闸与昵称并保存
+    basicsDraft.enable = true
+    basicsDraft.nickname = '新助手'
+    await saveRuntimeSlice(store, 'ai.basics', basicsDraft)
 
     const persisted = store.snapshot('ai')
     expect(persisted.enable).toBe(true)
     expect(persisted.nickname).toBe('新助手')
+    expect(persisted.profiles.fast?.provider_id).toBe('1002')
+    expect(persisted.scene_routes).toEqual({ overwrite: 'fast' })
+    expect(persisted.max_concurrent_runs).toBe(32)
     expect(persisted.scene_skills).toEqual({ scoring: ['scoring'], moderation: ['moderation'] })
   })
 

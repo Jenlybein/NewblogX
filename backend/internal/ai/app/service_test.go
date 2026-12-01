@@ -287,3 +287,58 @@ func aisearchRewrite(key string, tags []string, sort int8) *aisearch.ArticleSear
 		Sort:    sort,
 	}
 }
+
+func TestServiceReady_DefaultProfileAndLegacyCompat(t *testing.T) {
+	p1 := &conf.AIProvider{
+		ID:     "1001",
+		Vendor: "openai",
+		Model:  "gpt-4.1-mini",
+		Fields: map[string]string{"api_key": "k"},
+	}
+
+	t.Run("总闸关闭时不可用", func(t *testing.T) {
+		env := apptest.NewEnv(conf.AI{
+			Enable:    false,
+			Providers: map[string]*conf.AIProvider{"1001": p1},
+			Profiles:  map[string]conf.AIProfile{"default": {ProviderID: "1001"}},
+		})
+		if env.Service.Ready() {
+			t.Fatal("总闸关闭时 Ready() 应为 false")
+		}
+	})
+
+	t.Run("default 绑定有效模型池实例时无需 Active 也可用", func(t *testing.T) {
+		env := apptest.NewEnv(conf.AI{
+			Enable:    true,
+			Active:    nil,
+			Providers: map[string]*conf.AIProvider{"1001": p1},
+			Profiles:  map[string]conf.AIProfile{"default": {ProviderID: "1001"}},
+		})
+		if !env.Service.Ready() {
+			t.Fatal("default 绑定了有效模型配置时 Ready() 应为 true")
+		}
+	})
+
+	t.Run("存量兼容：default 未指定 provider_id 时兜底 Active", func(t *testing.T) {
+		env := apptest.NewEnv(conf.AI{
+			Enable:   true,
+			Active:   p1,
+			Profiles: map[string]conf.AIProfile{"default": {ProviderID: ""}},
+		})
+		if !env.Service.Ready() {
+			t.Fatal("default 未绑定且存在 Active 时 Ready() 应为 true")
+		}
+	})
+
+	t.Run("default 绑定了不存在的 provider_id 时不可用", func(t *testing.T) {
+		env := apptest.NewEnv(conf.AI{
+			Enable:    true,
+			Active:    p1,
+			Providers: map[string]*conf.AIProvider{"1001": p1},
+			Profiles:  map[string]conf.AIProfile{"default": {ProviderID: "9999"}},
+		})
+		if env.Service.Ready() {
+			t.Fatal("default 指向已失效配置时 Ready() 应为 false")
+		}
+	})
+}

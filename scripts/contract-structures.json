@@ -3,7 +3,7 @@
   "minimumEntries": {
     "paths": 179,
     "operations": 223,
-    "schemas": 428
+    "schemas": 429
   },
   "addedIn": [
     {
@@ -600,6 +600,13 @@
       "reason": "运行时配置写接缝深化（P2）：修复 PUT /site/article-review 覆盖整块 auto_dispose 的线上缺陷（只传 comment_action 会把 block_action/watch_action 抹回默认 release），新增字段级补丁形状 internal_site_adapter_http.ArticleReviewAutoDisposePatch（三个字段均为可选指针）供 ArticleReviewContentFilterPatch 引用。产物实测 179/223/427 → 179/223/428（+1 schema，零 path / operation 变化，零删除），按实测抬高基线。",
       "schemas": [
         "internal_site_adapter_http.ArticleReviewAutoDisposePatch"
+      ]
+    },
+    {
+      "ticket": "535",
+      "reason": "三层模型路由（#535）：运行时配置 ai 段新增 profiles（模型档位 map[string]conf.AIProfile）、scene_routes（场景→档位映射）与 max_concurrent_runs（全站最大并发上限），零 DDL、零新增端点。产物实测 179/223/428 → 179/223/429（+1 schema：conf.AIProfile，零删除），按实测抬高基线并追加 ticket 535。",
+      "schemas": [
+        "conf.AIProfile"
       ]
     }
   ]

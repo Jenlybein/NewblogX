@@ -75,6 +75,17 @@ export function defaultAiFixture(): AIRuntimeConfig {
     timeout_sec: 30,
     max_input_chars: 4000,
     temperature: 0.7,
+    max_concurrent_runs: 20,
+    profiles: {
+      default: {
+        label: '默认主力',
+        provider_id: '',
+        fallback_provider_id: '',
+        temperature: 0.7,
+        effort: '',
+      },
+    },
+    scene_routes: {},
     scene_skills: { scoring: ['scoring'], moderation: ['moderation'] },
     daily_limits: {
       scoring: 20,

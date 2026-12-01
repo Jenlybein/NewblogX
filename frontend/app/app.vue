@@ -19,6 +19,7 @@ import CursorCharm from "~/components/deco/CursorCharm.vue";
 import JellyAiPanel from "~/components/jelly/JellyAiPanel.vue";
 import JellyLauncher from "~/components/jelly/JellyLauncher.vue";
 import { provideJellyAssistant } from "~/composables/useJellyAssistant";
+import { provideJellyReaderContext } from "~/composables/useJellyReaderContext";
 import { themeBodyClass, themeHtmlClass, themeRootClass } from "~/utils/themeClass";
 import { buildThemeInitScript } from "~/utils/themePreference";
 import { beginThemeSwitch } from "~/utils/themeTransition";
@@ -38,6 +39,7 @@ const siteStore = useSiteStore();
 // 跨布局跳页时面板不销毁、正在进行的 SSE 流不断线（修订 ADR-0010 / 票 536）。
 void siteStore.ensurePublicBootstrap();
 const jellyAssistant = provideJellyAssistant();
+const jellyReaderContext = provideJellyReaderContext();
 
 const theme = computed<GlobalTheme | null>(() => (uiStore.theme === "dark" ? darkTheme : null));
 
@@ -162,7 +164,11 @@ watch(
                 <ClientOnly>
                   <CursorCharm />
                   <JellyLauncher :assistant="jellyAssistant" />
-                  <JellyAiPanel :assistant="jellyAssistant" :ai-info="siteStore.aiInfo" />
+                  <JellyAiPanel
+                    :assistant="jellyAssistant"
+                    :reader-context="jellyReaderContext"
+                    :ai-info="siteStore.aiInfo"
+                  />
                 </ClientOnly>
               </div>
             </NLoadingBarProvider>

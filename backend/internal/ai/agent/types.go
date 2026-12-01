@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"myblogx/conf"
+	"myblogx/internal/ai"
 	"myblogx/internal/kernel/ctype"
 )
 
@@ -120,6 +121,24 @@ type RunRequest struct {
 	Messages    []Message   `json:"messages"`
 	PageContext PageContext `json:"page_context"`
 	IntentHint  string      `json:"intent_hint,omitempty"`
+}
+
+// IsArticleContextKind 报告本次请求是否声明处于文章阅读页上下文。
+func (r RunRequest) IsArticleContextKind() bool {
+	return strings.EqualFold(strings.TrimSpace(r.PageContext.Kind), "article")
+}
+
+// IsArticleCompanion 报告本次请求是否为携带有效 article_id 的阅读页伴读请求。
+func (r RunRequest) IsArticleCompanion() bool {
+	return r.IsArticleContextKind() && r.PageContext.ArticleID != nil && !r.PageContext.ArticleID.IsZero()
+}
+
+// ResolveScene 返回本次运行在三层模型路由与日志上报中使用的业务场景名。
+func (r RunRequest) ResolveScene() string {
+	if r.IsArticleCompanion() {
+		return ai.SceneArticleCompanion
+	}
+	return ai.SceneAgentChat
 }
 
 // Emitter 是 Runner 向运行态流输出事件的端口（内部自动处理 delta 微批与终态有序性）。

@@ -27,6 +27,7 @@ type Logger interface {
 type ManagerOptions struct {
 	Store         RunStore
 	Runner        Runner
+	ArticleReader PublicArticleReader
 	AIConfig      func() conf.AI
 	MaxConcurrent func() int
 	NextID        func() (ctype.ID, error)
@@ -52,6 +53,7 @@ type RunManager struct {
 	store         RunStore
 	hub           *RunHub
 	runner        Runner
+	articleReader PublicArticleReader
 	aiConf        func() conf.AI
 	maxConcurrent func() int
 	nextID        func() (ctype.ID, error)
@@ -107,6 +109,7 @@ func NewRunManager(opts ManagerOptions) *RunManager {
 		store:          store,
 		hub:            NewRunHub(),
 		runner:         opts.Runner,
+		articleReader:  opts.ArticleReader,
 		aiConf:         opts.AIConfig,
 		maxConcurrent:  opts.MaxConcurrent,
 		nextID:         nextID,
@@ -132,8 +135,15 @@ func (m *RunManager) CreateRun(ctx context.Context, userID ctype.ID, isAdmin boo
 		return "", apperr.New(apperr.CodeAIRunInvalidInput)
 	}
 	req.Messages = cleanedMessages
+	if req.IsArticleContextKind() && (req.PageContext.ArticleID == nil || req.PageContext.ArticleID.IsZero()) {
+		return "", apperr.New(apperr.CodeAIRunInvalidInput)
+	}
 	if strings.TrimSpace(req.Scope) == "" {
-		req.Scope = "global"
+		if req.IsArticleCompanion() {
+			req.Scope = "article:" + req.PageContext.ArticleID.String()
+		} else {
+			req.Scope = "global"
+		}
 	}
 
 	if m.aiConf == nil || m.runner == nil {
@@ -146,8 +156,16 @@ func (m *RunManager) CreateRun(ctx context.Context, userID ctype.ID, isAdmin boo
 	if !aiConf.AssistantEnabled {
 		return "", apperr.New(apperr.CodeAIAgentDisabled)
 	}
-	if _, err := ai.ResolveRoute(aiConf, ai.SceneAgentChat); err != nil {
+	scene := req.ResolveScene()
+	if _, err := ai.ResolveRoute(aiConf, scene); err != nil {
 		return "", err
+	}
+	// 阅读页伴读入口前置校验：仅允许「已发布且公开可见」文章进入后台运行态，
+	// 拒绝草稿/待审/隐藏文章时不占并发槽位也不扣每日额度；正常公开文章经短缓存预热后 Runner 直接命中内存。
+	if req.IsArticleCompanion() && m.articleReader != nil {
+		if _, err := m.articleReader.ReadPublicArticle(ctx, *req.PageContext.ArticleID); err != nil {
+			return "", err
+		}
 	}
 
 	runID, err := m.nextID()
@@ -208,7 +226,7 @@ func (m *RunManager) CreateRun(ctx context.Context, userID ctype.ID, isAdmin boo
 	runCtx, cancel := context.WithTimeout(m.shutdownCtx, m.runTimeout)
 	reqMeta := ai.CallMetaFrom(ctx)
 	runCtx = ai.WithCallMeta(runCtx, ai.CallMeta{
-		Scene:     ai.SceneAgentChat,
+		Scene:     scene,
 		UserID:    userID,
 		IsAdmin:   isAdmin,
 		RequestID: reqMeta.RequestID,

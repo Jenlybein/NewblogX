@@ -66,7 +66,7 @@ func SceneDailyLimit(limits conf.DailyLimits, scene string) int {
 		return limits.SearchAnswer
 	case SceneModeration:
 		return limits.Moderation
-	case SceneAgentChat:
+	case SceneAgentChat, SceneArticleCompanion:
 		return limits.AgentChat
 	default:
 		// 未知场景不猜额度：不打标的调用不计费，与"没标注"的日志口径一致。

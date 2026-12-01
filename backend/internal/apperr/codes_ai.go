@@ -46,6 +46,7 @@ const (
 	CodeAIRunNotFound        Code = "ai.run_not_found"
 	CodeAIRunForbidden       Code = "ai.run_forbidden"
 	CodeAIRunInvalidInput    Code = "ai.run_invalid_input"
+	CodeAIArticleUnavailable Code = "ai.article_unavailable"
 )
 
 func init() {
@@ -94,5 +95,6 @@ func init() {
 		{CodeAIRunNotFound, ProtocolValidation, "该次对话运行记录不存在或已过期"},
 		{CodeAIRunForbidden, ProtocolValidation, "无权访问该对话运行记录"},
 		{CodeAIRunInvalidInput, ProtocolValidation, "对话消息不能为空"},
+		{CodeAIArticleUnavailable, ProtocolValidation, "当前文章未公开发布或不可见，暂不支持伴读"},
 	})
 }

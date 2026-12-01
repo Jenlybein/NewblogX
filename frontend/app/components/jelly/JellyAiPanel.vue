@@ -4,10 +4,17 @@ import { AnimatePresence, Motion } from "motion-v";
 import katexCssUrl from "katex/dist/katex.min.css?url";
 
 import MarkdownRenderSurface from "~/components/common/MarkdownRenderSurface.vue";
-import { JELLY_PANEL_ERROR_TEXTS, JELLY_PANEL_REMOTE_LOCK_TEXT, useJellyPanel } from "~/composables/useJellyPanel";
+import {
+  JELLY_ARTICLE_QUICK_ACTIONS,
+  JELLY_PANEL_ERROR_TEXTS,
+  JELLY_PANEL_REMOTE_LOCK_TEXT,
+  useJellyPanel,
+  type JellyArticleQuickAction,
+} from "~/composables/useJellyPanel";
 import { usePointerSpecular } from "~/composables/usePointerSpecular";
 import type { JellyAssistantApi } from "~/composables/useJellyAssistant";
 import { JELLY_LAUNCHER_SIZE, JELLY_VIEWPORT_MARGIN } from "~/composables/useJellyAssistant";
+import type { JellyReaderContextApi } from "~/composables/useJellyReaderContext";
 import type { SiteAiInfo } from "~/types/api";
 import { brandAiName, brandAssetUrl } from "~/utils/brand";
 import { MOTION_DURATIONS_MS, MOTION_EASE, motionSeconds } from "~/utils/motion";
@@ -27,10 +34,14 @@ import { MOTION_DURATIONS_MS, MOTION_EASE, motionSeconds } from "~/utils/motion"
 
 const props = defineProps<{
   assistant: JellyAssistantApi;
+  readerContext?: JellyReaderContextApi | null;
   aiInfo?: SiteAiInfo | null;
 }>();
 
-const panel = useJellyPanel({ assistant: props.assistant });
+const panel = useJellyPanel({
+  assistant: props.assistant,
+  readerContext: props.readerContext,
+});
 // 面板是厚玻璃浮层：指针镜面高光走统一 composable（移动端 / 减少动态自动关闭）。
 const { handlePointerMove } = usePointerSpecular();
 const {
@@ -51,6 +62,26 @@ const {
   closePanel,
   handleComposerKeydown,
 } = panel;
+
+const isArticleScope = computed(() => Boolean(panel.isArticleScope?.value));
+const selectedText = computed(() => panel.selectedText?.value ?? "");
+const articleQuickActions = computed<readonly JellyArticleQuickAction[]>(
+  () => panel.articleQuickActions ?? JELLY_ARTICLE_QUICK_ACTIONS,
+);
+const quickActionDisabled = computed(() => pending.value || remoteGenerating.value);
+
+function handleArticleQuickAction(action: JellyArticleQuickAction) {
+  if (quickActionDisabled.value) return;
+  if (panel.sendQuickAction) {
+    void panel.sendQuickAction(action);
+    return;
+  }
+  void send(action.prompt);
+}
+
+function handleClearSelectedText() {
+  panel.clearSelectedText?.();
+}
 
 const assistantName = computed(() => brandAiName(props.aiInfo?.nickname));
 const assistantTagline = computed(
@@ -151,6 +182,12 @@ watch(isOpen, (open) => {
   }
 });
 
+watch(selectedText, (next, prev) => {
+  if (next && next !== prev && isOpen.value) {
+    void nextTick(() => composerRef.value?.focus());
+  }
+});
+
 onMounted(() => {
   hydrated.value = true;
   syncViewport();
@@ -186,7 +223,10 @@ onBeforeUnmount(() => {
       <header class="jelly-panel__head">
         <img class="jelly-panel__glyph" :src="glyphUrl" alt="" aria-hidden="true" width="28" height="28">
         <div class="jelly-panel__title-block">
-          <div class="jelly-panel__title">{{ assistantName }}</div>
+          <div class="jelly-panel__title-row">
+            <div class="jelly-panel__title">{{ assistantName }}</div>
+            <span v-if="isArticleScope" class="jelly-panel__scope-badge">本文伴读</span>
+          </div>
           <p class="jelly-panel__tagline">{{ assistantTagline }}</p>
         </div>
         <div class="jelly-panel__tools">
@@ -248,18 +288,35 @@ onBeforeUnmount(() => {
         </template>
 
         <div v-else-if="showEmptyState" class="jelly-panel__empty">
-          <p class="jelly-panel__empty-hint">可以这样问：</p>
-          <div class="jelly-panel__chips">
-            <button
-              v-for="question in quickQuestions"
-              :key="question"
-              type="button"
-              class="jelly-panel__chip"
-              @click="fillDraft(question)"
-            >
-              {{ question }}
-            </button>
-          </div>
+          <template v-if="isArticleScope">
+            <p class="jelly-panel__empty-hint">针对当前文章，一键伴读：</p>
+            <div class="jelly-panel__chips jelly-panel__chips--companion">
+              <button
+                v-for="action in articleQuickActions"
+                :key="action.intentHint"
+                type="button"
+                class="jelly-panel__chip jelly-panel__chip--companion"
+                :disabled="quickActionDisabled"
+                @click="handleArticleQuickAction(action)"
+              >
+                {{ action.label }}
+              </button>
+            </div>
+          </template>
+          <template v-else>
+            <p class="jelly-panel__empty-hint">可以这样问：</p>
+            <div class="jelly-panel__chips">
+              <button
+                v-for="question in quickQuestions"
+                :key="question"
+                type="button"
+                class="jelly-panel__chip"
+                @click="fillDraft(question)"
+              >
+                {{ question }}
+              </button>
+            </div>
+          </template>
         </div>
       </div>
 
@@ -267,6 +324,36 @@ onBeforeUnmount(() => {
         <p v-if="remoteGenerating" class="jelly-panel__remote-lock" role="status">
           {{ JELLY_PANEL_REMOTE_LOCK_TEXT }}
         </p>
+        <div
+          v-if="isArticleScope && !showEmptyState"
+          class="jelly-panel__companion-bar"
+          aria-label="本文伴读快捷入口"
+        >
+          <button
+            v-for="action in articleQuickActions"
+            :key="action.intentHint"
+            type="button"
+            class="jelly-panel__companion-pill"
+            :disabled="quickActionDisabled"
+            @click="handleArticleQuickAction(action)"
+          >
+            {{ action.label }}
+          </button>
+        </div>
+        <div v-if="selectedText" class="jelly-panel__quote-pill" role="region" aria-label="已引用文章选区">
+          <div class="jelly-panel__quote-body">
+            <span class="jelly-panel__quote-label">已引用划选内容</span>
+            <p class="jelly-panel__quote-text">{{ selectedText }}</p>
+          </div>
+          <button
+            type="button"
+            class="jelly-panel__quote-clear"
+            aria-label="移除引用片段"
+            @click="handleClearSelectedText()"
+          >
+            ×
+          </button>
+        </div>
         <textarea
           ref="composerRef"
           v-model="draft"
@@ -281,7 +368,11 @@ onBeforeUnmount(() => {
               ? 'AI 还开着小差，暂时不能提问'
               : remoteGenerating
                 ? JELLY_PANEL_REMOTE_LOCK_TEXT
-                : '问点什么…（Enter 发送，Shift + Enter 换行）'
+                : selectedText
+                  ? '围绕引用片段提问…（Enter 发送，Shift + Enter 换行）'
+                  : isArticleScope
+                    ? '围绕当前文章自由追问…（Enter 发送，Shift + Enter 换行）'
+                    : '问点什么…（Enter 发送，Shift + Enter 换行）'
           "
           @keydown="handleComposerKeydown"
         />
@@ -339,6 +430,25 @@ onBeforeUnmount(() => {
 .jelly-panel__title-block {
   min-width: 0;
   flex: 1;
+}
+
+.jelly-panel__title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.jelly-panel__scope-badge {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-pill);
+  padding: 1px 8px;
+  background: var(--color-surface-raised);
+  color: var(--color-ink-muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
 }
 
 .jelly-panel__title {
@@ -614,6 +724,82 @@ onBeforeUnmount(() => {
 .jelly-panel__send:disabled {
   cursor: not-allowed;
   opacity: 0.55;
+}
+
+.jelly-panel__companion-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.jelly-panel__companion-pill {
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-pill);
+  padding: 4px 10px;
+  background: var(--color-surface-raised);
+  color: var(--color-ink-muted);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    border-color var(--motion-fast) var(--motion-ease),
+    background-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease);
+}
+
+.jelly-panel__companion-pill:disabled,
+.jelly-panel__chip--companion:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.jelly-panel__quote-pill {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  border: 1px solid var(--color-line-strong);
+  border-left: 3px solid var(--color-ink);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  background: var(--color-surface-raised);
+}
+
+.jelly-panel__quote-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.jelly-panel__quote-label {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--color-ink-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.jelly-panel__quote-text {
+  margin: 0;
+  color: var(--color-ink);
+  font-size: 12px;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.jelly-panel__quote-clear {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-ink-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
 }
 
 .jelly-panel__clear:not(:disabled):active,

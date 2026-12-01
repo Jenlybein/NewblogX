@@ -17,6 +17,11 @@ const panelMock = vi.hoisted(() => ({ current: null as unknown }));
 
 vi.mock("~/composables/useJellyPanel", () => ({
   useJellyPanel: () => panelMock.current,
+  JELLY_ARTICLE_QUICK_ACTIONS: [
+    { label: "30 秒看懂本文", prompt: "30 秒看懂本文", intentHint: "article_summary" },
+    { label: "梳理核心观点", prompt: "梳理核心观点", intentHint: "article_key_points" },
+    { label: "帮我出 3 道理解题", prompt: "帮我出 3 道理解题", intentHint: "article_quiz" },
+  ],
   JELLY_PANEL_ERROR_TEXTS: {
     timeout: "超时",
     quota: "配额",
@@ -59,14 +64,19 @@ vi.mock("~/components/common/MarkdownRenderSurface.vue", () => ({
 interface FakePanel {
   isOpen: ReturnType<typeof ref<boolean>>;
   isAvailable: ReturnType<typeof ref<boolean>>;
+  isArticleScope: ReturnType<typeof ref<boolean>>;
   messages: ReturnType<typeof ref<JellyChatMessage[]>>;
   draft: ReturnType<typeof ref<string>>;
+  selectedText: ReturnType<typeof ref<string>>;
   pending: ReturnType<typeof ref<boolean>>;
   remoteGenerating: ReturnType<typeof ref<boolean>>;
   canSend: ReturnType<typeof computed<boolean>>;
   showEmptyState: ReturnType<typeof computed<boolean>>;
   quickQuestions: readonly string[];
+  articleQuickActions: ReadonlyArray<{ label: string; prompt: string; intentHint: string }>;
   send: ReturnType<typeof vi.fn>;
+  sendQuickAction: ReturnType<typeof vi.fn>;
+  clearSelectedText: ReturnType<typeof vi.fn>;
   stop: ReturnType<typeof vi.fn>;
   clear: ReturnType<typeof vi.fn>;
   retryExpired: ReturnType<typeof vi.fn>;
@@ -81,8 +91,10 @@ function makePanel(overrides: Partial<FakePanel> = {}): FakePanel {
   const panel: FakePanel = {
     isOpen: ref(true),
     isAvailable: ref(true),
+    isArticleScope: ref(false),
     messages: ref<JellyChatMessage[]>([]),
     draft: ref(""),
+    selectedText: ref(""),
     pending: ref(false),
     remoteGenerating: ref(false),
     canSend: computed(() => Boolean(panel.draft.value.trim()) && !panel.pending.value && !panel.remoteGenerating.value),
@@ -93,7 +105,16 @@ function makePanel(overrides: Partial<FakePanel> = {}): FakePanel {
       "帮我把这段话改得更克制",
       "站内有哪些高赞的 Nuxt 笔记？",
     ],
+    articleQuickActions: [
+      { label: "30 秒看懂本文", prompt: "30 秒看懂本文", intentHint: "article_summary" },
+      { label: "梳理核心观点", prompt: "梳理核心观点", intentHint: "article_key_points" },
+      { label: "帮我出 3 道理解题", prompt: "帮我出 3 道理解题", intentHint: "article_quiz" },
+    ],
     send: vi.fn(() => Promise.resolve()),
+    sendQuickAction: vi.fn(() => Promise.resolve()),
+    clearSelectedText: vi.fn(() => {
+      panel.selectedText.value = "";
+    }),
     stop: vi.fn(() => Promise.resolve()),
     clear: vi.fn(),
     retryExpired: vi.fn(() => Promise.resolve()),
@@ -379,6 +400,42 @@ describe("JellyAiPanel · 输入区", () => {
 
     await wrapper.find("textarea").setValue("我自己写的");
     expect(panel.draft.value).toBe("我自己写的");
+
+    wrapper.unmount();
+  });
+});
+
+describe("JellyAiPanel · T3 阅读页伴读快捷入口与划词引用胶囊", () => {
+  it("文章作用域下展示「本文伴读」标识与伴读快捷芯片，点击直接触发 sendQuickAction", async () => {
+    const panel = makePanel({ isArticleScope: ref(true) });
+    const { wrapper } = await setup({ panel });
+
+    expect(wrapper.find(".jelly-panel__scope-badge").text()).toBe("本文伴读");
+    const chips = wrapper.findAll(".jelly-panel__chip--companion");
+    expect(chips.map((c) => c.text())).toEqual(["30 秒看懂本文", "梳理核心观点", "帮我出 3 道理解题"]);
+
+    await chips[1]!.trigger("click");
+    expect(panel.sendQuickAction).toHaveBeenCalledWith({
+      label: "梳理核心观点",
+      prompt: "梳理核心观点",
+      intentHint: "article_key_points",
+    });
+
+    wrapper.unmount();
+  });
+
+  it("存在划词摘录时展示引用胶囊，点 × 调 clearSelectedText()", async () => {
+    const panel = makePanel({
+      isArticleScope: ref(true),
+      selectedText: ref("KV Cache 要求静态前缀字节级完全一致"),
+    });
+    const { wrapper } = await setup({ panel });
+
+    expect(wrapper.find(".jelly-panel__quote-pill").exists()).toBe(true);
+    expect(wrapper.find(".jelly-panel__quote-text").text()).toContain("KV Cache 要求静态前缀字节级完全一致");
+
+    await wrapper.find(".jelly-panel__quote-clear").trigger("click");
+    expect(panel.clearSelectedText).toHaveBeenCalled();
 
     wrapper.unmount();
   });

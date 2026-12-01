@@ -1030,6 +1030,36 @@
     font-size: 0.8125rem;
   }
 
+  .article-selection-ask {
+    position: fixed;
+    z-index: 45;
+    transform: translateX(-50%);
+    border: 1px solid var(--color-ink);
+    border-radius: var(--radius-pill);
+    padding: 6px 14px;
+    background: var(--color-ink);
+    color: var(--color-on-strong);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+    cursor: pointer;
+    box-shadow: var(--shadow-glass-thin);
+    transition:
+      transform var(--motion-fast) var(--motion-ease),
+      opacity var(--motion-fast) var(--motion-ease);
+  }
+
+  .article-selection-ask:active {
+    transform: translateX(-50%) scale(0.96);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .article-selection-ask {
+      transition: none;
+    }
+  }
+
   @media (pointer: coarse) {
     .article-action--compact {
       min-height: 44px;

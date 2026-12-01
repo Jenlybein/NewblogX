@@ -113,4 +113,16 @@ describe("ProfileHeroCard", () => {
     await buttons[0]!.trigger("click");
     expect(wrapper.emitted("message")).toHaveLength(1);
   });
+
+  it("clicking follow/fans metrics emits select-tab and disables follow button while followLoading", async () => {
+    const wrapper = mountHero({ relationText: "关注作者", followLoading: true });
+    const metrics = wrapper.findAll(".profile-hero-metric");
+
+    await metrics[0]!.trigger("click");
+    await metrics[1]!.trigger("click");
+    expect(wrapper.emitted("select-tab")).toEqual([["follow"], ["fans"]]);
+
+    const buttons = wrapper.findAll("button");
+    expect(buttons[1]!.attributes("disabled")).toBeDefined();
+  });
 });

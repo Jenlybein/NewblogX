@@ -52,14 +52,19 @@ const dateText = computed(() => (props.date ? formatDateLabel(props.date) : ''))
 
 <template>
   <article class="article-grid-card">
-    <!-- 封面与标题只写一份：有 to 时包一层链接，没有时就是普通容器。
-         用 component :is 而不是把这段复制两遍 —— 复制的那份最容易在改样式时漏掉。 -->
-    <component :is="to ? 'a' : 'div'" class="article-grid-card__link" :href="to || undefined">
+    <!-- 封面与标题：有 to 时走 NuxtLink（保持 SPA 导航不整页刷新），没有时用普通容器。 -->
+    <NuxtLink v-if="to" :to="to" class="article-grid-card__link">
       <div class="article-grid-card__cover" :class="{ 'article-grid-card__cover--empty': !hasCover }">
         <img v-if="hasCover" :src="normalizedSrc" :alt="title" loading="lazy" @error="markCoverFailed" />
       </div>
       <h3 class="article-grid-card__title">{{ title }}</h3>
-    </component>
+    </NuxtLink>
+    <div v-else class="article-grid-card__link">
+      <div class="article-grid-card__cover" :class="{ 'article-grid-card__cover--empty': !hasCover }">
+        <img v-if="hasCover" :src="normalizedSrc" :alt="title" loading="lazy" @error="markCoverFailed" />
+      </div>
+      <h3 class="article-grid-card__title">{{ title }}</h3>
+    </div>
 
     <footer class="article-grid-card__meta">
       <span v-if="dateText" class="article-grid-card__date">{{ dateText }}</span>

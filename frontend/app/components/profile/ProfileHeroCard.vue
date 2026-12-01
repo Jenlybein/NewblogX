@@ -3,6 +3,7 @@ import { computed } from "vue";
 import { NButton } from "naive-ui";
 import AppAvatar from "~/components/common/AppAvatar.vue";
 import type { UserBaseInfo } from "~/types/api";
+import { activateClickable } from "~/utils/activateClickable";
 import { formatCount } from "~/utils/format";
 
 /**
@@ -21,16 +22,18 @@ const props = defineProps<{
   relationText?: string;
   actionDisabled?: boolean;
   actionActive?: boolean;
+  followLoading?: boolean;
 }>();
 
 const emit = defineEmits<{
   follow: [];
   message: [];
+  "select-tab": [tab: "follow" | "fans"];
 }>();
 
 const metrics = computed(() => [
-  { label: "关注", value: formatCount(props.profile.follow_count) },
-  { label: "粉丝", value: formatCount(props.profile.fans_count) },
+  { label: "关注", tab: "follow" as const, value: formatCount(props.profile.follow_count) },
+  { label: "粉丝", tab: "fans" as const, value: formatCount(props.profile.fans_count) },
 ]);
 </script>
 
@@ -49,8 +52,17 @@ const metrics = computed(() => [
 
     <div class="profile-hero-side">
       <div class="profile-hero-metrics" aria-label="作者数据">
-        <div v-for="metric in metrics" :key="metric.label" class="profile-hero-metric">
-          <strong class="profile-hero-metric__value">{{ metric.value }}</strong>
+        <div
+          v-for="metric in metrics"
+          :key="metric.label"
+          class="profile-hero-metric profile-hero-metric--interactive"
+          role="button"
+          tabindex="0"
+          :aria-label="`查看${metric.label}列表（${metric.value}）`"
+          @click="emit('select-tab', metric.tab)"
+          @keydown="activateClickable"
+        >
+          <strong class="profile-hero-metric__value tabular-nums">{{ metric.value }}</strong>
           <span class="profile-hero-metric__label">{{ metric.label }}</span>
         </div>
       </div>
@@ -63,7 +75,8 @@ const metrics = computed(() => [
           :type="actionActive ? 'default' : 'primary'"
           :secondary="actionActive"
           attr-type="button"
-          :disabled="actionDisabled"
+          :loading="followLoading"
+          :disabled="actionDisabled || followLoading"
           @click="emit('follow')"
         >
           {{ relationText || "关注作者" }}

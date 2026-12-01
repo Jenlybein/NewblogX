@@ -22,7 +22,9 @@
  * `GET /content-filter/word-stats`（窗口由后端定，响应回显 days，前端不自算 90）。
  * 统计读不到时不影响本页：词表照常可编辑，字号退化成统一 14px（不伪造差异）。
  */
-import { NButton, NInput, NInputNumber, NModal, NSelect, useMessage } from "naive-ui";
+import { NButton, NInput, NInputNumber, NModal, NPopover, NSelect, useMessage } from "naive-ui";
+import AdminInfoTip from "~/components/admin/AdminInfoTip.vue";
+import SettingRow from "~/components/admin/SettingRow.vue";
 import ContentFilterTabs from "~/components/settings/ContentFilterTabs.vue";
 import { useRuntimeSectionEditor } from "~/composables/useRuntimeSectionEditor";
 import { getContentFilterWordStats } from "~/services/admin";
@@ -418,6 +420,12 @@ const tierFilterOptions = [
   { label: "只看观察", value: "watch" },
 ];
 
+const CONTENT_FILTER_HEAD_TIP =
+  "全站唯一词表：文章、评论、昵称、简介、私信、合集标题与描述均走此词表。拦截词与观察词命中后都替换成等长 *（颜色仅区分轻重），命中明细进「审核 → 关键词风险」。匹配前自动归一化（全角折半角、拉丁转小写、去零宽字符与空白标点），无需为变体重复加词；词表不暴露在匿名接口，保存即生效。";
+
+const SAMPLE_RULE_TIP =
+  "纯本地按当前词表与白名单试测，不发请求。例如「1氨丙酮」「１氨丙酮」「1 氨 丙酮」会归一化为同一词；单字词不入表，两字短词更易误伤。";
+
 onMounted(load);
 </script>
 
@@ -425,15 +433,14 @@ onMounted(load);
   <div class="cf-page">
     <div class="cf-head">
       <div class="cf-head__bar">
-        <div>
-          <h2 class="cf-head__title">关键词过滤</h2>
-          <p class="cf-head__note">
-            全站唯一词表：文章、评论、昵称、简介、私信、合集标题与描述都用它。拦截词与观察词命中后
-            <strong>都替换成等长的 <code>*</code></strong
-            >（颜色只用来分轻重），文本照常发布；命中明细进「审核 → 关键词风险」。
-            匹配前会做归一化（全角折半角、拉丁转小写、零宽字符当分隔符、空白与标点压掉），
-            <strong>不用为变体逐个加词</strong>。词表不会出现在任何匿名接口里，保存后立即生效。
-          </p>
+        <div class="cf-head__left">
+          <ContentFilterTabs
+            :active="activeTab"
+            :word-count="words.length"
+            :whitelist-count="whitelistTotal"
+            @select="selectTab"
+          />
+          <AdminInfoTip :text="CONTENT_FILTER_HEAD_TIP" :max-width="340" />
         </div>
         <div class="cf-head__actions">
           <span v-if="dirtyCount > 0" class="cf-dirty" data-role="content-filter-dirty">
@@ -458,29 +465,31 @@ onMounted(load);
           </NButton>
         </div>
       </div>
+    </div>
 
-      <ContentFilterTabs
-        :active="activeTab"
-        :word-count="words.length"
-        :whitelist-count="whitelistTotal"
-        @select="selectTab"
-      />
+    <div v-if="!loaded" class="cf-empty">
+      {{ loading ? "配置加载中" : "配置加载失败，刷新页面重试" }}
+    </div>
 
+    <template v-else>
       <div v-if="activeTab === 'words'" class="cf-toolbar">
         <div class="cf-filter-row">
           <NInput
             v-model:value="keyword"
+            size="small"
             placeholder="搜索词条"
             clearable
             class="cf-search admin-field--url"
           />
           <NSelect
             v-model:value="categoryFilter"
+            size="small"
             :options="categoryFilterOptions"
             class="cf-filter-select admin-field--select"
           />
           <NSelect
             v-model:value="tierFilter"
+            size="small"
             :options="tierFilterOptions"
             class="cf-filter-select admin-field--select"
           />
@@ -494,28 +503,24 @@ onMounted(load);
           >
         </div>
       </div>
-    </div>
 
-    <div v-if="!loaded" class="cf-empty">
-      {{ loading ? "配置加载中" : "配置加载失败，刷新页面重试" }}
-    </div>
-
-    <template v-else>
       <section
         v-if="activeTab === 'words'"
-        class="cf-sample"
+        class="cf-sample cf-sample--inline"
         aria-label="过滤效果"
       >
-        <div class="cf-sample__row">
+        <span class="cf-sample__label">
           <span class="cf-sample__key">试一段</span>
-          <NInput
-            v-model:value="sampleText"
-            placeholder="输入一段文字，看它发布后会变成什么样（只在本页演示，不发请求）"
-            class="cf-sample__input admin-field--long"
-          />
-        </div>
-        <div class="cf-sample__row">
-          <span class="cf-sample__key">发布后</span>
+          <AdminInfoTip :text="SAMPLE_RULE_TIP" :max-width="300" />
+        </span>
+        <NInput
+          v-model:value="sampleText"
+          size="small"
+          placeholder="输入文字实时试测当前词表效果"
+          class="cf-sample__input admin-field--long"
+        />
+        <span class="cf-sample__arrow" aria-hidden="true">→</span>
+        <div class="cf-sample__result">
           <p class="cf-sample__text" data-role="content-filter-sample">
             <template v-if="sampleText.trim().length > 0">
               <template
@@ -525,17 +530,16 @@ onMounted(load);
                 <mark v-if="segment.masked" class="is-masked">{{ segment.text }}</mark>
                 <span v-else>{{ segment.text }}</span>
               </template>
-              <span class="cf-note">（命中 {{ samplePreview.hits }} 处，只演示当前词表）</span>
             </template>
-            <span v-else class="cf-note">先在上面输入一段文字；演示只读本页当前词表，不发请求。</span>
+            <span v-else class="cf-note">输入文字即可对照发布后效果</span>
           </p>
-        </div>
-        <div class="cf-sample__row">
-          <span class="cf-sample__key">匹配规则</span>
-          <p class="cf-sample__text">
-            <code>1氨丙酮</code> <code>１氨丙酮</code> <code>1 氨 丙酮</code>
-            会被归一化成同一个词；反过来，两个字的短词更容易误伤，单字词不入表。
-          </p>
+          <span
+            v-if="sampleText.trim().length > 0"
+            class="cf-count"
+            :class="{ 'cf-count--block': samplePreview.hits > 0 }"
+          >
+            命中 {{ samplePreview.hits }} 处
+          </span>
         </div>
       </section>
 
@@ -651,7 +655,33 @@ onMounted(load);
           </div>
 
           <div id="cf-gap" class="cf-panel">
-            <h2 class="cf-panel__title">类目</h2>
+            <h2 class="cf-panel__title">
+              <span>类目</span>
+              <NPopover
+                v-if="missingRequiredCategories.length > 0"
+                trigger="click"
+                placement="left"
+                :style="{ maxWidth: '320px' }"
+              >
+                <template #trigger>
+                  <NButton size="tiny" quaternary data-role="cf-cli-recipe-trigger">
+                    如何导入
+                  </NButton>
+                </template>
+                <div class="cf-cli-recipe">
+                  <div>
+                    <strong>{{ missingRequiredCategories.map(categoryLabel).join("、") }}</strong>
+                    按设计只进数据库、不进仓库，导入前处于不过滤状态。
+                  </div>
+                  <div>
+                    1. 生成词表：<code>scripts/content-filter/build-wordlist.mjs</code>
+                  </div>
+                  <div>
+                    2. 部署机导入并重启：<code>server -filter-import</code>
+                  </div>
+                </div>
+              </NPopover>
+            </h2>
             <div
               v-for="option in CATEGORY_OPTIONS"
               :key="option.value"
@@ -673,28 +703,19 @@ onMounted(load);
                 >{{ categoryCount(option.value) }}</span
               >
             </div>
-            <p v-if="missingRequiredCategories.length > 0" class="cf-note mt-3">
-              <strong>{{ missingRequiredCategories.map(categoryLabel).join("、") }}</strong>
-              这几类按设计只进数据库、不进仓库，必须由部署侧生成后导入：在有 node 的机器上跑
-              <code>scripts/content-filter/build-wordlist.mjs</code> 产出词表，再到部署机用
-              <code>server -filter-import</code> 导入并重启服务。导入前这些类目处于完全不过滤状态。
-            </p>
           </div>
         </aside>
       </section>
 
       <section
         v-if="activeTab === 'retention'"
-        class="cf-panel max-w-[560px]"
+        class="cf-panel max-w-[600px]"
       >
-        <h2 class="cf-panel__title">命中记录保留期</h2>
-        <p class="cf-note">
-          关键词风险记录（命中词 + 命中位置前后 20 字上下文）保留多久由这里决定，默认 90 天。
-          清理任务每天读一次现值，改完保存即生效，不需要重启。记录是<strong>物理删除</strong>：
-          过期之后连上下文片段都不在库里了。
-        </p>
-        <div class="cf-filter-row mt-3">
-          <span class="cf-sample__key">保留天数（1–3650）</span>
+        <SettingRow
+          label="命中记录保留天数"
+          tip="关键词风险记录（命中词与前后 20 字上下文）的保留时长（1–3650，默认 90 天）。清理任务每日读取现值并物理删除过期记录，保存即生效。"
+          :bordered="false"
+        >
           <NInputNumber
             v-model:value="config.retain_days"
             :min="1"
@@ -702,17 +723,11 @@ onMounted(load);
             class="admin-field--number"
             data-role="content-filter-retain-days"
           />
-        </div>
-
-        <!-- 命中处置已搬到「文章审核设置 → 关键词命中处理」子页（2026-11-28）。
-             它写的是同一段配置（content_filter.auto_dispose），但那是「命中之后文章去哪」
-             的发布决策，与"词表长什么样"分开住更清楚；也让本页只碰词表与保留期。 -->
-        <h2 class="cf-panel__title mt-6">命中之后怎么处置</h2>
-        <p class="cf-note">
-          这段配置已移到
-          <NuxtLink to="/site/article-review/keywords">站点配置 → 文章审核设置 → 关键词命中处理</NuxtLink>
-          ：拦截词可选「放行 / 退回草稿 / 禁用」，观察词可选「放行 / 退回草稿」。
-          本页只管<strong>词表本身</strong>与保留期，保存词表不会再动那段设置。
+        </SettingRow>
+        <p class="cf-note mt-3">
+          命中后的自动处置请前往
+          <NuxtLink to="/site/article-review/keywords">文章审核设置 → 关键词命中处理</NuxtLink>
+          （本页仅保存词表与保留期，互不覆盖）。
         </p>
       </section>
     </template>

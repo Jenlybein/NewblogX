@@ -1,18 +1,16 @@
 <script setup lang="ts">
 import {
-  NAlert,
   NButton,
   NCard,
   NCheckbox,
   NCheckboxGroup,
   NForm,
-  NFormItem,
   NInput,
   NInputNumber,
-  NSpace,
   NSwitch,
   NTag,
 } from 'naive-ui'
+import AdminInfoTip from '~/components/admin/AdminInfoTip.vue'
 import { useRuntimeSectionEditor } from '~/composables/useRuntimeSectionEditor'
 import type { AIRuntimeConfig } from '~/types/api'
 
@@ -65,49 +63,57 @@ const AGENT_CLIENT_ACTION_ITEMS = [
   {
     name: 'navigate_page',
     label: '站内页面跳转',
-    tier: '自动执行',
+    tier: '自动',
+    requiresConfirm: false,
     desc: '仅允许跳转到本站读者页白名单相对路径，严禁外链与后台路径',
   },
   {
     name: 'scroll_to_heading',
     label: '滚动到文章章节',
-    tier: '自动执行',
+    tier: '自动',
+    requiresConfirm: false,
     desc: '在文章阅读页平滑滚动到指定 H1–H3 章节标题并高亮',
   },
   {
     name: 'set_theme',
     label: '切换浅色/深色主题',
-    tier: '自动执行',
+    tier: '自动',
+    requiresConfirm: false,
     desc: '切换读者站界面的浅色、深色或跟随系统模式',
   },
   {
     name: 'open_modal',
     label: '打开登录弹窗',
-    tier: '自动执行',
+    tier: '自动',
+    requiresConfirm: false,
     desc: '在未登录或需要身份验证时唤起站内登录弹窗',
   },
   {
     name: 'like_article',
     label: '点赞文章',
-    tier: '需卡片确认',
+    tier: '需确认',
+    requiresConfirm: true,
     desc: '在对话中生成确认卡片，用户点击确认后才提交点赞',
   },
   {
     name: 'bookmark_article',
     label: '收藏文章',
-    tier: '需卡片确认',
+    tier: '需确认',
+    requiresConfirm: true,
     desc: '在对话中生成确认卡片，用户点击确认后才收藏到默认收藏夹',
   },
   {
     name: 'follow_author',
     label: '关注作者',
-    tier: '需卡片确认',
+    tier: '需确认',
+    requiresConfirm: true,
     desc: '在对话中生成确认卡片，用户点击确认后才发起关注',
   },
   {
     name: 'create_draft_with_outline',
     label: '按大纲新建草稿',
-    tier: '需卡片确认',
+    tier: '需确认',
+    requiresConfirm: true,
     desc: '在对话中生成确认卡片，用户确认后创建草稿并前往写作页',
   },
 ] as const
@@ -124,6 +130,8 @@ const DEFAULT_AGENT: AIRuntimeConfig['agent'] = {
   max_tool_steps: 3,
   site_faq: '',
 }
+
+const whitelistView = ref<'tools' | 'actions'>('tools')
 
 // 归属切片 `ai.agent`：管理智能体 4 项能力开关、只读工具白名单、前端动作白名单、最大工具调用轮数与站点客服 FAQ。
 const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor('ai.agent', {
@@ -157,173 +165,265 @@ function updateEnabledTools(next: Array<string | number>) {
   config.value.agent.enabled_tools = next.map(item => String(item))
 }
 
-function selectAllTools() {
-  if (!config.value) return
-  config.value.agent.enabled_tools = [...ALL_TOOL_NAMES]
-}
-
-function clearAllTools() {
-  if (!config.value) return
-  config.value.agent.enabled_tools = []
-}
-
 function updateEnabledClientActions(next: Array<string | number>) {
   if (!config.value) return
   config.value.agent.enabled_client_actions = next.map(item => String(item))
 }
 
-function selectAllClientActions() {
+function selectCurrentWhitelist() {
   if (!config.value) return
+  if (whitelistView.value === 'tools') {
+    config.value.agent.enabled_tools = [...ALL_TOOL_NAMES]
+    return
+  }
   config.value.agent.enabled_client_actions = [...ALL_CLIENT_ACTION_NAMES]
 }
 
-function clearAllClientActions() {
+function clearCurrentWhitelist() {
   if (!config.value) return
+  if (whitelistView.value === 'tools') {
+    config.value.agent.enabled_tools = []
+    return
+  }
   config.value.agent.enabled_client_actions = []
 }
 </script>
 
 <template>
-  <div class="admin-settings-panel">
-    <NAlert type="info" :bordered="false" class="mb-4">
-      所有内置工具均为<strong>只读且强制脱敏</strong>，仅查询已发布且公开可见的站内数据，严禁读取草稿、隐藏内容或用户手机号/邮箱/IP。
-      工具循环受最大步数（1–5 轮）与单工具 3 秒硬超时保护，一次提问全链路仅消耗 1 次动作级额度。
-    </NAlert>
-
+  <div class="admin-settings-panel admin-settings-panel--wide">
     <NForm v-if="loaded" label-placement="top" :disabled="loading">
-      <NCard class="admin-card mb-4" title="1. 智能体能力开关" size="small">
-        <NSpace vertical :size="12">
-          <NFormItem label="站内导览（eino Graph 有界工具循环）">
+      <NCard class="admin-card mb-4" size="small">
+        <template #header>
+          <span class="ai-agent-card-title">
+            <span>能力开关与护栏</span>
+            <AdminInfoTip
+              text="所有内置工具均为只读且强制脱敏，仅查询已发布且公开可见的站内数据，严禁读取草稿、隐藏内容或用户手机号/邮箱/IP。单工具 3 秒硬超时，一次提问全链路仅消耗 1 次动作级额度。"
+              :max-width="340"
+            />
+          </span>
+        </template>
+
+        <template #header-extra>
+          <div class="ai-agent-steps-inline">
+            <span class="ai-agent-steps-label">最大工具调用轮数</span>
+            <AdminInfoTip text="工具循环最大调用轮数（1–5，默认 3），防止模型无限循环调用。" />
+            <NInputNumber
+              v-model:value="config.agent.max_tool_steps"
+              size="small"
+              class="admin-field--number ai-agent-steps-input"
+              data-role="agent-max-tool-steps"
+              :min="1"
+              :max="5"
+            />
+          </div>
+        </template>
+
+        <div class="ai-agent-switch-grid">
+          <div class="ai-agent-switch-tile">
+            <div class="ai-agent-switch-tile__meta">
+              <span class="ai-agent-switch-tile__label">站内导览</span>
+              <AdminInfoTip text="eino Graph 有界工具循环，按需调用已勾选的只读工具检索站内公开内容。" />
+            </div>
             <NSwitch
               v-model:value="config.agent.explore_enabled"
               data-agent-switch="explore_enabled"
             />
-          </NFormItem>
-          <NFormItem label="阅读页伴读（文章上下文与防注入边界）">
+          </div>
+
+          <div class="ai-agent-switch-tile">
+            <div class="ai-agent-switch-tile__meta">
+              <span class="ai-agent-switch-tile__label">阅读页伴读</span>
+              <AdminInfoTip text="基于当前文章上下文伴读与划词解惑，内置只读文章边界与防提示词注入护栏。" />
+            </div>
             <NSwitch
               v-model:value="config.agent.companion_enabled"
               data-agent-switch="companion_enabled"
             />
-          </NFormItem>
-          <NFormItem label="站点客服 FAQ（注入下方站内规则说明）">
+          </div>
+
+          <div class="ai-agent-switch-tile">
+            <div class="ai-agent-switch-tile__meta">
+              <span class="ai-agent-switch-tile__label">站点客服 FAQ</span>
+              <AdminInfoTip text="命中客服意图时注入下方维护的站点 FAQ 知识文本，不触发额外工具检索。" />
+            </div>
             <NSwitch
               v-model:value="config.agent.faq_enabled"
               data-agent-switch="faq_enabled"
             />
-          </NFormItem>
-          <NFormItem label="前端动作控制（白名单跳页 / 滚章节 / 切主题与写操作确认卡）">
+          </div>
+
+          <div class="ai-agent-switch-tile">
+            <div class="ai-agent-switch-tile__meta">
+              <span class="ai-agent-switch-tile__label">前端动作控制</span>
+              <AdminInfoTip text="允许调用白名单前端动作：跳页、滚章节、切主题等无副作用动作自动执行；写操作由前后端双重强制走确认卡片，绝不静默执行。" />
+            </div>
             <NSwitch
               v-model:value="config.agent.client_actions_enabled"
               data-agent-switch="client_actions_enabled"
             />
-          </NFormItem>
-        </NSpace>
+          </div>
+        </div>
       </NCard>
 
-      <NCard class="admin-card mb-4" title="2. 只读工具白名单与循环护栏" size="small">
-        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <span class="muted text-xs">
-            仅在「站内导览」分支中按工具名字典序挂载已勾选的只读工具；闲聊、伴读与客服问答均不挂载探索工具。
+      <NCard class="admin-card mb-4" size="small">
+        <template #header>
+          <span class="ai-agent-card-title">
+            <span>工具与动作白名单</span>
+            <AdminInfoTip
+              text="只读工具仅在「站内导览」分支按字典序挂载；前端动作需开启上方「前端动作控制」总开关后生效，写操作强制经确认卡片触发。"
+              :max-width="320"
+            />
           </span>
-          <NSpace :size="8">
-            <NButton size="tiny" quaternary @click="selectAllTools">全选</NButton>
-            <NButton size="tiny" quaternary @click="clearAllTools">清空</NButton>
-          </NSpace>
+        </template>
+
+        <template #header-extra>
+          <div class="flex items-center gap-1">
+            <NButton
+              size="tiny"
+              quaternary
+              data-role="agent-whitelist-select-all"
+              @click="selectCurrentWhitelist"
+            >
+              全选
+            </NButton>
+            <NButton
+              size="tiny"
+              quaternary
+              data-role="agent-whitelist-clear"
+              @click="clearCurrentWhitelist"
+            >
+              清空
+            </NButton>
+          </div>
+        </template>
+
+        <div class="ai-agent-whitelist-bar">
+          <div class="ai-agent-segmented" role="tablist" aria-label="白名单类别">
+            <button
+              type="button"
+              role="tab"
+              class="ai-agent-segmented__btn"
+              :class="{ 'is-active': whitelistView === 'tools' }"
+              :aria-selected="whitelistView === 'tools' ? 'true' : 'false'"
+              data-role="agent-whitelist-tab-tools"
+              @click="whitelistView = 'tools'"
+            >
+              <span>只读工具</span>
+              <span class="ai-agent-segmented__count">
+                {{ config.agent.enabled_tools.length }}/{{ ALL_TOOL_NAMES.length }}
+              </span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="ai-agent-segmented__btn"
+              :class="{ 'is-active': whitelistView === 'actions' }"
+              :aria-selected="whitelistView === 'actions' ? 'true' : 'false'"
+              data-role="agent-whitelist-tab-actions"
+              @click="whitelistView = 'actions'"
+            >
+              <span>前端动作</span>
+              <span class="ai-agent-segmented__count">
+                {{ config.agent.enabled_client_actions.length }}/{{ ALL_CLIENT_ACTION_NAMES.length }}
+              </span>
+            </button>
+          </div>
+
+          <NTag
+            v-if="whitelistView === 'actions' && !config.agent.client_actions_enabled"
+            size="small"
+            type="warning"
+            :bordered="false"
+          >
+            前端动作控制总开关已关闭，当前勾选暂不生效
+          </NTag>
         </div>
 
-        <NCheckboxGroup
-          :value="config.agent.enabled_tools"
-          data-role="agent-enabled-tools"
-          @update:value="updateEnabledTools"
-        >
-          <div class="mb-4 flex flex-col gap-2">
-            <div
-              v-for="tool in AGENT_TOOL_ITEMS"
-              :key="tool.name"
-              class="flex flex-wrap items-start justify-between gap-2 rounded border border-[var(--color-line)] px-3 py-2"
-            >
-              <NCheckbox :value="tool.name" :data-tool-checkbox="tool.name">
-                <span class="font-medium">{{ tool.label }}</span>
-                <span class="muted ml-2 text-xs">{{ tool.desc }}</span>
-              </NCheckbox>
-              <NTag size="small" :bordered="false" class="font-mono">
-                {{ tool.name }}
-              </NTag>
+        <div v-show="whitelistView === 'tools'">
+          <NCheckboxGroup
+            :value="config.agent.enabled_tools"
+            data-role="agent-enabled-tools"
+            @update:value="updateEnabledTools"
+          >
+            <div class="ai-agent-checklist-grid">
+              <div
+                v-for="tool in AGENT_TOOL_ITEMS"
+                :key="tool.name"
+                class="ai-agent-check-tile"
+              >
+                <div class="ai-agent-check-tile__left">
+                  <NCheckbox :value="tool.name" :data-tool-checkbox="tool.name">
+                    <span class="ai-agent-check-tile__label">{{ tool.label }}</span>
+                  </NCheckbox>
+                  <AdminInfoTip :text="tool.desc" />
+                </div>
+                <NTag size="small" :bordered="false" class="ai-agent-code-tag">
+                  {{ tool.name }}
+                </NTag>
+              </div>
             </div>
-          </div>
-        </NCheckboxGroup>
-
-        <NFormItem label="最大工具调用轮数（1–5，默认 3）">
-          <NInputNumber
-            v-model:value="config.agent.max_tool_steps"
-            class="admin-field--number"
-            data-role="agent-max-tool-steps"
-            :min="1"
-            :max="5"
-          />
-        </NFormItem>
-      </NCard>
-
-      <NCard class="admin-card mb-4" title="3. 前端动作白名单（Client Actions）" size="small">
-        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <span class="muted text-xs">
-            开启上方「前端动作控制」总开关后生效。无副作用动作自动执行；写操作由前后端双重强制走确认卡片，绝不静默执行。
-          </span>
-          <NSpace :size="8">
-            <NButton size="tiny" quaternary @click="selectAllClientActions">全选</NButton>
-            <NButton size="tiny" quaternary @click="clearAllClientActions">清空</NButton>
-          </NSpace>
+          </NCheckboxGroup>
         </div>
 
-        <NCheckboxGroup
-          :value="config.agent.enabled_client_actions"
-          :disabled="!config.agent.client_actions_enabled"
-          data-role="agent-enabled-client-actions"
-          @update:value="updateEnabledClientActions"
-        >
-          <div class="flex flex-col gap-2">
-            <div
-              v-for="action in AGENT_CLIENT_ACTION_ITEMS"
-              :key="action.name"
-              class="flex flex-wrap items-start justify-between gap-2 rounded border border-[var(--color-line)] px-3 py-2"
-            >
-              <NCheckbox :value="action.name" :data-client-action-checkbox="action.name">
-                <span class="font-medium">{{ action.label }}</span>
-                <span class="muted ml-2 text-xs">{{ action.desc }}</span>
-              </NCheckbox>
-              <NSpace :size="6" align="center">
-                <NTag
-                  size="small"
-                  :type="action.tier === '需卡片确认' ? 'warning' : 'info'"
-                  :bordered="false"
-                >
-                  {{ action.tier }}
-                </NTag>
-                <NTag size="small" :bordered="false" class="font-mono">
-                  {{ action.name }}
-                </NTag>
-              </NSpace>
+        <div v-show="whitelistView === 'actions'">
+          <NCheckboxGroup
+            :value="config.agent.enabled_client_actions"
+            :disabled="!config.agent.client_actions_enabled"
+            data-role="agent-enabled-client-actions"
+            @update:value="updateEnabledClientActions"
+          >
+            <div class="ai-agent-checklist-grid">
+              <div
+                v-for="action in AGENT_CLIENT_ACTION_ITEMS"
+                :key="action.name"
+                class="ai-agent-check-tile"
+                :class="{ 'is-disabled': !config.agent.client_actions_enabled }"
+              >
+                <div class="ai-agent-check-tile__left">
+                  <NCheckbox :value="action.name" :data-client-action-checkbox="action.name">
+                    <span class="ai-agent-check-tile__label">{{ action.label }}</span>
+                  </NCheckbox>
+                  <AdminInfoTip :text="action.desc" />
+                </div>
+                <div class="ai-agent-check-tile__tags">
+                  <NTag
+                    size="small"
+                    :type="action.requiresConfirm ? 'warning' : 'info'"
+                    :bordered="false"
+                  >
+                    {{ action.tier }}
+                  </NTag>
+                  <NTag size="small" :bordered="false" class="ai-agent-code-tag">
+                    {{ action.name }}
+                  </NTag>
+                </div>
+              </div>
             </div>
-          </div>
-        </NCheckboxGroup>
+          </NCheckboxGroup>
+        </div>
       </NCard>
 
-      <NCard class="admin-card mb-4" title="4. 站点客服 FAQ 知识文本" size="small">
-        <p class="muted mb-3 mt-0 text-xs">
-          维护投稿规范、审核时长、账号绑定/申诉流程、Markdown/公式用法等站点说明（最多 8000 字）；命中客服意图时注入稳定前缀，不触发额外工具检索。
-        </p>
-        <NFormItem label="站点 FAQ 内容">
-          <NInput
-            v-model:value="config.agent.site_faq"
-            type="textarea"
-            class="admin-field--long"
-            data-role="agent-site-faq"
-            :rows="8"
-            :maxlength="8000"
-            show-count
-            placeholder="例如：1. 如何投稿：在顶部点击「写文章」进入写作工作台，保存草稿或点击发布提交审核…"
-          />
-        </NFormItem>
+      <NCard class="admin-card mb-4" size="small">
+        <template #header>
+          <span class="ai-agent-card-title">
+            <span>站点客服 FAQ</span>
+            <AdminInfoTip
+              text="维护投稿规范、审核时长、账号绑定/申诉流程、Markdown/公式用法等站点说明（最多 8000 字）；命中客服意图时注入稳定前缀，不触发额外工具检索。"
+              :max-width="340"
+            />
+          </span>
+        </template>
+
+        <NInput
+          v-model:value="config.agent.site_faq"
+          type="textarea"
+          class="admin-field--long ai-agent-faq-full"
+          data-role="agent-site-faq"
+          :rows="7"
+          :maxlength="8000"
+          show-count
+          placeholder="例如：1. 如何投稿：在顶部点击「写文章」进入写作工作台，保存草稿或点击发布提交审核…"
+        />
       </NCard>
 
       <NButton type="primary" :loading="saving" @click="save">保存智能体与工具配置</NButton>
@@ -331,3 +431,197 @@ function clearAllClientActions() {
     <div v-else class="admin-empty">{{ loading ? '配置加载中' : '配置加载失败，刷新页面重试' }}</div>
   </div>
 </template>
+
+<style scoped>
+.ai-agent-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.ai-agent-steps-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.ai-agent-steps-label {
+  color: var(--color-ink-muted);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.ai-agent-steps-input {
+  width: 5.75rem;
+  max-width: 5.75rem;
+}
+
+.ai-agent-switch-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.625rem;
+}
+
+@media (min-width: 640px) {
+  .ai-agent-switch-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.ai-agent-switch-tile {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.625rem 0.875rem;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.ai-agent-switch-tile__meta {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.ai-agent-switch-tile__label {
+  color: var(--color-ink);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.ai-agent-whitelist-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.ai-agent-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.1875rem;
+  border: 1px solid var(--color-line-faint);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-subtle);
+}
+
+.ai-agent-segmented__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.3125rem 0.75rem;
+  border: 0;
+  border-radius: calc(var(--radius-sm) - 2px);
+  background: transparent;
+  color: var(--color-ink-muted);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ai-agent-segmented__btn:hover:not(.is-active) {
+    color: var(--color-ink);
+  }
+}
+
+.ai-agent-segmented__btn:active {
+  transform: scale(0.97);
+}
+
+.ai-agent-segmented__btn.is-active {
+  background: var(--color-surface-raised);
+  color: var(--color-ink);
+  font-weight: 600;
+  box-shadow: var(--shadow-card);
+}
+
+.ai-agent-segmented__count {
+  color: var(--color-ink-faint);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.ai-agent-segmented__btn.is-active .ai-agent-segmented__count {
+  color: var(--color-ink-muted);
+}
+
+.ai-agent-checklist-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem 0.75rem;
+}
+
+@media (min-width: 768px) {
+  .ai-agent-checklist-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.ai-agent-check-tile {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.ai-agent-check-tile.is-disabled {
+  background: var(--color-bg-subtle);
+}
+
+.ai-agent-check-tile__left {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.ai-agent-check-tile__label {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.ai-agent-check-tile__tags {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.ai-agent-code-tag {
+  flex: none;
+  font-family: var(--font-mono);
+}
+
+.ai-agent-faq-full {
+  width: 100%;
+  max-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-agent-segmented__btn {
+    transition-duration: 0ms;
+  }
+
+  .ai-agent-segmented__btn:active {
+    transform: none;
+  }
+}
+</style>

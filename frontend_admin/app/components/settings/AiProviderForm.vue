@@ -2,6 +2,7 @@
 import { NButton, NForm, NFormItem, NInput, NModal, NSelect, NSpace, useMessage } from 'naive-ui'
 import { createAiProvider, updateAiProvider } from '~/services/admin'
 import { mergeVendorFields, vendorFieldDefaults } from '~/utils/aiProvider'
+import { formatRuntimeConfigError } from '~/utils/runtimeConfigOwnership'
 import type { AIProviderItem, AIProviderPayload, VendorItem } from '~/types/api'
 
 const props = defineProps<{
@@ -83,15 +84,15 @@ async function submit() {
   try {
     if (props.item) {
       await updateAiProvider(props.item.id, payload)
-      message.success('配置已更新')
+      message.success('模型实例已更新')
     } else {
       await createAiProvider(payload)
-      message.success('配置已添加，记得点「启用」让它生效')
+      message.success('模型实例已添加，可在下方「模型档位」中绑定使用')
     }
     emit('saved')
     emit('update:show', false)
-  } catch {
-    message.error('保存失败')
+  } catch (error) {
+    message.error(formatRuntimeConfigError(error, '保存失败'))
   } finally {
     saving.value = false
   }

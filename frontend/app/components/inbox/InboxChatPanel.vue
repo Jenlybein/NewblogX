@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useMediaQuery } from "@vueuse/core";
 import { IconLoader2, IconPhoto, IconPlugConnectedX } from "@tabler/icons-vue";
 import { NButton, NInput, NTag } from "naive-ui";
@@ -38,6 +38,7 @@ const props = defineProps<{
   sessionPending: boolean;
   messagePending: boolean;
   imagePending: boolean;
+  sendPending?: boolean;
   /** 是否还有更早的消息可上滑加载。 */
   hasMoreHistory: boolean;
   olderPending: boolean;
@@ -79,6 +80,29 @@ const narrowPane = ref<"list" | "chat">(props.currentSession ? "chat" : "list");
 const sessionsDrawerOpen = ref(false);
 const isPhoneViewport = useMediaQuery("(max-width: 767px)");
 const narrowPaneClass = computed(() => (narrowPane.value === "chat" ? "is-narrow-chat" : "is-narrow-list"));
+
+function handleDraftKeydown(event: KeyboardEvent) {
+  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+    event.preventDefault();
+    if (props.draft.trim() && !props.sendPending) {
+      emit("send");
+    }
+  }
+}
+
+function handleSessionsDrawerKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape" && sessionsDrawerOpen.value) {
+    sessionsDrawerOpen.value = false;
+  }
+}
+
+onMounted(() => {
+  window.addEventListener("keydown", handleSessionsDrawerKeydown);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", handleSessionsDrawerKeydown);
+});
 
 watch(
   () => props.currentSession?.session_id ?? null,
@@ -190,6 +214,9 @@ function handleImagePicked(event: Event) {
       <aside
         id="studio-chat-sessions"
         class="studio-inbox-grid__aside studio-chat-sessions-drawer"
+        :role="isPhoneViewport ? 'dialog' : undefined"
+        :aria-modal="isPhoneViewport && sessionsDrawerOpen ? 'true' : undefined"
+        :aria-label="isPhoneViewport ? '私信会话列表' : undefined"
         :inert="isPhoneViewport && !sessionsDrawerOpen ? true : undefined"
       >
         <button type="button" class="studio-chat-sessions-close" aria-label="收起会话列表" @click="sessionsDrawerOpen = false">×</button>
@@ -212,17 +239,18 @@ function handleImagePicked(event: Event) {
             type="button"
             class="studio-chat-session"
             :class="{ 'is-active': activeSessionId === session.session_id }"
+            :aria-current="activeSessionId === session.session_id ? 'true' : undefined"
             @click="selectSession(session.session_id)"
           >
             <AppAvatar :src="session.receiver_avatar" :name="session.receiver_nickname" fallback="私" />
             <div class="min-w-0 flex-1 text-left">
               <div class="flex items-center justify-between gap-2">
                 <strong class="truncate">{{ session.receiver_nickname }}</strong>
-                <span class="muted text-xs">{{ formatDateTimeLabel(session.last_msg_time || undefined) }}</span>
+                <span class="muted text-xs tabular-nums">{{ formatDateTimeLabel(session.last_msg_time || undefined) }}</span>
               </div>
               <div class="mt-1 flex items-center gap-2">
                 <span class="muted truncate text-sm">{{ session.last_msg_content }}</span>
-                <NTag v-if="session.unread_count" size="small" type="error">{{ session.unread_count }}</NTag>
+                <NTag v-if="session.unread_count" size="small" type="error" class="tabular-nums">{{ session.unread_count }}</NTag>
               </div>
             </div>
           </button>
@@ -240,12 +268,13 @@ function handleImagePicked(event: Event) {
           </div>
           <div v-else />
 
-          <div v-if="showSocketBadge" class="studio-socket-badge" :class="`is-${socketStatus}`">
+          <div v-if="showSocketBadge" class="studio-socket-badge" :class="`is-${socketStatus}`" role="status" aria-live="polite">
             <component
               :is="socketStatus === 'connecting' ? IconLoader2 : IconPlugConnectedX"
               :size="16"
               aria-hidden="true"
               class="shrink-0"
+              :class="{ 'animate-spin motion-reduce:animate-none': socketStatus === 'connecting' }"
             />
             <span>{{ socketBadgeLabel }}</span>
             <NButton quaternary size="tiny" @click="emit('reconnect')">重连</NButton>
@@ -253,7 +282,14 @@ function handleImagePicked(event: Event) {
         </div>
 
         <template v-if="currentSession">
-          <div ref="scrollerRef" class="studio-chat-thread studio-chat-scroller" @scroll.passive="onThreadScroll()">
+          <div
+            ref="scrollerRef"
+            class="studio-chat-thread studio-chat-scroller"
+            role="log"
+            aria-live="polite"
+            aria-relevant="additions"
+            @scroll.passive="onThreadScroll()"
+          >
             <div v-if="olderPending" class="studio-chat-load-older">正在拉取更早的消息…</div>
             <div v-else-if="!hasMoreHistory && timeline.length" class="studio-chat-load-older">没有更早的消息</div>
 
@@ -321,22 +357,29 @@ function handleImagePicked(event: Event) {
               :value="draft"
               type="textarea"
               :autosize="{ minRows: 2, maxRows: 5 }"
-              placeholder="输入消息…"
+              placeholder="输入消息…（Ctrl / Cmd + Enter 发送）"
               name="chat-draft"
               @update:value="emit('update:draft', $event)"
+              @keydown="handleDraftKeydown"
             />
             <div class="studio-chat-composer__actions">
               <div class="flex flex-wrap items-center gap-2">
-                <NButton type="primary" :loading="messagePending" @click="emit('send')">
+                <NButton
+                  type="primary"
+                  :loading="sendPending"
+                  :disabled="!draft.trim() || sendPending"
+                  @click="emit('send')"
+                >
                   {{ isMarkdownDraft ? "发送 Markdown" : "发送文本" }}
                 </NButton>
                 <NButton :loading="imagePending" @click="openImagePicker()">
-                  <template #icon><IconPhoto :size="16" /></template>
+                  <template #icon><IconPhoto :size="16" aria-hidden="true" /></template>
                   发送图片
                 </NButton>
                 <NButton
                   quaternary
                   :type="isMarkdownDraft ? 'primary' : 'default'"
+                  :aria-pressed="isMarkdownDraft"
                   @click="emit('update:draftType', isMarkdownDraft ? 1 : 7)"
                 >{{ isMarkdownDraft ? "Markdown" : "纯文本" }}</NButton>
                 <NButton quaternary @click="emit('removeSession', currentSession.session_id)">删除会话</NButton>

@@ -3,6 +3,7 @@ import { nextTick, useTemplateRef, watch } from "vue";
 import { IconTrash } from "@tabler/icons-vue";
 import { NButton } from "naive-ui";
 
+import LoadingSkeleton from "~/components/common/LoadingSkeleton.vue";
 import StudioEmptyState from "~/components/studio/StudioEmptyState.vue";
 import type { MessageCenterEntry, MessageCenterTab } from "~/utils/messageCenter";
 import { formatDateTimeLabel } from "~/utils/format";
@@ -20,6 +21,8 @@ import { formatDateTimeLabel } from "~/utils/format";
 const props = defineProps<{
   items: MessageCenterEntry[];
   pending: boolean;
+  markingRead?: boolean;
+  clearingGroup?: boolean;
   hasMore: boolean;
   activeTab: MessageCenterTab;
   emptyTitle: string;
@@ -78,13 +81,33 @@ watch(
         <h2 class="section-title">消息</h2>
       </div>
       <div class="flex flex-wrap items-center gap-2">
-        <NButton quaternary size="small" @click="emit('markAllRead')">全部已读</NButton>
-        <NButton quaternary size="small" @click="emit('clearGroup')">清空当前分组</NButton>
+        <NButton
+          quaternary
+          size="small"
+          :loading="markingRead"
+          :disabled="!items.length || pending || markingRead || clearingGroup"
+          @click="emit('markAllRead')"
+        >
+          全部已读
+        </NButton>
+        <NButton
+          quaternary
+          size="small"
+          :loading="clearingGroup"
+          :disabled="!items.length || pending || markingRead || clearingGroup"
+          @click="emit('clearGroup')"
+        >
+          清空当前分组
+        </NButton>
       </div>
     </div>
 
+    <div v-if="pending && !items.length" class="mt-4">
+      <LoadingSkeleton variant="card" :rows="4" label="正在同步消息数据" />
+    </div>
+
     <div
-      v-if="items.length"
+      v-else-if="items.length"
       ref="listScroller"
       class="message-list message-list__scroller"
       @scroll.passive="tryLoadMore()"

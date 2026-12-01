@@ -23,7 +23,7 @@ const emit = defineEmits<{
   <div class="flex items-center gap-3">
     <button
       type="button"
-      class="shrink-0 cursor-pointer rounded-field p-0"
+      class="shrink-0 cursor-pointer rounded-field p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
       :disabled="loading"
       title="看不清？点一下换一张"
       aria-label="刷新图形验证码"
@@ -39,7 +39,9 @@ const emit = defineEmits<{
       :value="code"
       maxlength="6"
       placeholder="图形验证码"
+      aria-label="图形验证码"
       data-role="captcha-input"
+      :input-props="{ autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' }"
       @update:value="value => emit('update:code', value)"
     />
   </div>

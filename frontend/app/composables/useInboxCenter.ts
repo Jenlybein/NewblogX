@@ -500,19 +500,27 @@ export function useInboxCenter(options: UseInboxCenterOptions = {}) {
     }
   }
 
+  const sendPending = ref(false);
+
   /** 发送草稿框里的内容；类型由 chatDraftType 决定（文本或 Markdown）。 */
   async function sendCurrentChatMessage(): Promise<false | SendCurrentChatMessageResult> {
+    if (sendPending.value) {
+      return false;
+    }
     const content = chatDraft.value.trim();
     if (!content) {
       return false;
     }
 
+    sendPending.value = true;
     chatDraft.value = "";
     try {
       return await deliverChatMessage(content, chatDraftType.value);
     } catch (error) {
       chatDraft.value = content;
       throw error;
+    } finally {
+      sendPending.value = false;
     }
   }
 
@@ -640,6 +648,7 @@ export function useInboxCenter(options: UseInboxCenterOptions = {}) {
     chatDraft,
     chatDraftType,
     imagePending,
+    sendPending,
     sessionPending,
     messagePending,
     hasMoreHistory,

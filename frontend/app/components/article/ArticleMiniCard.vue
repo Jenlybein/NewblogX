@@ -123,9 +123,11 @@ const { hasCover, markCoverFailed } = useCoverVisibility(() => props.cover);
     transform var(--motion-fast) var(--motion-ease);
 }
 
-.article-mini-card:hover {
-  border-color: var(--color-line-strong);
-  transform: translateY(-1px);
+@media (hover: hover) and (pointer: fine) {
+  .article-mini-card:hover {
+    border-color: var(--color-line-strong);
+    transform: translateY(-1px);
+  }
 }
 
 /* 封面锁 16:9（与列表 / 详情同一个形状），宽度随列宽伸缩，不写任何高度档。 */
@@ -135,6 +137,13 @@ const { hasCover, markCoverFailed } = useCoverVisibility(() => props.cover);
   overflow: hidden;
   border-radius: var(--radius-sm);
   background: var(--color-line-faint);
+}
+
+.article-mini-card__cover:focus-visible,
+.article-mini-card__title:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
 }
 
 .article-mini-card__title-row {
@@ -157,13 +166,16 @@ const { hasCover, markCoverFailed } = useCoverVisibility(() => props.cover);
   -webkit-line-clamp: 2;
 }
 
-.article-mini-card__title:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+@media (hover: hover) and (pointer: fine) {
+  .article-mini-card__title:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
 }
 
 /* 行内「移出」：只占一个图标位，不抢标题宽度（标题自带两行截断）。 */
 .article-mini-card__remove {
+  position: relative;
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
@@ -178,16 +190,24 @@ const { hasCover, markCoverFailed } = useCoverVisibility(() => props.cover);
   cursor: pointer;
   transition:
     border-color var(--motion-fast) var(--motion-ease),
-    color var(--motion-fast) var(--motion-ease);
+    color var(--motion-fast) var(--motion-ease),
+    transform 120ms ease-out;
 }
 
-.article-mini-card__remove:hover,
+@media (hover: hover) and (pointer: fine) {
+  .article-mini-card__remove:hover {
+    border-color: var(--color-line-strong);
+    color: var(--color-ink);
+  }
+}
+
+.article-mini-card__remove:active {
+  transform: scale(0.95);
+}
+
 .article-mini-card__remove:focus-visible {
   border-color: var(--color-line-strong);
   color: var(--color-ink);
-}
-
-.article-mini-card__remove:focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
 }
@@ -201,6 +221,7 @@ const { hasCover, markCoverFailed } = useCoverVisibility(() => props.cover);
   color: var(--color-ink-muted);
   font-family: var(--font-mono);
   font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
   letter-spacing: 0.04em;
 }
 
@@ -214,10 +235,32 @@ const { hasCover, markCoverFailed } = useCoverVisibility(() => props.cover);
   padding-top: 2px;
 }
 
-/* 窄屏只放大触摸留白，不改封面形状。 */
+/* 窄屏与触屏扩大点击热区至 44px，不改封面形状。 */
 @media (max-width: 768px) {
+  .article-mini-card__remove::after {
+    content: "";
+    position: absolute;
+    inset: -9px;
+  }
+}
+
+@media (pointer: coarse) {
+  .article-mini-card__remove::after {
+    content: "";
+    position: absolute;
+    inset: -9px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .article-mini-card,
   .article-mini-card__remove {
-    padding: 6px;
+    transition: none;
+  }
+
+  .article-mini-card:hover,
+  .article-mini-card__remove:active {
+    transform: none;
   }
 }
 </style>

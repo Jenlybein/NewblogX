@@ -26,7 +26,7 @@ const schema = toTypedSchema(
   }),
 );
 
-const { defineField, handleSubmit, errors, values } = useForm({
+const { defineField, handleSubmit, errors, values, isSubmitting } = useForm({
   validationSchema: schema,
   initialValues: {
     email: "",
@@ -89,7 +89,13 @@ const onSubmit = handleSubmit(async (formValues) => {
           v-bind="emailCodeProps"
           placeholder="输入邮箱验证码"
           :input-props="{ inputmode: 'numeric', autocomplete: 'one-time-code' }" />
-        <NButton secondary :disabled="codeFlow.sendDisabled.value" @click="handleSendCode">
+        <NButton
+          secondary
+          class="min-w-[6.5rem] shrink-0 tabular-nums"
+          :loading="codeFlow.sending.value"
+          :disabled="codeFlow.sendDisabled.value"
+          @click="handleSendCode"
+        >
           {{ codeFlow.sendLabel.value }}
         </NButton>
       </div>
@@ -103,7 +109,7 @@ const onSubmit = handleSubmit(async (formValues) => {
         @refresh="codeFlow.captcha.refresh"
       />
     </NFormItem>
-    <NButton type="primary" attr-type="submit" block :loading="authStore.pending">
+    <NButton type="primary" attr-type="submit" block :loading="isSubmitting || authStore.pending">
       邮箱登录
     </NButton>
   </NForm>

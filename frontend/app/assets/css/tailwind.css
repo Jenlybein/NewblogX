@@ -2083,7 +2083,7 @@
   }
 
   .studio-inbox-grid {
-    @apply grid min-h-[620px] lg:grid-cols-[280px_minmax(0,1fr)];
+    @apply grid lg:min-h-[620px] lg:grid-cols-[280px_minmax(0,1fr)];
     /* 单一内容卡不该被消息条数撑到视口外：私信自己的滚动容器负责溢出。 */
     max-height: min(78dvh, 760px);
   }
@@ -2167,9 +2167,22 @@
   }
 
   /* hover 只给未激活段：激活块是深墨面，垫一层淡底会把它读成"半选中"。 */
-  .message-center__subnav-segment:not([data-active="true"]) .message-center-tab:hover {
-    background: var(--color-line-faint);
-    color: var(--color-ink);
+  @media (hover: hover) and (pointer: fine) {
+    .message-center__subnav-segment:not([data-active="true"]) .message-center-tab:hover {
+      background: var(--color-line-faint);
+      color: var(--color-ink);
+    }
+  }
+
+  .message-center-tab:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: -2px;
+  }
+
+  @media (pointer: coarse) {
+    .message-center-tab {
+      min-height: 44px;
+    }
   }
 
   .message-center-tab.is-active {
@@ -2178,7 +2191,7 @@
   }
 
   .message-center-tab__count {
-    @apply inline-flex min-w-6 items-center justify-center rounded-pill px-2 py-0.5 text-xs font-semibold;
+    @apply inline-flex min-w-6 items-center justify-center rounded-pill px-2 py-0.5 text-xs font-semibold tabular-nums;
     background: var(--color-line-faint);
     color: var(--color-ink);
   }
@@ -2227,6 +2240,12 @@
     color: var(--color-ink);
   }
 
+  .message-row__title:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+    border-radius: var(--radius-sm);
+  }
+
   .message-row.is-unread .message-row__title {
     font-weight: 650;
   }
@@ -2237,7 +2256,7 @@
   }
 
   .message-row__time {
-    @apply mt-2 block text-xs;
+    @apply mt-2 block text-xs tabular-nums;
     color: var(--color-ink-faint);
   }
 
@@ -2260,6 +2279,14 @@
   .message-row:focus-within .message-row__delete,
   .message-row__delete:focus-visible {
     opacity: 1;
+  }
+
+  @media (hover: none), (pointer: coarse) {
+    .message-row__delete {
+      opacity: 0.72;
+      min-width: 44px;
+      min-height: 44px;
+    }
   }
 
   .message-list__footer {
@@ -2298,8 +2325,15 @@
     touch-action: manipulation;
   }
 
-  .studio-chat-session:hover {
-    background: var(--color-line-faint);
+  @media (hover: hover) and (pointer: fine) {
+    .studio-chat-session:hover {
+      background: var(--color-line-faint);
+    }
+  }
+
+  .studio-chat-session:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
   }
 
   /* 选中态与 hover 必须不同：抬升面 + 左侧细条 + 极轻抬升，避免"看不出选了谁"。 */
@@ -2371,7 +2405,7 @@
   }
 
   .studio-chat-bubble__meta {
-    @apply mt-2 flex items-center gap-2 text-xs;
+    @apply mt-2 flex items-center gap-2 text-xs tabular-nums;
     color: var(--color-ink-faint);
   }
 
@@ -2381,9 +2415,21 @@
     transition: opacity var(--motion-fast) var(--motion-ease);
   }
 
-  .studio-chat-bubble:hover .studio-chat-bubble__delete,
+  @media (hover: hover) and (pointer: fine) {
+    .studio-chat-bubble:hover .studio-chat-bubble__delete {
+      opacity: 1;
+    }
+  }
+
   .studio-chat-bubble__delete:focus-visible {
     opacity: 1;
+  }
+
+  @media (hover: none), (pointer: coarse) {
+    .studio-chat-bubble__delete {
+      opacity: 0.72;
+      min-height: 36px;
+    }
   }
 
   .studio-chat-receipt {
@@ -4451,6 +4497,12 @@ html {
     cursor: pointer;
   }
 
+  .studio-chat-sessions-tab:focus-visible,
+  .studio-chat-sessions-close:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+
   .studio-inbox-grid__aside {
     position: fixed;
     top: 0;
@@ -4459,7 +4511,9 @@ html {
     z-index: 70;
     display: block !important;
     width: min(86vw, 20rem);
+    padding-bottom: calc(1.25rem + env(safe-area-inset-bottom));
     overflow-y: auto;
+    overscroll-behavior: contain;
     background: var(--color-surface-raised);
     translate: -100% 0;
     /* 收起方向：位移走 base 档，visibility 延迟到位移结束才生效 ——
@@ -4468,6 +4522,13 @@ html {
     transition:
       translate var(--motion-base) var(--motion-ease),
       visibility 0s linear var(--motion-base);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .studio-inbox-grid__aside,
+    .studio-inbox-card.is-sessions-drawer-open .studio-inbox-grid__aside {
+      transition: none;
+    }
   }
 
   .studio-chat-sessions-drawer {

@@ -26,7 +26,7 @@ const schema = toTypedSchema(
   }),
 );
 
-const { defineField, handleSubmit, errors, values } = useForm({
+const { defineField, handleSubmit, errors, values, isSubmitting } = useForm({
   validationSchema: schema,
   initialValues: {
     phone: "",
@@ -84,7 +84,13 @@ const onSubmit = handleSubmit(async (formValues) => {
           maxlength="8"
           placeholder="输入短信验证码"
           :input-props="{ inputmode: 'numeric', autocomplete: 'one-time-code' }" />
-        <NButton secondary :disabled="codeFlow.sendDisabled.value" @click="handleSendCode">
+        <NButton
+          secondary
+          class="min-w-[6.5rem] shrink-0 tabular-nums"
+          :loading="codeFlow.sending.value"
+          :disabled="codeFlow.sendDisabled.value"
+          @click="handleSendCode"
+        >
           {{ codeFlow.sendLabel.value }}
         </NButton>
       </div>
@@ -98,7 +104,7 @@ const onSubmit = handleSubmit(async (formValues) => {
         @refresh="codeFlow.captcha.refresh"
       />
     </NFormItem>
-    <NButton type="primary" attr-type="submit" block :loading="authStore.pending">
+    <NButton type="primary" attr-type="submit" block :loading="isSubmitting || authStore.pending">
       登录 / 注册
     </NButton>
     <p class="mt-3 text-center text-xs muted">未注册的手机号验证通过后将自动创建账号</p>

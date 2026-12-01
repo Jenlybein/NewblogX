@@ -60,8 +60,7 @@ const hasLength = computed(() => !isMath.value)
   <div class="admin-settings-panel">
     <NAlert type="info" :bordered="false" class="mb-4">
       本页管<strong>总开关、哪些入口要验证码、图片长什么样</strong>。
-      读者站不读这里，它读公开只读端点 <code>GET /api/site/login_capabilities</code> ——
-      那个端点把总开关与四个闸门合取后只回布尔位，不带任何图片参数。
+      读者站只读取公开的开关状态（不暴露任何验证码生成参数），保存后立即生效。
     </NAlert>
     <NAlert type="warning" :bordered="false" class="mb-4">
       修改<strong>有效期</strong>只影响之后新生成的图：已经发到用户浏览器里的那张，

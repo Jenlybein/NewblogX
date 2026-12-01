@@ -334,7 +334,7 @@ function close() {
               {{ coverPreviewUrl ? "重新选择" : "选择图片" }}
             </NButton>
             <NButton
-              v-if="coverPreviewUrl"
+              v-if="pendingCover || uploadedCover"
               quaternary
               size="small"
               :disabled="submitting || uploading"

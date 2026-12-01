@@ -59,8 +59,10 @@ const message = useMessage()
 const dialog = useDialog()
 const auth = useAuthStore()
 
-const loading = ref(false)
+const loading = ref(true)
 const saving = ref(false)
+const creating = ref(false)
+const mutatingId = ref<string | null>(null)
 const rows = ref<UserListItem[]>([])
 const total = ref(0)
 const selected = ref<UserListItem | null>(null)
@@ -157,15 +159,17 @@ const columns: DataTableColumns<UserListItem> = [
     render: row => {
       // 「解除禁言」只在真有禁言时出现；已到期的行列里已经是 —，也就不该再有按钮。
       const muted = muteStatusText(row.mute_until) !== ''
+      const rowBusy = mutatingId.value === row.id
       return h(NSpace, { size: 4, justify: 'end' }, {
         default: () => [
-          h(NButton, { size: 'small', tertiary: true, onClick: () => openEditor(row) }, { default: () => '编辑' }),
+          h(NButton, { size: 'small', tertiary: true, disabled: mutatingId.value !== null, onClick: () => openEditor(row) }, { default: () => '编辑' }),
           muted
             ? h(NButton, {
               size: 'small',
               tertiary: true,
               type: 'warning',
-              disabled: isSelf(row),
+              loading: rowBusy,
+              disabled: isSelf(row) || mutatingId.value !== null,
               title: isSelf(row) ? '不能改自己的账号状态' : undefined,
               onClick: () => confirmUnmute(row),
             }, { default: () => '解除禁言' })
@@ -175,7 +179,8 @@ const columns: DataTableColumns<UserListItem> = [
               size: 'small',
               tertiary: true,
               type: 'primary',
-              disabled: isSelf(row),
+              loading: rowBusy,
+              disabled: isSelf(row) || mutatingId.value !== null,
               title: isSelf(row) ? '不能改自己的账号状态' : undefined,
               onClick: () => confirmUnban(row),
             }, { default: () => '解封' })
@@ -183,7 +188,8 @@ const columns: DataTableColumns<UserListItem> = [
               size: 'small',
               tertiary: true,
               type: 'error',
-              disabled: isSelf(row),
+              loading: rowBusy,
+              disabled: isSelf(row) || mutatingId.value !== null,
               title: isSelf(row) ? '不能改自己的账号状态' : undefined,
               onClick: () => confirmBan(row),
             }, { default: () => '封禁' }),
@@ -198,7 +204,7 @@ function openEditor(row: UserListItem) {
   editForm.user_id = row.id
   editForm.username = row.username
   editForm.nickname = row.nickname
-  editForm.abstract = ''
+  editForm.abstract = row.abstract || ''
   // 缺省按注册用户，绝不默认成管理员（见 utils/roles.ts 的历史事故）。
   editForm.role = row.role || ROLE_USER
   editForm.status = row.status || STATUS_ACTIVE
@@ -252,30 +258,44 @@ async function saveUser() {
  * 这是独立动作、立刻提交，不跟「保存变更」一起走：删头像不该顺手把
  * 表单里还没保存的昵称/角色一起写进去。
  */
-async function removeAvatar() {
+function removeAvatar() {
   if (!selected.value || saving.value) return
-  saving.value = true
-  try {
-    await updateAdminUser({ user_id: selected.value.id, avatar_image_id: '' })
-    message.success('头像已删除')
-    await refresh()
-    // 列表刷新后把抽屉里的选中行换成最新的一份，头像预览才会跟着变。
-    const fresh = rows.value.find(item => item.id === selected.value?.id)
-    if (fresh) selected.value = fresh
-  } catch (error) {
-    message.error(error instanceof Error ? `删除头像失败：${error.message}` : '删除头像失败，请稍后重试')
-  } finally {
-    saving.value = false
-  }
+  const target = selected.value
+  dialog.warning({
+    title: '删除用户头像',
+    content: `确认删除「${displayName(target)}」的头像？删除后将立即生效并回退到首字母头像。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    async onPositiveClick() {
+      saving.value = true
+      try {
+        await updateAdminUser({ user_id: target.id, avatar_image_id: '' })
+        message.success('头像已删除')
+        await refresh()
+        // 列表刷新后把抽屉里的选中行换成最新的一份，头像预览才会跟着变。
+        const fresh = rows.value.find(item => item.id === selected.value?.id)
+        if (fresh) selected.value = fresh
+      } catch (error) {
+        message.error(error instanceof Error ? `删除头像失败：${error.message}` : '删除头像失败，请稍后重试')
+      } finally {
+        saving.value = false
+      }
+    },
+  })
 }
 
-/** 封禁 / 解封只改 status：封禁 = 3，解封 = 1（禁用 2 走抽屉里的状态下拉）。 */async function applyStatus(row: UserListItem, status: number, successText: string) {
+/** 封禁 / 解封只改 status：封禁 = 3，解封 = 1（禁用 2 走抽屉里的状态下拉）。 */
+async function applyStatus(row: UserListItem, status: number, successText: string) {
+  if (mutatingId.value !== null) return
+  mutatingId.value = row.id
   try {
     await updateAdminUser({ user_id: row.id, status })
     message.success(successText)
     await refresh()
   } catch (error) {
     message.error(error instanceof Error ? `${successText}失败：${error.message}` : '操作失败，请稍后重试')
+  } finally {
+    mutatingId.value = null
   }
 }
 
@@ -315,23 +335,29 @@ async function confirmUnmute(row: UserListItem) {
     positiveText: '解除禁言',
     negativeText: '取消',
     async onPositiveClick() {
+      if (mutatingId.value !== null) return
+      mutatingId.value = row.id
       try {
         await unmuteAdminUser(row.id)
         message.success('已解除禁言')
         await refresh()
       } catch (error) {
         message.error(error instanceof Error ? `解除禁言失败：${error.message}` : '解除禁言失败，请稍后重试')
+      } finally {
+        mutatingId.value = null
       }
     },
   })
 }
 
 async function submitCreate() {
+  if (creating.value) return
   if (!createForm.username || !createForm.password) {
     message.warning('请输入用户名和密码')
     return
   }
 
+  creating.value = true
   try {
     await createAdminUser({
       username: createForm.username,
@@ -345,6 +371,8 @@ async function submitCreate() {
     await refresh()
   } catch (error) {
     message.error(error instanceof Error ? `创建失败：${error.message}` : '创建失败，请稍后重试')
+  } finally {
+    creating.value = false
   }
 }
 
@@ -355,7 +383,7 @@ onMounted(refresh)
   <NSpace vertical :size="20">
     <NCard class="admin-card">
       <div class="admin-toolbar">
-        <p class="muted m-0">共 {{ total }} 个用户</p>
+        <p class="muted m-0 tabular-nums">共 {{ total }} 个用户</p>
         <NButton type="primary" @click="createVisible = true">新建用户</NButton>
       </div>
     </NCard>
@@ -372,7 +400,7 @@ onMounted(refresh)
   </NSpace>
 
   <!-- 资料编辑：抽屉（宽 420，不铺满视口）。 -->
-  <NDrawer v-model:show="editorOpen" :width="420" placement="right">
+  <NDrawer v-model:show="editorOpen" style="width: min(420px, 100vw)" placement="right">
     <NDrawerContent title="用户资料" closable @close="closeEditor">
       <!-- 账号信息：只读。手机号与邮箱是登录主标识，只能由用户自己在读者站验证后绑定，
            后台不能直接改（直接改等于管理员能替任何人改绑登录凭证）。 -->
@@ -433,13 +461,21 @@ onMounted(refresh)
             :autosize="{ minRows: 4, maxRows: 8 }" />
         </NFormItem>
         <NFormItem label="角色">
-          <NSelect v-model:value="editForm.role" class="admin-field--select" :options="roleOptions" />
+          <NSelect
+            v-model:value="editForm.role"
+            class="admin-field--select"
+            :options="roleOptions"
+            :disabled="Boolean(selected && isSelf(selected))" />
         </NFormItem>
         <NFormItem label="状态">
-          <NSelect v-model:value="editForm.status" class="admin-field--select" :options="statusOptions" />
+          <NSelect
+            v-model:value="editForm.status"
+            class="admin-field--select"
+            :options="statusOptions"
+            :disabled="Boolean(selected && isSelf(selected))" />
         </NFormItem>
         <p v-if="selected && isSelf(selected)" class="muted text-xs">
-          这是你自己的账号：后端不允许改自己的角色与状态，保存时会被拒绝。
+          这是你自己的账号：不允许修改自己的角色与状态。
         </p>
       </NForm>
 
@@ -453,7 +489,7 @@ onMounted(refresh)
   </NDrawer>
 
   <NModal v-model:show="createVisible" preset="card" class="max-w-[520px]" title="新建用户">
-    <NForm label-placement="top" class="admin-field-form">
+    <NForm label-placement="top" class="admin-field-form" :disabled="creating">
       <NFormItem label="用户名"><NInput v-model:value="createForm.username" class="admin-field--key" /></NFormItem>
       <NFormItem label="密码">
         <NInput v-model:value="createForm.password" class="admin-field--key" type="password" show-password-on="click" />
@@ -461,8 +497,8 @@ onMounted(refresh)
       <NFormItem label="昵称"><NInput v-model:value="createForm.nickname" class="admin-field--key" /></NFormItem>
       <NFormItem label="邮箱"><NInput v-model:value="createForm.email" class="admin-field--key" /></NFormItem>
       <div class="flex justify-end gap-3">
-        <NButton @click="createVisible = false">取消</NButton>
-        <NButton type="primary" @click="submitCreate">创建</NButton>
+        <NButton :disabled="creating" @click="createVisible = false">取消</NButton>
+        <NButton type="primary" :loading="creating" :disabled="creating" @click="submitCreate">创建</NButton>
       </div>
     </NForm>
   </NModal>

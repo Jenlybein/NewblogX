@@ -8,7 +8,8 @@ import type { AIProviderItem, VendorItem } from '~/types/api'
 import AiProviderForm from '~/components/settings/AiProviderForm.vue'
 
 const message = useMessage()
-const loading = ref(false)
+const loading = ref(true)
+const busyId = ref<string | null>(null)
 const rows = ref<AIProviderItem[]>([])
 const vendors = ref<VendorItem[]>([])
 const showForm = ref(false)
@@ -42,22 +43,30 @@ function openEdit(row: AIProviderItem) {
 }
 
 async function enable(row: AIProviderItem) {
+  if (busyId.value !== null) return
+  busyId.value = row.id
   try {
     await enableAiProvider(row.id)
     message.success(`已启用「${row.name}」`)
     await refresh()
   } catch {
     message.error('启用失败')
+  } finally {
+    busyId.value = null
   }
 }
 
 async function remove(row: AIProviderItem) {
+  if (busyId.value !== null) return
+  busyId.value = row.id
   try {
     await removeAiProvider(row.id)
     message.success('配置已删除')
     await refresh()
   } catch {
     message.error('删除失败')
+  } finally {
+    busyId.value = null
   }
 }
 
@@ -92,21 +101,22 @@ const columns = computed<DataTableColumns<AIProviderItem>>(() => [
           size: 'small',
           type: 'primary',
           ghost: true,
-          disabled: row.enabled,
+          loading: busyId.value === row.id,
+          disabled: row.enabled || busyId.value !== null,
           onClick: () => enable(row),
         },
         { default: () => (row.enabled ? '已启用' : '启用') },
       ),
       h(
         NButton,
-        { size: 'small', ghost: true, onClick: () => openEdit(row) },
+        { size: 'small', ghost: true, disabled: busyId.value !== null, onClick: () => openEdit(row) },
         { default: () => '编辑' },
       ),
       h(
         NPopconfirm,
         { onPositiveClick: () => remove(row) },
         {
-          trigger: () => h(NButton, { size: 'small', ghost: true, type: 'error' }, { default: () => '删除' }),
+          trigger: () => h(NButton, { size: 'small', ghost: true, type: 'error', disabled: busyId.value !== null }, { default: () => '删除' }),
           default: () => '删除后不影响已产生的评分记录，确定删掉这条配置？',
         },
       ),
@@ -132,6 +142,7 @@ onMounted(refresh)
       :data="rows"
       :loading="loading"
       :bordered="false"
+      :scroll-x="820"
       :row-key="(row: AIProviderItem) => row.id"
     />
 

@@ -7,7 +7,8 @@ import { formatDateTime } from '~/utils/format'
 
 const message = useMessage()
 const dialog = useDialog()
-const loading = ref(false)
+const loading = ref(true)
+const submitting = ref(false)
 const page = ref(1)
 const hasMore = ref(false)
 const rows = ref<GlobalNotifListItem[]>([])
@@ -56,27 +57,39 @@ async function refresh() {
   }
 }
 
-async function submit() {
-  if (!form.title || !form.content) {
+function submit() {
+  if (submitting.value) return
+  if (!form.title.trim() || !form.content.trim()) {
     message.warning('标题和内容必填')
     return
   }
 
-  try {
-    await createGlobalNotification({
-      title: form.title,
-      content: form.content,
-      icon: form.icon,
-      href: form.href,
-      expire_time: form.expire_time ? new Date(form.expire_time).toISOString() : null,
-      user_visible_rule: 1,
-    })
-    message.success('全局通知已发布')
-    Object.assign(form, { title: '', content: '', icon: '', href: '', expire_time: null })
-    await refresh()
-  } catch (error) {
-    message.error(error instanceof Error ? error.message : '全局通知发布失败')
-  }
+  dialog.warning({
+    title: '确认发布全站通知',
+    content: `通知「${form.title.trim()}」将推送给所有用户，请确认内容无误。`,
+    positiveText: '确认发布',
+    negativeText: '取消',
+    async onPositiveClick() {
+      submitting.value = true
+      try {
+        await createGlobalNotification({
+          title: form.title.trim(),
+          content: form.content.trim(),
+          icon: form.icon.trim(),
+          href: form.href.trim(),
+          expire_time: form.expire_time ? new Date(form.expire_time).toISOString() : null,
+          user_visible_rule: 1,
+        })
+        message.success('全局通知已发布')
+        Object.assign(form, { title: '', content: '', icon: '', href: '', expire_time: null })
+        await refresh()
+      } catch (error) {
+        message.error(error instanceof Error ? error.message : '全局通知发布失败')
+      } finally {
+        submitting.value = false
+      }
+    },
+  })
 }
 
 function remove(row: GlobalNotifListItem) {
@@ -86,9 +99,13 @@ function remove(row: GlobalNotifListItem) {
     positiveText: '删除',
     negativeText: '取消',
     async onPositiveClick() {
-      await deleteGlobalNotifications([row.id])
-      message.success('已删除')
-      await refresh()
+      try {
+        await deleteGlobalNotifications([row.id])
+        message.success('已删除')
+        await refresh()
+      } catch (error) {
+        message.error(error instanceof Error ? `删除失败：${error.message}` : '删除失败，请稍后重试')
+      }
     },
   })
 }
@@ -98,10 +115,10 @@ onMounted(refresh)
 </script>
 
 <template>
-  <NGrid :cols="24" :x-gap="20" :y-gap="20" responsive="screen">
-    <NGridItem :span="9">
+  <NGrid cols="1 l:24" :x-gap="20" :y-gap="20" responsive="screen">
+    <NGridItem span="1 l:9">
       <NCard class="admin-card" title="发布通知">
-        <NForm label-placement="top">
+        <NForm label-placement="top" :disabled="submitting">
           <NFormItem label="标题"><NInput v-model:value="form.title" /></NFormItem>
           <NFormItem label="图标"><NInput v-model:value="form.icon" placeholder="info / warning / system" /></NFormItem>
           <NFormItem label="跳转地址"><NInput v-model:value="form.href" /></NFormItem>
@@ -114,14 +131,20 @@ onMounted(refresh)
               placeholder="选择通知过期时间" />
           </NFormItem>
           <NFormItem label="内容"><NInput v-model:value="form.content" type="textarea" :autosize="{ minRows: 5, maxRows: 8 }" /></NFormItem>
-          <NButton type="primary" block @click="submit">发布通知</NButton>
+          <NButton type="primary" block :loading="submitting" :disabled="submitting" @click="submit">发布通知</NButton>
         </NForm>
       </NCard>
     </NGridItem>
 
-    <NGridItem :span="15">
+    <NGridItem span="1 l:15">
       <NCard class="admin-card" title="通知列表">
-        <NDataTable :columns="columns" :data="rows" :loading="loading" :bordered="false" />
+        <NDataTable
+          :columns="columns"
+          :data="rows"
+          :loading="loading"
+          :row-key="(row: GlobalNotifListItem) => row.id"
+          :scroll-x="860"
+          :bordered="false" />
         <div class="mt-4 flex justify-end gap-2">
           <NButton :disabled="page <= 1" @click="page--">上一页</NButton>
           <NButton :disabled="!hasMore" @click="page++">下一页</NButton>

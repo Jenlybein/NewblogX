@@ -54,8 +54,8 @@ onMounted(load)
 <template>
   <div class="admin-settings-panel">
     <NAlert type="info" :bordered="false" class="mb-4">
-      这一页只改「备案号」与「SEO」两组字段；保存时不会动站点配置的其它块
-      （登录策略、发布治理、私信、以及后台没有编辑入口的「关于 / 站点项目 / 并账周期」）。
+      这一页管理「备案号」、「SEO」与「AI 总闸」三组字段；保存时不会影响其它站点配置块
+      （登录策略、发布治理、私信及主题装饰）。
     </NAlert>
 
     <NForm v-if="loaded" label-placement="top" :disabled="loading">

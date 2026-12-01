@@ -247,6 +247,8 @@ function confirmLink() {
         class="sidebar-richtext__tool"
         :data-format="tool.format"
         :title="tool.title"
+        :aria-label="tool.title"
+        :aria-expanded="tool.format === 'link' ? linkPanelOpen : undefined"
         @mousedown.prevent
         @click="apply(tool.format)"
       >{{ tool.label }}</button>
@@ -308,9 +310,21 @@ function confirmLink() {
   line-height: 1.5;
 }
 
-.sidebar-richtext__tool:hover,
 .sidebar-richtext__tool:focus-visible {
   border-color: var(--color-line-strong);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sidebar-richtext__tool:hover {
+    border-color: var(--color-line-strong);
+  }
+}
+
+@media (pointer: coarse) {
+  .sidebar-richtext__tool {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
 }
 
 /* 链接地址输入条：夹在工具栏与正文之间，不弹模态，运营填完就走。 */

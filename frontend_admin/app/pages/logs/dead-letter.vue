@@ -23,10 +23,11 @@ import { hasNextPage } from '~/utils/pagination'
 
 const PAGE_SIZE = 10
 
+const router = useRouter()
 const message = useMessage()
 const dialog = useDialog()
 
-const loading = ref(false)
+const loading = ref(true)
 const replaying = ref(false)
 const deleting = ref(false)
 const page = ref(1)
@@ -106,7 +107,10 @@ const columns: DataTableColumns<DeadLetterItem> = [
   },
 ]
 
+let refreshSeq = 0
+
 async function refresh() {
+  const seq = ++refreshSeq
   loading.value = true
   try {
     const data = await getDeadLetters({
@@ -115,20 +119,24 @@ async function refresh() {
       stream: filterStream.value || undefined,
       status: filterStatus.value || undefined,
     })
+    if (seq !== refreshSeq) return
     rows.value = data.list || []
     total.value = data.count
     // 刷新后清掉勾选：列表换了一页还留着旧 ID 会误点重投。
     checked.value = []
   } catch {
-    message.error('死信列表加载失败')
+    if (seq === refreshSeq) message.error('死信列表加载失败')
   } finally {
-    loading.value = false
+    if (seq === refreshSeq) loading.value = false
   }
 }
 
 function applyFilter() {
-  page.value = 1
-  refresh()
+  if (page.value !== 1) {
+    page.value = 1
+    return
+  }
+  void refresh()
 }
 
 async function doReplay() {
@@ -223,7 +231,7 @@ onMounted(refresh)
   <NCard class="admin-card" title="同步死信">
     <template #header-extra>
       <NSpace>
-        <NuxtLink to="/logs"><NButton size="small" quaternary>回放日志</NButton></NuxtLink>
+        <NButton size="small" quaternary @click="router.push('/logs?kind=replay')">回放日志</NButton>
         <NButton size="small" quaternary @click="refresh">刷新</NButton>
       </NSpace>
     </template>
@@ -234,8 +242,8 @@ onMounted(refresh)
     </p>
 
     <NSpace class="mb-3" align="center">
-      <NSelect v-model:value="filterStream" :options="streamOptions" placeholder="全部来源" clearable style="width: 200px" @update:value="applyFilter" />
-      <NSelect v-model:value="filterStatus" :options="statusOptions" placeholder="全部状态" clearable style="width: 160px" @update:value="applyFilter" />
+      <NSelect v-model:value="filterStream" :options="streamOptions" aria-label="按来源筛选" placeholder="全部来源" clearable style="width: 200px" @update:value="applyFilter" />
+      <NSelect v-model:value="filterStatus" :options="statusOptions" aria-label="按状态筛选" placeholder="全部状态" clearable style="width: 160px" @update:value="applyFilter" />
       <NButton type="primary" :loading="replaying" :disabled="checked.length === 0" @click="doReplay">
         重投选中（{{ checked.length }}）
       </NButton>
@@ -248,7 +256,7 @@ onMounted(refresh)
         @click="askDelete(checked)">
         删除选中（{{ checked.length }}）
       </NButton>
-      <span class="admin-hint">共 {{ total }} 条</span>
+      <span class="admin-hint tabular-nums">共 {{ total }} 条</span>
     </NSpace>
 
     <NDataTable
@@ -257,6 +265,7 @@ onMounted(refresh)
       :data="rows"
       :loading="loading"
       :bordered="false"
+      :scroll-x="1200"
       :row-key="(row: DeadLetterItem) => String(row.id)"
     />
 

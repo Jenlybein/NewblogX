@@ -23,9 +23,17 @@ type LogKind = 'runtime' | 'action' | 'login' | 'cdc' | 'replay' | 'ai'
 
 const PAGE_SIZE = 20
 
+const VALID_KINDS: LogKind[] = ['runtime', 'action', 'login', 'cdc', 'replay', 'ai']
+
+function resolveInitialKind(): LogKind {
+  const raw = String(route.query.kind ?? '')
+  return VALID_KINDS.includes(raw as LogKind) ? (raw as LogKind) : 'runtime'
+}
+
+const route = useRoute()
 const message = useMessage()
-const kind = ref<LogKind>('runtime')
-const loading = ref(false)
+const kind = ref<LogKind>(resolveInitialKind())
+const loading = ref(true)
 const page = ref(1)
 const total = ref(0)
 const keyword = ref('')
@@ -204,29 +212,31 @@ async function fetchPage(query: { page: number; limit: number }): Promise<{ list
   }
 }
 
+let refreshSeq = 0
+
 async function refresh() {
+  const seq = ++refreshSeq
   loading.value = true
   try {
     const data = await fetchPage({ page: page.value, limit: PAGE_SIZE })
+    if (seq !== refreshSeq) return
     rows.value = data.list
     total.value = data.count
   } catch {
-    message.error('日志加载失败')
+    if (seq === refreshSeq) message.error('日志加载失败')
   } finally {
-    loading.value = false
+    if (seq === refreshSeq) loading.value = false
   }
 }
 
 function switchKind(value: LogKind) {
   kind.value = value
-  page.value = 1
   keyword.value = ''
-  refresh()
-}
-
-function search() {
-  page.value = 1
-  refresh()
+  if (page.value !== 1) {
+    page.value = 1
+    return
+  }
+  void refresh()
 }
 
 const hasNext = computed(() => page.value * PAGE_SIZE < total.value)
@@ -254,12 +264,23 @@ onMounted(refresh)
     </NTabs>
 
     <NSpace class="mb-3" align="center">
-      <NInput v-model:value="keyword" clearable placeholder="在当前页内查找…" style="width: 260px" @keyup.enter="search" />
-      <NButton type="primary" ghost @click="search">查找</NButton>
-      <span class="admin-hint">共 {{ total }} 条</span>
+      <NInput
+        v-model:value="keyword"
+        clearable
+        aria-label="在当前页内查找日志"
+        placeholder="在当前页内即时过滤…"
+        class="w-full md:w-[260px]" />
+      <NButton secondary :loading="loading" @click="refresh">刷新</NButton>
+      <span class="admin-hint tabular-nums">共 {{ total }} 条</span>
     </NSpace>
 
-    <NDataTable :columns="columns" :data="filteredRows" :loading="loading" :bordered="false" :row-key="(row: LogRow) => String(row.event_id || row.id || '')" />
+    <NDataTable
+      :columns="columns"
+      :data="filteredRows"
+      :loading="loading"
+      :bordered="false"
+      :scroll-x="1100"
+      :row-key="(row: LogRow) => String(row.event_id || row.id || '')" />
 
     <div class="mt-4 flex justify-end gap-2">
       <NButton :disabled="page <= 1" @click="page--">上一页</NButton>

@@ -72,7 +72,7 @@ export function useRuntimeSectionEditor<Id extends RuntimeSliceId>(
   const message = options.silent ? null : useMessage()
 
   const data = ref({} as Data) as Ref<Data>
-  const loading = ref(false)
+  const loading = ref(options.autoLoad !== false)
   const saving = ref(false)
   const loaded = ref(false)
   const error = ref<string | null>(null)
@@ -102,6 +102,7 @@ export function useRuntimeSectionEditor<Id extends RuntimeSliceId>(
   }
 
   async function save(): Promise<boolean> {
+    if (saving.value || loading.value) return false
     saving.value = true
     error.value = null
     try {

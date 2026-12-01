@@ -39,6 +39,10 @@ const emit = defineEmits<{
 
 const previewRef = ref<{
   scrollToHeading: (id: string) => boolean;
+  scrollToHeadingTarget: (
+    target: { headingId?: string; headingText?: string },
+    options?: { highlight?: boolean },
+  ) => boolean;
   getHeadingElement: (id: string) => HTMLElement | null;
   getSelectionSnapshot: () => ShadowSelectionSnapshot | null;
 } | null>(null);
@@ -78,6 +82,13 @@ function scrollToHeading(id: string) {
   return previewRef.value?.scrollToHeading(id) ?? false;
 }
 
+function scrollToHeadingTarget(
+  target: { headingId?: string; headingText?: string },
+  options?: { highlight?: boolean },
+) {
+  return previewRef.value?.scrollToHeadingTarget(target, options) ?? false;
+}
+
 function getHeadingElement(id: string) {
   return previewRef.value?.getHeadingElement(id) ?? null;
 }
@@ -88,6 +99,7 @@ function getSelectionSnapshot() {
 
 defineExpose({
   scrollToHeading,
+  scrollToHeadingTarget,
   getHeadingElement,
   getSelectionSnapshot,
 });

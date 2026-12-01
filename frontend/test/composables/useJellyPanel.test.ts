@@ -84,6 +84,7 @@ interface ControllableRunHandle {
   streamCalls: Array<{ runId: string; after?: string; signal?: AbortSignal }>;
   cancelCalls: string[];
   emitDelta: (chunk: string, cursor?: string) => void;
+  emitUiAction: (payload: Record<string, unknown>, cursor?: string) => void;
   emitDone: (cursor?: string) => void;
   emitError: (message: string, cursor?: string) => void;
   failStreamWith: (error: unknown) => void;
@@ -138,6 +139,14 @@ function controllableAgentApi(): ControllableRunHandle {
         data: { content: chunk },
       });
     },
+    emitUiAction(payload, cursor) {
+      cursorSeq += 1;
+      currentOnEvent?.({
+        id: cursor ?? `1000-${cursorSeq}`,
+        type: "ui_action",
+        data: payload,
+      });
+    },
     emitDone(cursor) {
       cursorSeq += 1;
       currentOnEvent?.({
@@ -171,6 +180,7 @@ interface HarnessOverrides {
   syncTransport?: JellySyncTransport | null;
   agentApi?: JellyAgentRunApi;
   readerContext?: ReturnType<typeof createJellyReaderContext> | null;
+  actionHost?: JellyPanelDeps["actionHost"];
   tabId?: string;
   now?: () => number;
 }
@@ -203,6 +213,7 @@ function harness(overrides: HarnessOverrides = {}) {
     useJellyPanel({
       assistant: assistant as unknown as JellyAssistantApi,
       readerContext: overrides.readerContext ?? null,
+      actionHost: overrides.actionHost,
       agentApi: overrides.agentApi ?? defaultApi,
       storage,
       syncTransport: overrides.syncTransport ?? null,
@@ -811,5 +822,214 @@ describe("useJellyPanel：T3 阅读页上下文伴读、划词引用与文章分
   it("未公开文章错误返回清晰伴读提示", () => {
     const classified = classifyJellyPanelError(new Error("当前文章未公开发布或不可见，暂不支持伴读"));
     expect(classified.text).toContain("暂不支持伴读");
+  });
+});
+
+describe("useJellyPanel · Client Actions 自动执行、确认卡片、刷新幂等与跨标签页同步（票 539）", () => {
+  it("收到无副作用 ui_action 自动跳页且面板保持开启，落盘 executedActionIds 且跨标签页绝不重复触发", async () => {
+    const bus = createMemoryJellySyncBus();
+    const store = memoryStorage();
+    const ctrlA = controllableAgentApi();
+    const navA = vi.fn();
+    const navB = vi.fn();
+
+    const tabA = harness({
+      agentApi: ctrlA.api,
+      storage: store,
+      syncTransport: bus.createTabTransport(),
+      tabId: "tab-a",
+      actionHost: { navigate: navA },
+    });
+    const tabB = harness({
+      agentApi: controllableAgentApi().api,
+      storage: store,
+      syncTransport: bus.createTabTransport(),
+      tabId: "tab-b",
+      actionHost: { navigate: navB },
+    });
+
+    const sendPromise = tabA.panel.send("带我去搜 Go 并发");
+    await flushPromises();
+
+    ctrlA.emitUiAction({
+      action_id: "act_nav_go_1",
+      action: "navigate_page",
+      confirm: false,
+      label: "跳转到站内页面：/search?keyword=Go",
+      params: { path: "/search?keyword=Go" },
+    });
+    await flushPromises();
+
+    expect(navA).toHaveBeenCalledTimes(1);
+    expect(navA).toHaveBeenCalledWith("/search?keyword=Go");
+    expect(tabA.panel.isOpen.value).toBe(true);
+    // Tab B 通过同步只记录 executedActionIds，绝不自动跳页！
+    expect(navB).not.toHaveBeenCalled();
+
+    const persisted = readJellyChatBucket(store, "user-1", "global");
+    expect(persisted.executedActionIds).toContain("act_nav_go_1");
+
+    // 同一流中即便重复到达同一 action_id，也绝不二次触发
+    ctrlA.emitUiAction({
+      action_id: "act_nav_go_1",
+      action: "navigate_page",
+      confirm: false,
+      label: "跳转到站内页面：/search?keyword=Go",
+      params: { path: "/search?keyword=Go" },
+    });
+    ctrlA.emitDelta("已为你跳转到 Go 搜索页。");
+    ctrlA.emitDone();
+    await sendPromise;
+    await flushPromises();
+
+    expect(navA).toHaveBeenCalledTimes(1);
+
+    tabA.dispose();
+    tabB.dispose();
+  });
+
+  it("页面刷新断点续传回放历史 ui_action 时绝不重复触发跳页或切主题", async () => {
+    const store = memoryStorage();
+    const nowTs = 20_000;
+    writeJellyChatBucket(
+      store,
+      "user-1",
+      "global",
+      {
+        rev: 2,
+        updatedAt: nowTs,
+        messages: [
+          { id: "m-u1", role: "user", content: "切换暗色模式" },
+          { id: "m-a1", role: "assistant", content: "正在处理…", streaming: true },
+        ],
+        activeRun: {
+          runId: "run-resume-1",
+          cursor: "100-1",
+          startedAt: nowTs - 1000,
+          assistantMessageId: "m-a1",
+          ownerTabId: "tab-old-crashed",
+          heartbeatAt: nowTs - 30_000,
+        },
+        executedActionIds: ["act_theme_dark_1"],
+      },
+      nowTs,
+    );
+
+    const setTheme = vi.fn();
+    const replayApi: JellyAgentRunApi = {
+      async createRun() {
+        return { run_id: "unused" };
+      },
+      async streamRun(_runId, options) {
+        // 服务端补发历史流，包含已执行过的 act_theme_dark_1 与一条旧回放的 act_nav_replay
+        options.onEvent?.({
+          id: "100-2",
+          type: "ui_action",
+          data: {
+            action_id: "act_theme_dark_1",
+            action: "set_theme",
+            confirm: false,
+            label: "切换为深色主题",
+            params: { theme: "dark" },
+          },
+        });
+        options.onEvent?.({ id: "100-3", type: "delta", data: { content: "已为你切换深色主题。" } });
+        options.onEvent?.({ id: "100-4", type: "done", data: { finished_at: nowTs } });
+      },
+      async cancelRun() {
+        return {};
+      },
+    };
+
+    const resumed = harness({
+      agentApi: replayApi,
+      storage: store,
+      tabId: "tab-reloaded",
+      now: () => nowTs,
+      actionHost: { setTheme },
+    });
+    await flushPromises();
+
+    expect(setTheme).not.toHaveBeenCalled();
+    expect(resumed.panel.messages.value[1]?.content).toContain("已为你切换深色主题");
+    resumed.dispose();
+  });
+
+  it("写操作确认卡片挂载到助手消息、持久化并跨标签页同步确认与取消状态", async () => {
+    const bus = createMemoryJellySyncBus();
+    const store = memoryStorage();
+    const ctrlA = controllableAgentApi();
+    const likeArticle = vi.fn(async () => ({}));
+    const followAuthor = vi.fn(async () => ({}));
+
+    const tabA = harness({
+      agentApi: ctrlA.api,
+      storage: store,
+      syncTransport: bus.createTabTransport(),
+      tabId: "tab-a",
+      actionHost: { likeArticle, followAuthor },
+    });
+    const tabB = harness({
+      agentApi: controllableAgentApi().api,
+      storage: store,
+      syncTransport: bus.createTabTransport(),
+      tabId: "tab-b",
+      actionHost: { likeArticle, followAuthor },
+    });
+
+    const sendPromise = tabA.panel.send("帮我点赞这篇文章并关注作者");
+    await flushPromises();
+
+    ctrlA.emitUiAction({
+      action_id: "act_like_500",
+      action: "like_article",
+      confirm: true,
+      label: "点赞文章《测试文》",
+      params: { article_id: "500", title: "测试文" },
+    });
+    ctrlA.emitUiAction({
+      action_id: "act_follow_900",
+      action: "follow_author",
+      confirm: true,
+      label: "关注作者「站长」",
+      params: { user_id: "900", nickname: "站长" },
+    });
+    ctrlA.emitDelta("请点击下方确认卡片执行点赞与关注。");
+    ctrlA.emitDone();
+    await sendPromise;
+    await flushPromises();
+
+    // 绝不自动执行写接口
+    expect(likeArticle).not.toHaveBeenCalled();
+    expect(followAuthor).not.toHaveBeenCalled();
+
+    const assistantA = tabA.panel.messages.value.find((m) => m.role === "assistant")!;
+    const assistantB = tabB.panel.messages.value.find((m) => m.role === "assistant")!;
+    expect(assistantA.actions).toHaveLength(2);
+    expect(assistantB.actions).toHaveLength(2);
+    expect(assistantA.actions![0]!.status).toBe("pending");
+
+    // 用户在 Tab A 点击「确认执行」点赞
+    await tabA.panel.confirmActionCard(assistantA.id, "act_like_500");
+    await flushPromises();
+    expect(likeArticle).toHaveBeenCalledTimes(1);
+    expect(likeArticle).toHaveBeenCalledWith("500");
+    expect(assistantA.actions![0]!.status).toBe("confirmed");
+    expect(assistantB.actions![0]!.status).toBe("confirmed");
+
+    // 用户在 Tab A 点击「取消」关注
+    tabA.panel.dismissActionCard(assistantA.id, "act_follow_900");
+    await flushPromises();
+    expect(followAuthor).not.toHaveBeenCalled();
+    expect(assistantA.actions![1]!.status).toBe("dismissed");
+    expect(assistantB.actions![1]!.status).toBe("dismissed");
+
+    // 刷新后从 localStorage 读回，确认卡片状态完整保留
+    const persisted = readJellyChatBucket(store, "user-1", "global");
+    const persistedMsg = persisted.messages.find((m) => m.id === assistantA.id);
+    expect(persistedMsg?.actions?.map((a) => a.status)).toEqual(["confirmed", "dismissed"]);
+
+    tabA.dispose();
+    tabB.dispose();
   });
 });

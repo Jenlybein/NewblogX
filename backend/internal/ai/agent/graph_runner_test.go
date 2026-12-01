@@ -96,7 +96,7 @@ func graphTestAIConfig() conf.AI {
 func TestGraphRunner_RuleShortCircuitToArticleCompanionWithoutRouter(t *testing.T) {
 	articleID := ctype.NewID(50001)
 	var routerCalls atomic.Int32
-	var mainBoundTools atomic.Int32
+	var mainExploreTools atomic.Int32
 	var capturedSystem string
 	var capturedUser string
 
@@ -108,7 +108,11 @@ func TestGraphRunner_RuleShortCircuitToArticleCompanionWithoutRouter(t *testing.
 			}), nil
 		}
 		return llm.NewFakeToolCallingChatModel(func(_ context.Context, input []*schema.Message, bound []*schema.ToolInfo) (*schema.Message, error) {
-			mainBoundTools.Store(int32(len(bound)))
+			for _, b := range bound {
+				if conf.IsKnownAIAgentTool(b.Name) {
+					mainExploreTools.Add(1)
+				}
+			}
 			for _, m := range input {
 				if m.Role == schema.System {
 					capturedSystem += m.Content + "\n"
@@ -163,8 +167,8 @@ func TestGraphRunner_RuleShortCircuitToArticleCompanionWithoutRouter(t *testing.
 	if routerCalls.Load() != 0 {
 		t.Fatalf("规则短路不应调用分类模型，实际调用 %d 次", routerCalls.Load())
 	}
-	if mainBoundTools.Load() != 0 {
-		t.Fatalf("阅读页伴读分支不应挂载探索工具，实际绑定 %d 个", mainBoundTools.Load())
+	if mainExploreTools.Load() != 0 {
+		t.Fatalf("阅读页伴读分支不应挂载探索工具，实际绑定 %d 个", mainExploreTools.Load())
 	}
 	if !strings.Contains(capturedSystem, "<article_context>") || !strings.Contains(capturedSystem, "零 DDL 运行时配置实战") {
 		t.Fatalf("伴读上下文未注入 <article_context>: %s", capturedSystem)
@@ -200,7 +204,7 @@ func TestGraphRunner_RuleShortCircuitToArticleCompanionWithoutRouter(t *testing.
 func TestGraphRunner_FourBranchesRouterAndNoRedundantTools(t *testing.T) {
 	t.Run("site_help 注入站点 FAQ 且不挂载探索工具", func(t *testing.T) {
 		var routerModelUsed string
-		var boundCount int
+		var exploreCount int
 		var systemSeen string
 
 		factory := llm.NewTestFactory(func(_ context.Context, spec llm.ProviderSpec) (model.BaseChatModel, error) {
@@ -211,7 +215,11 @@ func TestGraphRunner_FourBranchesRouterAndNoRedundantTools(t *testing.T) {
 				}), nil
 			}
 			return llm.NewFakeToolCallingChatModel(func(_ context.Context, input []*schema.Message, bound []*schema.ToolInfo) (*schema.Message, error) {
-				boundCount = len(bound)
+				for _, b := range bound {
+					if conf.IsKnownAIAgentTool(b.Name) {
+						exploreCount++
+					}
+				}
 				for _, m := range input {
 					if m.Role == schema.System {
 						systemSeen += m.Content + "\n"
@@ -240,8 +248,8 @@ func TestGraphRunner_FourBranchesRouterAndNoRedundantTools(t *testing.T) {
 		if routerModelUsed != "fast-router" {
 			t.Fatalf("意图分类应走 fast 档位，实际模型=%q", routerModelUsed)
 		}
-		if boundCount != 0 {
-			t.Fatalf("site_help 分支不应挂载探索工具，实际绑定 %d 个", boundCount)
+		if exploreCount != 0 {
+			t.Fatalf("site_help 分支不应挂载探索工具，实际绑定 %d 个", exploreCount)
 		}
 		if !strings.Contains(systemSeen, "审核一般 24 小时内完成") {
 			t.Fatalf("site_help 未注入后台维护的 site_faq: %s", systemSeen)

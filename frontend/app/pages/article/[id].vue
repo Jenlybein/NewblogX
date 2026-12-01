@@ -56,6 +56,10 @@ const message = useMessage();
 const dialog = useDialog();
 const shadowPreviewRef = ref<{
   scrollToHeading: (id: string) => boolean;
+  scrollToHeadingTarget?: (
+    target: { headingId?: string; headingText?: string },
+    options?: { highlight?: boolean },
+  ) => boolean;
   getHeadingElement: (id: string) => HTMLElement | null;
   getSelectionSnapshot?: () => ShadowSelectionSnapshot | null;
 } | null>(null);
@@ -205,10 +209,27 @@ async function handleAskJellyFromSelection() {
   jellyAssistant?.open();
 }
 
-watch(articleId, () => {
-  closeArticleAside(false);
-  selectionSnapshot.value = null;
-});
+let unregisterHeadingScroller: (() => void) | null = null;
+
+watch(
+  articleId,
+  (nextArticleId) => {
+    closeArticleAside(false);
+    selectionSnapshot.value = null;
+    unregisterHeadingScroller?.();
+    unregisterHeadingScroller =
+      jellyReaderContext?.registerHeadingScroller(nextArticleId, (target) => {
+        if (shadowPreviewRef.value?.scrollToHeadingTarget) {
+          return shadowPreviewRef.value.scrollToHeadingTarget(target, { highlight: true });
+        }
+        if (target.headingId) {
+          return shadowPreviewRef.value?.scrollToHeading(target.headingId) ?? false;
+        }
+        return false;
+      }) ?? null;
+  },
+  { immediate: true },
+);
 
 const articleLoadError = computed(() => {
   const error = articleError.value;
@@ -604,6 +625,8 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  unregisterHeadingScroller?.();
+  unregisterHeadingScroller = null;
   window.removeEventListener("keydown", handleArticleAsideKeydown);
   window.removeEventListener("scroll", clearSelectionAsk);
   // 定时器归 composable 管，页面只负责通知它该收尾了。

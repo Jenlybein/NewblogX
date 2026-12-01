@@ -192,4 +192,83 @@ describe("MarkdownShadowPreview", () => {
     expect(config.securityLevel).toBe("strict");
     expect(config.themeVariables).toBeUndefined();
   });
+
+  it("scrollToHeadingTarget 支持在 ShadowRoot 内按 ID 或标题文本定位并应用语义 token 短暂高亮", async () => {
+    vi.useFakeTimers();
+    try {
+      const MarkdownShadowPreview = await loadComponent();
+      const wrapper = mount(MarkdownShadowPreview, {
+        props: {
+          html: '<h2 id="redis-stream">Redis Stream 断点续传</h2><p>正文</p><h3 id="kv-cache">KV Cache 前缀</h3>',
+        },
+      });
+      await flushPromises();
+
+      const h2 = getShadowRoot(wrapper)?.getElementById("redis-stream") as HTMLElement | null;
+      const h3 = getShadowRoot(wrapper)?.getElementById("kv-cache") as HTMLElement | null;
+      expect(h2).toBeTruthy();
+      expect(h3).toBeTruthy();
+
+      const scrollSpyH2 = vi.fn();
+      const scrollSpyH3 = vi.fn();
+      h2!.scrollIntoView = scrollSpyH2;
+      h3!.scrollIntoView = scrollSpyH3;
+
+      const vm = wrapper.vm as unknown as {
+        scrollToHeadingTarget: (
+          target: { headingId?: string; headingText?: string },
+          options?: { highlight?: boolean },
+        ) => boolean;
+      };
+
+      expect(vm.scrollToHeadingTarget({ headingId: "redis-stream" }, { highlight: true })).toBe(true);
+      expect(scrollSpyH2).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
+      expect(h2!.classList.contains("jelly-heading-highlight")).toBe(true);
+
+      // 按标题文本兜底匹配第二个标题，并切换高亮目标
+      expect(vm.scrollToHeadingTarget({ headingText: "KV Cache 前缀" }, { highlight: true })).toBe(true);
+      expect(scrollSpyH3).toHaveBeenCalledTimes(1);
+      expect(h2!.classList.contains("jelly-heading-highlight")).toBe(false);
+      expect(h3!.classList.contains("jelly-heading-highlight")).toBe(true);
+
+      vi.advanceTimersByTime(2000);
+      expect(h3!.classList.contains("jelly-heading-highlight")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("prefers-reduced-motion 下 scrollToHeadingTarget 使用即时滚动（auto）", async () => {
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: true,
+      media: "(prefers-reduced-motion: reduce)",
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }) as unknown as typeof window.matchMedia;
+
+    try {
+      const MarkdownShadowPreview = await loadComponent();
+      const wrapper = mount(MarkdownShadowPreview, {
+        props: { html: '<h2 id="intro">引言</h2>' },
+      });
+      await flushPromises();
+
+      const heading = getShadowRoot(wrapper)?.getElementById("intro") as HTMLElement;
+      const scrollSpy = vi.fn();
+      heading.scrollIntoView = scrollSpy;
+
+      const vm = wrapper.vm as unknown as {
+        scrollToHeadingTarget: (
+          target: { headingId?: string; headingText?: string },
+          options?: { highlight?: boolean },
+        ) => boolean;
+      };
+      expect(vm.scrollToHeadingTarget({ headingId: "intro" }, { highlight: true })).toBe(true);
+      expect(scrollSpy).toHaveBeenCalledWith({ behavior: "auto", block: "start" });
+      expect(heading.classList.contains("jelly-heading-highlight")).toBe(true);
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
 });

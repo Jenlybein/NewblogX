@@ -196,7 +196,7 @@ func (r *GraphRunner) routeIntent(ctx context.Context, st *graphState) (*graphSt
 
 	hasArticle := hasArticleContext(st.req.PageContext)
 	canCompanion := agentCfg.CompanionEnabled && hasArticle && r.toolkit != nil
-	canExplore := agentCfg.ExploreEnabled && r.toolkit != nil && len(agentCfg.EnabledTools) > 0
+	canExplore := agentCfg.ExploreEnabled && ((r.toolkit != nil && len(agentCfg.EnabledTools) > 0) || agentCfg.ClientActionsEnabled)
 	canHelp := agentCfg.FAQEnabled
 
 	// 第 1 层：零成本规则短路（快捷芯片 intent_hint / 阅读页划词或强指代）
@@ -249,10 +249,14 @@ func (r *GraphRunner) classifyIntentWithRouter(
 		allowed = append(allowed, string(IntentSiteHelp))
 	}
 
+	exploreDesc := "- site_explore：需要检索本站文章、查某篇文章大纲、找作者或作者文章、查合集/项目目录、查标签或热门文章"
+	if aiConf.Agent.ClientActionsEnabled {
+		exploreDesc += "，或需要站内跳转页面、切换深浅色主题、打开登录弹窗、点赞/收藏/关注、带大纲新建草稿等站内动作"
+	}
 	sysPrompt := strings.Join([]string{
 		"你是博客站内助手的意图路由器。根据用户最后一条问题与页面上下文，将其分流到以下意图之一：",
 		"- article_companion：询问当前正在阅读的这篇文章的内容、总结、观点、代码或划词段落（仅当用户在文章阅读页时可选）",
-		"- site_explore：需要检索本站文章、查某篇文章大纲、找作者或作者文章、查合集/项目目录、查标签或热门文章",
+		exploreDesc,
 		"- site_help：咨询本站使用规则、投稿/审核流程、账号/绑定/申诉、Markdown 语法等站内客服问题",
 		"- direct：打招呼、闲聊、通用编程/百科问答，无需查本站数据",
 		"当前可用意图：" + strings.Join(allowed, ", "),
@@ -279,7 +283,7 @@ func (r *GraphRunner) classifyIntentWithRouter(
 	return parseIntentJSON(resp.Content)
 }
 
-// ── 分支 A：阅读页伴读（零探索工具 + <article_context> + 防注入边界） ─────
+// ── 分支 A：阅读页伴读（零探索工具 + <article_context> + 防注入边界 + 可选前端动作） ──
 
 func (r *GraphRunner) runCompanionBranch(ctx context.Context, st *graphState) (*graphState, error) {
 	if !hasArticleContext(st.req.PageContext) || r.toolkit == nil {
@@ -307,63 +311,105 @@ func (r *GraphRunner) runCompanionBranch(ctx context.Context, st *graphState) (*
 		msgs = buildKVOrderedMessages(systemPrompt, articleBlock, st.req.Messages, st.req.PageContext.SelectedText, st.aiConf.MaxInputChars)
 	}
 
+	// 开启前端动作时，仅挂载白名单前端动作工具（滚章节/切主题/写操作确认卡等），绝不泄露站内探索只读工具。
+	if st.aiConf.Agent.ClientActionsEnabled {
+		actionTools, actionInfos, buildErr := BuildClientActionTools(st.emit, nil)
+		if buildErr != nil {
+			return st, buildErr
+		}
+		if len(actionTools) > 0 {
+			return st, r.runToolLoop(ctx, st, ai.SceneArticleCompanion, msgs, actionTools, actionInfos)
+		}
+	}
+
 	return st, r.streamAnswer(ctx, st, msgs)
 }
 
 // ── 分支 B：站内导览（eino ToolsNode 有界循环 + 3s 单工具超时 + 并行<=3） ───
 
 func (r *GraphRunner) runExploreBranch(ctx context.Context, st *graphState) (*graphState, error) {
-	if r.toolkit == nil {
-		return r.runDirectBranch(ctx, st)
-	}
-	activeTools, toolInfos, err := r.toolkit.Tools(st.aiConf.Agent.EnabledTools)
-	if err != nil || len(activeTools) == 0 {
-		return r.runDirectBranch(ctx, st)
+	var readTools []tool.BaseTool
+	var readInfos []*schema.ToolInfo
+	if r.toolkit != nil {
+		var err error
+		readTools, readInfos, err = r.toolkit.Tools(st.aiConf.Agent.EnabledTools)
+		if err != nil {
+			return st, err
+		}
 	}
 
-	route, err := ai.ResolveRoute(st.aiConf, ai.SceneAgentChat)
-	if err != nil {
-		return st, err
+	var actionTools []tool.BaseTool
+	var actionInfos []*schema.ToolInfo
+	if st.aiConf.Agent.ClientActionsEnabled {
+		var err error
+		actionTools, actionInfos, err = BuildClientActionTools(st.emit, nil)
+		if err != nil {
+			return st, err
+		}
 	}
-	callCtx := withPromptVersion(ctx, st.promptVersion)
 
-	toolsNode, err := r.buildToolsNode(callCtx, activeTools, toolInfos)
-	if err != nil {
-		return st, err
+	activeTools, toolInfos := mergeAndSortTools(readTools, readInfos, actionTools, actionInfos)
+	if len(activeTools) == 0 {
+		return r.runDirectBranch(ctx, st)
 	}
 
 	exploreSystem := st.systemBase + "\n\n你处于站内导览模式，可以调用已挂载的只读工具查询本站公开文章、大纲、作者、合集/项目、标签与热门内容。" +
 		"请基于工具返回的真实数据作答并附带站内链接，切勿编造不存在的文章 ID 或作者；若某次查询无结果，可根据工具提示换用更宽泛的关键词重试。"
+	if st.aiConf.Agent.ClientActionsEnabled {
+		exploreSystem += "当用户明确要求跳转站内页面、切换主题、打开登录弹窗，或希望点赞/收藏/关注/按大纲新建草稿时，可调用对应的白名单前端动作工具；写操作只会生成确认卡片等待用户点击确认。"
+	}
 
 	messages := buildKVOrderedMessages(exploreSystem, "", st.req.Messages, "", st.aiConf.MaxInputChars)
+	return st, r.runToolLoop(ctx, st, ai.SceneAgentChat, messages, activeTools, toolInfos)
+}
+
+func (r *GraphRunner) runToolLoop(
+	ctx context.Context,
+	st *graphState,
+	scene string,
+	messages []*schema.Message,
+	activeTools []tool.BaseTool,
+	toolInfos []*schema.ToolInfo,
+) error {
+	route, err := ai.ResolveRoute(st.aiConf, scene)
+	if err != nil {
+		return err
+	}
+	callCtx := ai.WithCallMeta(withPromptVersion(ctx, st.promptVersion), ai.CallMeta{Scene: scene})
+
+	toolsNode, err := r.buildToolsNode(callCtx, activeTools, toolInfos)
+	if err != nil {
+		return err
+	}
+
 	maxSteps := config.NormalizeAIAgentMaxToolSteps(st.aiConf.Agent.MaxToolSteps)
 
 	for step := 0; step < maxSteps; step++ {
 		if ctxErr := callCtx.Err(); ctxErr != nil {
-			return st, ctxErr
+			return ctxErr
 		}
 		resp, usage, genErr := r.generateWithFallback(callCtx, route, toolInfos, messages)
 		ai.ReportCall(callCtx, usage, genErr, false)
 		if genErr != nil {
-			return st, genErr
+			return genErr
 		}
 		if resp == nil {
-			return st, apperr.New(apperr.CodeAIEmptyResponse)
+			return apperr.New(apperr.CodeAIEmptyResponse)
 		}
 
 		// 模型已给出最终回答（无需继续调用工具）
 		if len(resp.ToolCalls) == 0 {
 			content := strings.TrimSpace(resp.Content)
 			if content == "" {
-				return st, apperr.New(apperr.CodeAIEmptyResponse)
+				return apperr.New(apperr.CodeAIEmptyResponse)
 			}
 			if emitErr := st.emit.EmitDelta(callCtx, resp.Content); emitErr != nil {
-				return st, emitErr
+				return emitErr
 			}
-			return st, nil
+			return nil
 		}
 
-		// 通知前端当前正在检索的工具名
+		// 通知前端当前正在检索或分发的工具名
 		toolNames := make([]string, 0, len(resp.ToolCalls))
 		for _, tc := range resp.ToolCalls {
 			toolNames = append(toolNames, tc.Function.Name)
@@ -389,7 +435,7 @@ func (r *GraphRunner) runExploreBranch(ctx context.Context, st *graphState) (*gr
 		toolMsgs, invokeErr := toolsNode.Invoke(callCtx, execMsg)
 		if invokeErr != nil {
 			if errors.Is(invokeErr, context.Canceled) || callCtx.Err() != nil {
-				return st, callCtx.Err()
+				return callCtx.Err()
 			}
 			// 工具节点偶发异常时回注可读原因而非中断整次对话
 			for _, tc := range execMsg.ToolCalls {
@@ -410,9 +456,9 @@ func (r *GraphRunner) runExploreBranch(ctx context.Context, st *graphState) (*gr
 
 	// 达到最大工具步数：卸载工具，由无工具基础模型流式产出最终收口总结，绝不报错。
 	messages = append(messages, schema.UserMessage(
-		"已达到本轮最大站内检索步数限制，请停止调用工具，立即基于目前已查到的站内信息给出清晰、完整的最终回答；如有未查到的部分请如实说明。",
+		"已达到本轮最大工具调用步数限制，请停止调用工具，立即基于目前已获取的信息给出清晰、完整的最终回答；如有未查到的部分请如实说明。",
 	))
-	return st, r.streamAnswer(callCtx, st, messages)
+	return r.streamAnswer(callCtx, st, messages)
 }
 
 func (r *GraphRunner) buildToolsNode(
@@ -463,7 +509,7 @@ func (r *GraphRunner) buildToolsNode(
 	})
 }
 
-// ── 分支 C：站点客服（零探索工具 + 注入后台维护的 site_faq） ───────────────
+// ── 分支 C：站点客服（零探索工具 + 注入后台维护的 site_faq + 可选站内直达动作） ──
 
 func (r *GraphRunner) runHelpBranch(ctx context.Context, st *graphState) (*graphState, error) {
 	faq := strings.TrimSpace(st.aiConf.Agent.SiteFAQ)
@@ -474,6 +520,15 @@ func (r *GraphRunner) runHelpBranch(ctx context.Context, st *graphState) (*graph
 		faqBlock = "<site_faq>\n" + faq + "\n</site_faq>"
 	}
 	msgs := buildKVOrderedMessages(helpSystem, faqBlock, st.req.Messages, "", st.aiConf.MaxInputChars)
+	if st.aiConf.Agent.ClientActionsEnabled {
+		actionTools, actionInfos, err := BuildClientActionToolsSubset(st.emit, nil, HelpClientActionNames())
+		if err != nil {
+			return st, err
+		}
+		if len(actionTools) > 0 {
+			return st, r.runToolLoop(ctx, st, ai.SceneAgentChat, msgs, actionTools, actionInfos)
+		}
+	}
 	return st, r.streamAnswer(ctx, st, msgs)
 }
 

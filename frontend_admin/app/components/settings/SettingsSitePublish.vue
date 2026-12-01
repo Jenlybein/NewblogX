@@ -2,55 +2,49 @@
 /**
  * 文章发布（`/content/publish`）：只改 site 段 `article` 块的**发布与展示**字段。
  *
- * 2026-11-27 拆页（ADR-0029 第三版）：这一页只剩"谁能发、发出来对谁可见"三个开关；
- * 内容审核 / 投稿配额 / 发布质量闸门搬到了「站点配置 → 内容修改与发布 → 文章审核设置」
+ * 2026-11-27 拆页（ADR-0029 第三版）：这一页只剩"谁能发、发出来对谁可见"三个开关与标签上限；
+ * 内容审核 / 投稿配额 / 发布质量闸门在「站点配置 → 内容修改与发布 → 文章审核设置」
  * （`/site/article-review`）。两页共写同一个 `article` 块，保存走**字段级补丁**，
  * 兄弟页的字段原样保留。
- *
- * 页面在更早一轮从 `/site/publish` 搬到这里，旧地址留了跳转页。
  */
 import {
-  NAlert,
   NButton,
   NCard,
   NForm,
-  NFormItem,
   NInputNumber,
   NSwitch,
-} from "naive-ui";
+} from 'naive-ui'
 
-import { useRuntimeSectionEditor } from "~/composables/useRuntimeSectionEditor";
+import AdminInfoTip from '~/components/admin/AdminInfoTip.vue'
+import SettingRow from '~/components/admin/SettingRow.vue'
+import { useRuntimeSectionEditor } from '~/composables/useRuntimeSectionEditor'
 
 /** 标签上限的兜底值与后端 site_default_settings.yaml 的默认值一致。 */
-const DEFAULT_MAX_TAGS = 5;
+const DEFAULT_MAX_TAGS = 5
 
 /** 老库合并默认值之前这一段可能缺键，表单不能因为 undefined 整页炸掉。 */
-const maxTags = ref(DEFAULT_MAX_TAGS);
+const maxTags = ref(DEFAULT_MAX_TAGS)
 
 /**
  * 合法区间（与后端 `domain.NormalizeTagLimit` 一致：1–20，越界回落默认 5）。
- *
- * 为什么前端也要钳位：后端读到越界值会**静默**回落到 5，而后台表单照样显示 25、
- * 读者站写稿页也照样按 25 拦 —— 界面显示的上限与实际生效的上限就分叉了。
- * 这里在"存之前"和"显示之前"各钳一次，让界面永远等于真正生效的值。
  */
 function clampTagLimit(value: number): number {
-  if (!Number.isFinite(value) || value < 1) return DEFAULT_MAX_TAGS;
-  if (value > 20) return DEFAULT_MAX_TAGS;
-  return Math.trunc(value);
+  if (!Number.isFinite(value) || value < 1) return DEFAULT_MAX_TAGS
+  if (value > 20) return DEFAULT_MAX_TAGS
+  return Math.trunc(value)
 }
 
 const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor(
-  "site.article.publish",
+  'site.article.publish',
   {
-    loadErrorMessage: "文章发布配置加载失败",
-    saveSuccessMessage: "文章发布配置已保存",
+    loadErrorMessage: '文章发布配置加载失败',
+    saveSuccessMessage: '文章发布配置已保存',
     onLoad: (current) => {
       maxTags.value = clampTagLimit(
         current.article?.max_tags_per_article ?? DEFAULT_MAX_TAGS,
-      );
+      )
     },
-    prepare: (draft) => ({
+    prepare: draft => ({
       ...draft,
       article: {
         ...draft.article,
@@ -58,51 +52,97 @@ const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor(
       },
     }),
   },
-);
+)
 </script>
 
 <template>
   <div class="admin-settings-panel">
-    <NAlert type="info" :bordered="false" class="mb-4">
-      这一页管「谁能发布、发出来对谁可见」。审核规则（免审核、投稿配额、质量闸门）
-      在「站点配置 → 内容修改与发布 → 文章审核设置」，两页互不覆盖。
-    </NAlert>
-
     <NForm v-if="loaded" label-placement="top" :disabled="loading">
-      <NCard class="admin-card mb-4" title="发布与展示" size="small">
-        <NAlert type="info" :bordered="false" class="mb-4">
-          这三个开关只管普通用户（非管理员）。两个发布 / 草稿开关都关掉时，
-          普通用户只能查看和删除自己的存量草稿，不能新建、不能保存、不能发布。
-        </NAlert>
-        <NFormItem label="允许非管理员发布文章">
+      <NCard class="admin-card mb-4" size="small">
+        <template #header>
+          <span class="publish-card-title">
+            <span>发布权限与约束</span>
+            <AdminInfoTip
+              text="以下发布与展示开关仅针对普通用户（非管理员）；管理员始终不受限制。审核规则与质量闸门独立位于「文章审核设置」，两页互不覆盖。"
+              :max-width="320"
+            />
+          </span>
+        </template>
+
+        <SettingRow
+          label="允许非管理员发布文章"
+          tip="关闭后普通用户无法提交发布文章。"
+        >
           <NSwitch v-model:value="config.article.allow_non_admin_publish" />
-        </NFormItem>
-        <NFormItem label="允许非管理员创建草稿">
+        </SettingRow>
+
+        <SettingRow
+          label="允许非管理员创建草稿"
+          tip="发布与草稿两个开关均关闭时，普通用户仅可查看和删除存量草稿，不能新建、保存或发布。"
+        >
           <NSwitch v-model:value="config.article.allow_non_admin_draft" />
-        </NFormItem>
-        <NFormItem label="显示非管理员发布文章">
+        </SettingRow>
+
+        <SettingRow
+          label="显示非管理员发布文章"
+          tip="关闭后读者站公开列表不再展示普通用户发布的文章。"
+        >
           <NSwitch v-model:value="config.article.show_non_admin_articles" />
-        </NFormItem>
+        </SettingRow>
+
+        <SettingRow
+          label="单篇文章最多可选标签数"
+          tip="作者在写稿页选标签超出该上限会被拦住（1–20，默认 5）；标签词库请在「标签管理」维护。"
+          :bordered="false"
+        >
+          <NInputNumber
+            v-model:value="maxTags"
+            class="admin-field--number"
+            :min="1"
+            :max="20"
+          />
+        </SettingRow>
+
+        <p class="publish-footer-note">
+          免审核、投稿配额与发布质量闸门请在
+          <NuxtLink to="/site/article-review" class="publish-footer-link">文章审核设置</NuxtLink>
+          中调整。
+        </p>
       </NCard>
 
-      <!-- 发布约束（2026-11-27）：标签上限从"代码里写死 5"改成站点配置可调。 -->
-      <NCard class="admin-card mb-4" title="发布约束" size="small">
-        <NAlert type="info" :bordered="false" class="mb-4">
-          作者在写稿页选标签时，超过这个数量会被拦住；这与「标签管理」里的词库是两件事
-          —— 那里管"有哪些标签"，这里管"一篇能用几个"。
-        </NAlert>
-        <NFormItem label="一篇文章最多可选标签数">
-          <NInputNumber v-model:value="maxTags" class="admin-field--number" :min="1" :max="20" />
-        </NFormItem>
-      </NCard>
-
-
-      <NButton type="primary" :loading="saving" @click="save"
-        >保存文章发布配置</NButton
-      >
+      <NButton type="primary" :loading="saving" @click="save">保存文章发布配置</NButton>
     </NForm>
     <div v-else class="admin-empty">
-      {{ loading ? "配置加载中" : "配置加载失败，刷新页面重试" }}
+      {{ loading ? '配置加载中' : '配置加载失败，刷新页面重试' }}
     </div>
   </div>
 </template>
+
+<style scoped>
+.publish-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.publish-footer-note {
+  margin: 0.75rem 0 0;
+  padding-top: 0.625rem;
+  border-top: 1px solid var(--color-line-faint);
+  color: var(--color-ink-muted);
+  font-size: 0.75rem;
+  line-height: 1.6;
+}
+
+.publish-footer-link {
+  color: var(--color-link);
+  text-decoration: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .publish-footer-link:hover {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+}
+</style>

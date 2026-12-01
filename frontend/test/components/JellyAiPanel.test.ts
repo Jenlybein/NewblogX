@@ -77,6 +77,8 @@ interface FakePanel {
   send: ReturnType<typeof vi.fn>;
   sendQuickAction: ReturnType<typeof vi.fn>;
   clearSelectedText: ReturnType<typeof vi.fn>;
+  confirmActionCard: ReturnType<typeof vi.fn>;
+  dismissActionCard: ReturnType<typeof vi.fn>;
   stop: ReturnType<typeof vi.fn>;
   clear: ReturnType<typeof vi.fn>;
   retryExpired: ReturnType<typeof vi.fn>;
@@ -115,6 +117,8 @@ function makePanel(overrides: Partial<FakePanel> = {}): FakePanel {
     clearSelectedText: vi.fn(() => {
       panel.selectedText.value = "";
     }),
+    confirmActionCard: vi.fn(() => Promise.resolve()),
+    dismissActionCard: vi.fn(),
     stop: vi.fn(() => Promise.resolve()),
     clear: vi.fn(),
     retryExpired: vi.fn(() => Promise.resolve()),
@@ -436,6 +440,107 @@ describe("JellyAiPanel · T3 阅读页伴读快捷入口与划词引用胶囊", 
 
     await wrapper.find(".jelly-panel__quote-clear").trigger("click");
     expect(panel.clearSelectedText).toHaveBeenCalled();
+
+    wrapper.unmount();
+  });
+});
+
+describe("JellyAiPanel · T5 写操作确认卡片（人在回路）", () => {
+  it("渲染待确认写操作卡片，点「确认执行」与「取消」分别调用 confirmActionCard / dismissActionCard", async () => {
+    const panel = makePanel({
+      messages: ref<JellyChatMessage[]>([
+        {
+          id: "msg-a1",
+          role: "assistant",
+          content: "已为你准备好操作确认：",
+          actions: [
+            {
+              actionId: "act_like_1",
+              action: "like_article",
+              label: "点赞文章《Go 并发实战》",
+              params: { article_id: "5001", title: "Go 并发实战" },
+              status: "pending",
+            },
+            {
+              actionId: "act_draft_1",
+              action: "create_draft_with_outline",
+              label: "创建草稿《智能体路由》并前往写作页",
+              params: { title: "智能体路由", outline_markdown: "# 引言\n## 三层路由" },
+              status: "pending",
+            },
+          ],
+        },
+      ]),
+    });
+
+    const { wrapper } = await setup({ panel });
+    const cards = wrapper.findAll(".jelly-action-card");
+    expect(cards).toHaveLength(2);
+    expect(cards[0]!.text()).toContain("点赞文章《Go 并发实战》");
+    expect(cards[1]!.text()).toContain("智能体路由");
+
+    await cards[0]!.find(".jelly-action-card__confirm").trigger("click");
+    expect(panel.confirmActionCard).toHaveBeenCalledWith("msg-a1", "act_like_1");
+
+    await cards[1]!.find(".jelly-action-card__dismiss").trigger("click");
+    expect(panel.dismissActionCard).toHaveBeenCalledWith("msg-a1", "act_draft_1");
+
+    wrapper.unmount();
+  });
+
+  it("已确认、已取消与执行失败状态展示清晰状态标签，失败支持重试", async () => {
+    const panel = makePanel({
+      messages: ref<JellyChatMessage[]>([
+        {
+          id: "msg-a2",
+          role: "assistant",
+          content: "操作结果：",
+          actions: [
+            {
+              actionId: "act_ok",
+              action: "bookmark_article",
+              label: "收藏文章《测试》",
+              params: { article_id: "5002", title: "测试" },
+              status: "confirmed",
+              resultText: "已收藏到默认收藏夹",
+            },
+            {
+              actionId: "act_cancel",
+              action: "follow_author",
+              label: "关注作者「博主」",
+              params: { user_id: "9001", nickname: "博主" },
+              status: "dismissed",
+            },
+            {
+              actionId: "act_fail",
+              action: "like_article",
+              label: "点赞文章《失败重试》",
+              params: { article_id: "5003", title: "失败重试" },
+              status: "failed",
+              errorMessage: "网络波动，请稍后重试",
+            },
+          ],
+        },
+      ]),
+    });
+
+    const { wrapper } = await setup({ panel });
+    const cards = wrapper.findAll(".jelly-action-card");
+    expect(cards).toHaveLength(3);
+
+    expect(cards[0]!.text()).toContain("已执行");
+    expect(cards[0]!.text()).toContain("已收藏到默认收藏夹");
+    expect(cards[0]!.find(".jelly-action-card__confirm").exists()).toBe(false);
+
+    expect(cards[1]!.text()).toContain("已取消");
+    expect(cards[1]!.find(".jelly-action-card__confirm").exists()).toBe(false);
+
+    expect(cards[2]!.text()).toContain("执行失败");
+    expect(cards[2]!.text()).toContain("网络波动，请稍后重试");
+    expect(cards[2]!.find(".jelly-action-card__confirm").text()).toContain("重试");
+
+    await cards[2]!.find(".jelly-action-card__confirm").trigger("click");
+    expect(panel.confirmActionCard).toHaveBeenCalledWith("msg-a2", "act_fail");
 
     wrapper.unmount();
   });

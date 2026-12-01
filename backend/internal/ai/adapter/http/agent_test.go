@@ -199,6 +199,63 @@ func TestAgentHTTPCancelEndpoint(t *testing.T) {
 	}
 }
 
+func TestAgentHTTPStreamUIActionFrame(t *testing.T) {
+	h := newAgentTestHandler(t, httpStubRunner(func(ctx context.Context, _ conf.AI, _ agent.RunRequest, emit agent.Emitter) error {
+		if err := emit.EmitEvent(ctx, agent.EventUIAction, agent.UIActionPayload{
+			ActionID: "act_http_1",
+			Action:   agent.ClientActionNavigatePage,
+			Confirm:  false,
+			Label:    "跳转到站内页面：/search?keyword=Go",
+			Params:   map[string]any{"path": "/search?keyword=Go"},
+		}); err != nil {
+			return err
+		}
+		return emit.EmitDelta(ctx, "已为你跳转到搜索页。")
+	}))
+
+	owner := ctype.NewID(404)
+	cCreate, wCreate := authedGinContext(http.MethodPost, "/api/ai/agent/runs", owner)
+	cCreate.Set("requestJson", AgentRunCreateRequest{
+		Scope:    "global",
+		Messages: []AgentMessage{{Role: "user", Content: "带我搜 Go"}},
+	})
+	h.AgentRunCreate(cCreate)
+
+	var createEnv struct {
+		Code int                    `json:"code"`
+		Data AgentRunCreateResponse `json:"data"`
+	}
+	if err := json.Unmarshal(wCreate.Body.Bytes(), &createEnv); err != nil || createEnv.Code != 0 {
+		t.Fatalf("create run failed: err=%v body=%s", err, wCreate.Body.String())
+	}
+
+	cStream, wStream := authedGinContext(http.MethodGet, "/api/ai/agent/runs/"+createEnv.Data.RunID.String()+"/stream", owner)
+	cStream.Set("requestUri", AgentRunIDRequest{ID: createEnv.Data.RunID})
+	h.AgentRunStream(cStream)
+
+	frames := sseFrames(wStream.Body.String())
+	var gotAction *agent.UIActionPayload
+	for _, f := range frames {
+		ev := parseAgentSSEFrame(t, f)
+		if ev.Type == agent.EventUIAction {
+			if !strings.Contains(f, "event: ui_action") {
+				t.Fatalf("SSE frame missing event: ui_action header: %q", f)
+			}
+			var payload agent.UIActionPayload
+			if err := json.Unmarshal(ev.Data, &payload); err != nil {
+				t.Fatalf("unmarshal ui_action payload: %v", err)
+			}
+			gotAction = &payload
+		}
+	}
+	if gotAction == nil {
+		t.Fatalf("expected ui_action SSE frame, body=%s", wStream.Body.String())
+	}
+	if gotAction.ActionID != "act_http_1" || gotAction.Action != agent.ClientActionNavigatePage || gotAction.Confirm {
+		t.Fatalf("unexpected ui_action payload: %+v", gotAction)
+	}
+}
+
 func parseAgentSSEFrame(t *testing.T, frame string) agent.Event {
 	t.Helper()
 	idx := strings.Index(frame, "data:")

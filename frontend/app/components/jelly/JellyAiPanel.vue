@@ -16,6 +16,7 @@ import type { JellyAssistantApi } from "~/composables/useJellyAssistant";
 import { JELLY_LAUNCHER_SIZE, JELLY_VIEWPORT_MARGIN } from "~/composables/useJellyAssistant";
 import type { JellyReaderContextApi } from "~/composables/useJellyReaderContext";
 import type { SiteAiInfo } from "~/types/api";
+import type { JellyActionCard, JellyActionCardStatus } from "~/utils/jellyChatSync";
 import { brandAiName, brandAssetUrl } from "~/utils/brand";
 import { MOTION_DURATIONS_MS, MOTION_EASE, motionSeconds } from "~/utils/motion";
 
@@ -81,6 +82,48 @@ function handleArticleQuickAction(action: JellyArticleQuickAction) {
 
 function handleClearSelectedText() {
   panel.clearSelectedText?.();
+}
+
+function actionCardStatusLabel(status: JellyActionCardStatus): string {
+  switch (status) {
+    case "pending":
+      return "待确认";
+    case "running":
+      return "执行中…";
+    case "confirmed":
+      return "已执行";
+    case "dismissed":
+      return "已取消";
+    case "failed":
+      return "执行失败";
+  }
+}
+
+function actionCardDetail(card: JellyActionCard): string {
+  const params = card.params || {};
+  if (card.action === "create_draft_with_outline") {
+    const outline = typeof params.outline_markdown === "string" ? params.outline_markdown.trim() : "";
+    return outline ? outline.slice(0, 140) : "";
+  }
+  if (card.action === "like_article" || card.action === "bookmark_article") {
+    const title = typeof params.title === "string" ? params.title.trim() : "";
+    const articleId = typeof params.article_id === "string" ? params.article_id.trim() : "";
+    return title ? `目标文章：${title}` : articleId ? `文章 ID：${articleId}` : "";
+  }
+  if (card.action === "follow_author") {
+    const nickname = typeof params.nickname === "string" ? params.nickname.trim() : "";
+    const userId = typeof params.user_id === "string" ? params.user_id.trim() : "";
+    return nickname ? `目标作者：${nickname}` : userId ? `用户 ID：${userId}` : "";
+  }
+  return "";
+}
+
+function handleConfirmActionCard(messageId: string, actionId: string) {
+  void panel.confirmActionCard?.(messageId, actionId);
+}
+
+function handleDismissActionCard(messageId: string, actionId: string) {
+  panel.dismissActionCard?.(messageId, actionId);
 }
 
 const assistantName = computed(() => brandAiName(props.aiInfo?.nickname));
@@ -264,11 +307,67 @@ onBeforeUnmount(() => {
                 正在整理回答…
               </span>
               <MarkdownRenderSurface
-                v-else
+                v-else-if="message.content"
                 :source="message.content"
                 :extra-style-hrefs="markdownExtraStyleHrefs"
-                 article-class="jelly-panel__markdown markdown-body"
+                article-class="jelly-panel__markdown markdown-body"
               />
+              <div
+                v-if="message.actions && message.actions.length"
+                class="jelly-panel__action-cards"
+                role="group"
+                aria-label="待确认站内操作"
+              >
+                <section
+                  v-for="card in message.actions"
+                  :key="card.actionId"
+                  class="jelly-action-card"
+                  :class="`jelly-action-card--${card.status}`"
+                  :data-action-id="card.actionId"
+                  :data-action-status="card.status"
+                >
+                  <div class="jelly-action-card__head">
+                    <span class="jelly-action-card__title">{{ card.label }}</span>
+                    <span class="jelly-action-card__status">{{ actionCardStatusLabel(card.status) }}</span>
+                  </div>
+                  <p v-if="actionCardDetail(card)" class="jelly-action-card__detail">
+                    {{ actionCardDetail(card) }}
+                  </p>
+                  <p v-if="card.resultText && card.status === 'confirmed'" class="jelly-action-card__result">
+                    {{ card.resultText }}
+                  </p>
+                  <p v-if="card.errorMessage" class="jelly-action-card__error" role="alert">
+                    {{ card.errorMessage }}
+                  </p>
+                  <div
+                    v-if="card.status === 'pending' || card.status === 'failed' || card.status === 'running'"
+                    class="jelly-action-card__footer"
+                  >
+                    <button
+                      type="button"
+                      class="jelly-action-card__confirm"
+                      :disabled="card.status === 'running'"
+                      @click="handleConfirmActionCard(message.id, card.actionId)"
+                    >
+                      {{
+                        card.status === "running"
+                          ? "执行中…"
+                          : card.status === "failed"
+                            ? "重试执行"
+                            : "确认执行"
+                      }}
+                    </button>
+                    <button
+                      type="button"
+                      class="jelly-action-card__dismiss"
+                      :disabled="card.status === 'running'"
+                      @click="handleDismissActionCard(message.id, card.actionId)"
+                    >
+                      取消
+                    </button>
+                  </div>
+                </section>
+              </div>
               <span v-if="message.streaming" class="jelly-panel__caret" aria-hidden="true" />
               <span v-if="message.stopped" class="jelly-panel__stopped">已停止</span>
               <div v-if="message.expired" class="jelly-panel__expired">
@@ -617,6 +716,129 @@ onBeforeUnmount(() => {
 .jelly-panel__retry:disabled {
   cursor: not-allowed;
   opacity: 0.5;
+}
+
+.jelly-panel__action-cards {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.jelly-action-card {
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  background: var(--color-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.jelly-action-card--failed {
+  border-color: var(--color-danger-line);
+  background: var(--color-danger-soft);
+}
+
+.jelly-action-card--dismissed {
+  border-color: var(--color-line);
+  opacity: 0.72;
+}
+
+.jelly-action-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.jelly-action-card__title {
+  color: var(--color-ink);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.jelly-action-card__status {
+  flex-shrink: 0;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-pill);
+  padding: 1px 7px;
+  background: var(--color-bg-subtle);
+  color: var(--color-ink-muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.jelly-action-card--failed .jelly-action-card__status {
+  border-color: var(--color-danger-line);
+  color: var(--color-danger-ink);
+}
+
+.jelly-action-card__detail {
+  margin: 0;
+  color: var(--color-ink-muted);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.jelly-action-card__result {
+  margin: 0;
+  color: var(--color-ink-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.jelly-action-card__error {
+  margin: 0;
+  color: var(--color-danger-ink);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.jelly-action-card__footer {
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.jelly-action-card__confirm {
+  border: 1px solid var(--color-ink);
+  border-radius: var(--radius-sm);
+  padding: 5px 11px;
+  background: var(--color-ink);
+  color: var(--color-on-strong);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    transform var(--motion-fast) var(--motion-ease),
+    opacity var(--motion-fast) var(--motion-ease);
+}
+
+.jelly-action-card__dismiss {
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  padding: 5px 10px;
+  background: transparent;
+  color: var(--color-ink-muted);
+  font-size: 11px;
+  cursor: pointer;
+  transition:
+    transform var(--motion-fast) var(--motion-ease),
+    border-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease);
+}
+
+.jelly-action-card__confirm:disabled,
+.jelly-action-card__dismiss:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 
 .jelly-panel__remote-lock {

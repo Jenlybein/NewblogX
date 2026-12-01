@@ -20,6 +20,28 @@ export const JELLY_PERSIST_THROTTLE_MS = 800;
 
 export type JellyStoredErrorKind = "timeout" | "quota" | "disabled" | "auth" | "expired" | "generic";
 
+export type JellyClientActionName =
+  | "navigate_page"
+  | "scroll_to_heading"
+  | "set_theme"
+  | "open_modal"
+  | "like_article"
+  | "bookmark_article"
+  | "follow_author"
+  | "create_draft_with_outline";
+
+export type JellyActionCardStatus = "pending" | "running" | "confirmed" | "dismissed" | "failed";
+
+export interface JellyActionCard {
+  actionId: string;
+  action: JellyClientActionName;
+  label: string;
+  params: Record<string, unknown>;
+  status: JellyActionCardStatus;
+  errorMessage?: string;
+  resultText?: string;
+}
+
 export interface JellyPersistedMessage {
   id: string;
   role: "user" | "assistant";
@@ -30,6 +52,8 @@ export interface JellyPersistedMessage {
   errorKind?: JellyStoredErrorKind;
   /** 超过 5 分钟续传窗口降级时，保留触发该轮的用户问题以便一键重试。 */
   retryPrompt?: string;
+  /** 挂载在该条助手消息下的写操作确认卡片（持久化并跨标签页同步状态）。 */
+  actions?: JellyActionCard[];
 }
 
 export interface JellyActiveRunState {
@@ -96,6 +120,23 @@ export type JellySyncMessage =
       runId: string;
       status: "done" | "error" | "canceled" | "expired";
       assistantMessage: JellyPersistedMessage;
+    }
+  | {
+      type: "action_executed";
+      tabId: string;
+      userId: string;
+      scope: string;
+      rev: number;
+      actionId: string;
+    }
+  | {
+      type: "action_card_update";
+      tabId: string;
+      userId: string;
+      scope: string;
+      rev: number;
+      messageId: string;
+      card: JellyActionCard;
     }
   | {
       type: "bucket_clear";
@@ -165,11 +206,90 @@ export function jellyArticleLruKey(userId: string): string {
   return `jelly:chat:${uid}:article-lru`;
 }
 
-export function trimMessagesToCap(messages: JellyPersistedMessage[]): JellyPersistedMessage[] {
-  if (messages.length <= JELLY_MAX_MESSAGES_PER_SCOPE) {
-    return messages.map((m) => ({ ...m }));
+const KNOWN_CLIENT_ACTIONS: ReadonlySet<string> = new Set<JellyClientActionName>([
+  "navigate_page",
+  "scroll_to_heading",
+  "set_theme",
+  "open_modal",
+  "like_article",
+  "bookmark_article",
+  "follow_author",
+  "create_draft_with_outline",
+]);
+
+const KNOWN_CARD_STATUSES: ReadonlySet<string> = new Set<JellyActionCardStatus>([
+  "pending",
+  "running",
+  "confirmed",
+  "dismissed",
+  "failed",
+]);
+
+export function cloneJellyActionCard(card: JellyActionCard): JellyActionCard {
+  return {
+    actionId: card.actionId,
+    action: card.action,
+    label: card.label,
+    params: card.params && typeof card.params === "object" ? { ...card.params } : {},
+    status: card.status,
+    ...(card.errorMessage ? { errorMessage: card.errorMessage } : {}),
+    ...(card.resultText ? { resultText: card.resultText } : {}),
+  };
+}
+
+export function cloneJellyPersistedMessage(message: JellyPersistedMessage): JellyPersistedMessage {
+  return {
+    ...message,
+    ...(Array.isArray(message.actions) && message.actions.length > 0
+      ? { actions: message.actions.map((card) => cloneJellyActionCard(card)) }
+      : {}),
+  };
+}
+
+function sanitizePersistedActions(raw: unknown): JellyActionCard[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: JellyActionCard[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const candidate = item as Partial<JellyActionCard>;
+    const actionId = typeof candidate.actionId === "string" ? candidate.actionId.trim() : "";
+    const action = typeof candidate.action === "string" ? candidate.action.trim() : "";
+    const label = typeof candidate.label === "string" ? candidate.label.trim() : "";
+    if (!actionId || seen.has(actionId) || !KNOWN_CLIENT_ACTIONS.has(action) || !label) continue;
+    seen.add(actionId);
+    const rawStatus =
+      typeof candidate.status === "string" && KNOWN_CARD_STATUSES.has(candidate.status)
+        ? (candidate.status as JellyActionCardStatus)
+        : "pending";
+    // 刷新恢复时若卡片曾停在 running（页面异常中断），回退为 pending 允许用户重新决定。
+    const status: JellyActionCardStatus = rawStatus === "running" ? "pending" : rawStatus;
+    out.push({
+      actionId,
+      action: action as JellyClientActionName,
+      label,
+      params:
+        candidate.params && typeof candidate.params === "object" && !Array.isArray(candidate.params)
+          ? { ...(candidate.params as Record<string, unknown>) }
+          : {},
+      status,
+      ...(typeof candidate.errorMessage === "string" && candidate.errorMessage
+        ? { errorMessage: candidate.errorMessage }
+        : {}),
+      ...(typeof candidate.resultText === "string" && candidate.resultText
+        ? { resultText: candidate.resultText }
+        : {}),
+    });
   }
-  return messages.slice(messages.length - JELLY_MAX_MESSAGES_PER_SCOPE).map((m) => ({ ...m }));
+  return out.length > 0 ? out : undefined;
+}
+
+export function trimMessagesToCap(messages: JellyPersistedMessage[]): JellyPersistedMessage[] {
+  const sliced =
+    messages.length <= JELLY_MAX_MESSAGES_PER_SCOPE
+      ? messages
+      : messages.slice(messages.length - JELLY_MAX_MESSAGES_PER_SCOPE);
+  return sliced.map((m) => cloneJellyPersistedMessage(m));
 }
 
 export function readJellyChatBucket(
@@ -196,6 +316,16 @@ export function readJellyChatBucket(
               typeof item.content === "string",
           )
           .slice(-JELLY_MAX_MESSAGES_PER_SCOPE)
+          .map((item) => {
+            const sanitizedActions = sanitizePersistedActions(item.actions);
+            const copy: JellyPersistedMessage = { ...item };
+            if (sanitizedActions) {
+              copy.actions = sanitizedActions;
+            } else {
+              delete copy.actions;
+            }
+            return copy;
+          })
       : [];
 
     const rawRun = parsed.activeRun;

@@ -1,6 +1,7 @@
 import { computed, getCurrentScope, onScopeDispose, ref, watch } from "vue";
 
 import type { JellyAssistantApi } from "~/composables/useJellyAssistant";
+import { useJellyActions, type JellyActionsDeps } from "~/composables/useJellyActions";
 import { useJellyReaderContext, type JellyReaderContextApi } from "~/composables/useJellyReaderContext";
 import { SHADOW_SELECTION_MAX_CHARS } from "~/utils/shadowSelection";
 import {
@@ -19,6 +20,8 @@ import {
   JELLY_PERSIST_THROTTLE_MS,
   JELLY_TAB_HEARTBEAT_INTERVAL_MS,
   JELLY_TAB_HEARTBEAT_TTL_MS,
+  cloneJellyActionCard,
+  cloneJellyPersistedMessage,
   createBrowserJellySyncTransport,
   generateJellyTabId,
   isRemoteRunLockFresh,
@@ -29,6 +32,7 @@ import {
   resolveJellyScopeFromPath,
   trimMessagesToCap,
   writeJellyChatBucket,
+  type JellyActionCard,
   type JellyActiveRunState,
   type JellyPersistedMessage,
   type JellyStorageLike,
@@ -130,8 +134,10 @@ export interface JellyScopeInfo {
 export interface JellyPanelDeps {
   /** #9 的共享实例（应用根层 provide）；面板绝不自己 new。 */
   assistant: JellyAssistantApi;
-  /** 阅读页划词桥接上下文（应用根层 provide，单测可注入）。 */
+  /** 阅读页划词与滚章节桥接上下文（应用根层 provide，单测可注入）。 */
   readerContext?: JellyReaderContextApi | null;
+  /** 前端动作宿主回调覆写（单测注入替身；缺省走真实 router/uiStore/业务接口）。 */
+  actionHost?: Partial<Omit<JellyActionsDeps, "getExecutedActionIds" | "markActionExecuted">>;
   /** 智能体运行态三接口；缺省走 services/ai.ts。 */
   agentApi?: JellyAgentRunApi;
   /** 本地分桶存储；缺省走 window.localStorage。 */
@@ -245,6 +251,37 @@ export function useJellyPanel(deps: JellyPanelDeps) {
   // 当前已装载的分桶坐标（供落盘与跨 Tab 过滤使用）。
   let loadedUserId = "";
   let loadedScope = "global";
+
+  function recordExecutedActionId(actionId: string, broadcast = true) {
+    const id = actionId.trim();
+    if (!id) return;
+    if (!executedActionIds.value.includes(id)) {
+      executedActionIds.value = [...executedActionIds.value, id].slice(-100);
+    }
+    if (broadcast) {
+      // 执行自动动作前立即落盘 + 广播其他标签页，彻底杜绝刷新重放或跨标签页重复执行。
+      persistNow(false);
+      if (loadedUserId) {
+        syncTransport?.postMessage({
+          type: "action_executed",
+          tabId,
+          userId: normalizeJellyUserId(loadedUserId),
+          scope: loadedScope,
+          rev: bucketRev.value,
+          actionId: id,
+        });
+      }
+    }
+  }
+
+  const actionsApi = useJellyActions({
+    readerContext,
+    ensureLoggedIn,
+    requestLogin,
+    ...deps.actionHost,
+    getExecutedActionIds: () => executedActionIds.value,
+    markActionExecuted: (actionId) => recordExecutedActionId(actionId, true),
+  });
 
   const currentUserId = computed(() => resolveUserId().trim());
   const currentScopeInfo = computed(() => {
@@ -447,9 +484,93 @@ export function useJellyPanel(deps: JellyPanelDeps) {
         // 原发起标签页心跳超时（崩溃或异常关闭）：当前标签页接管续传！
         clearRemoteWatchdog();
         remoteGenerating.value = false;
-        void attachToRun(run.runId, run.cursor, run.assistantMessageId, epoch);
+        void attachToRun(run.runId, run.cursor, run.assistantMessageId, epoch, true);
       }
     }, Math.min(2_000, JELLY_TAB_HEARTBEAT_TTL_MS / 2));
+  }
+
+  function upsertMessageActionCard(messageId: string, incoming: JellyActionCard, broadcast: boolean) {
+    const msg = findAssistantMessage(messageId);
+    if (!msg) return;
+    const copy = cloneJellyActionCard(incoming);
+    if (!Array.isArray(msg.actions)) {
+      msg.actions = [copy];
+    } else {
+      const idx = msg.actions.findIndex((item) => item.actionId === copy.actionId);
+      if (idx >= 0) {
+        msg.actions[idx] = copy;
+      } else {
+        msg.actions.push(copy);
+      }
+    }
+    if (broadcast) {
+      persistNow(false);
+      if (loadedUserId) {
+        syncTransport?.postMessage({
+          type: "action_card_update",
+          tabId,
+          userId: normalizeJellyUserId(loadedUserId),
+          scope: loadedScope,
+          rev: bucketRev.value,
+          messageId: msg.id,
+          card: cloneJellyActionCard(copy),
+        });
+      }
+    }
+  }
+
+  async function confirmActionCard(messageId: string, actionId: string) {
+    const msg = findAssistantMessage(messageId);
+    const card = msg?.actions?.find((item) => item.actionId === actionId);
+    if (!msg || !card) return;
+    if (card.status === "running" || card.status === "confirmed" || card.status === "dismissed") {
+      return;
+    }
+
+    card.status = "running";
+    card.errorMessage = undefined;
+    const result = await actionsApi.executeConfirmationCard(card);
+    card.status = result.status;
+    card.resultText = result.resultText;
+    card.errorMessage = result.errorMessage;
+    persistNow(true);
+
+    if (loadedUserId) {
+      syncTransport?.postMessage({
+        type: "action_card_update",
+        tabId,
+        userId: normalizeJellyUserId(loadedUserId),
+        scope: loadedScope,
+        rev: bucketRev.value,
+        messageId: msg.id,
+        card: cloneJellyActionCard(card),
+      });
+    }
+  }
+
+  function dismissActionCard(messageId: string, actionId: string) {
+    const msg = findAssistantMessage(messageId);
+    const card = msg?.actions?.find((item) => item.actionId === actionId);
+    if (!msg || !card) return;
+    if (card.status === "running" || card.status === "confirmed") {
+      return;
+    }
+
+    card.status = "dismissed";
+    card.errorMessage = undefined;
+    persistNow(true);
+
+    if (loadedUserId) {
+      syncTransport?.postMessage({
+        type: "action_card_update",
+        tabId,
+        userId: normalizeJellyUserId(loadedUserId),
+        scope: loadedScope,
+        rev: bucketRev.value,
+        messageId: msg.id,
+        card: cloneJellyActionCard(card),
+      });
+    }
   }
 
   async function attachToRun(
@@ -457,6 +578,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     afterCursor: string,
     assistantMessageId: string,
     epoch: number,
+    isResume = false,
   ) {
     const controller = new AbortController();
     activeController.value = controller;
@@ -522,11 +644,26 @@ export function useJellyPanel(deps: JellyPanelDeps) {
         return;
       }
 
+      if (event.type === "ui_action") {
+        void actionsApi
+          .handleUiAction(event, { isReplay: isResume })
+          .then((result) => {
+            if (epoch !== bucketEpoch) return;
+            if (result.kind === "card") {
+              upsertMessageActionCard(assistantMessageId, result.card, true);
+            }
+          })
+          .catch(() => {
+            // 单个动作执行异常不中断整条 SSE 对话流。
+          });
+        return;
+      }
+
       if (event.type === "done") {
         terminalStatus = "done";
         if (msg) {
           msg.streaming = false;
-          if (!msg.content.trim()) {
+          if (!msg.content.trim() && !(msg.actions && msg.actions.length > 0)) {
             msg.content = JELLY_PANEL_EMPTY_REPLY_TEXT;
           }
         }
@@ -623,7 +760,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
             rev: bucketRev.value,
             runId,
             status: terminalStatus,
-            assistantMessage: { ...finalMsg },
+            assistantMessage: cloneJellyPersistedMessage(finalMsg),
           });
         }
       }
@@ -654,7 +791,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
 
     const bucket = readJellyChatBucket(storage, loadedUserId, loadedScope);
     bucketRev.value = bucket.rev;
-    messages.value = bucket.messages.map((m) => ({ ...m }));
+    messages.value = bucket.messages.map((m) => cloneJellyPersistedMessage(m));
     activeRun.value = bucket.activeRun ? { ...bucket.activeRun } : null;
     executedActionIds.value = [...bucket.executedActionIds];
     pending.value = false;
@@ -675,8 +812,8 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       return;
     }
 
-    // 刷新页面或关闭重开（5 分钟内）：自动凭 cursor 断点续传！
-    void attachToRun(run.runId, run.cursor, run.assistantMessageId, epoch);
+    // 刷新页面或关闭重开（5 分钟内）：自动凭 cursor 断点续传（标记 isResume=true 防自动动作重放）！
+    void attachToRun(run.runId, run.cursor, run.assistantMessageId, epoch, true);
   }
 
   function conversationHistory(): AiConversationMessage[] {
@@ -992,15 +1129,32 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       clearRemoteWatchdog();
       const idx = messages.value.findIndex((m) => m.id === message.assistantMessage.id);
       if (idx >= 0) {
-        messages.value[idx] = { ...message.assistantMessage };
+        messages.value[idx] = cloneJellyPersistedMessage(message.assistantMessage);
       } else {
-        messages.value = trimMessagesToCap([...messages.value, { ...message.assistantMessage }]);
+        messages.value = trimMessagesToCap([...messages.value, cloneJellyPersistedMessage(message.assistantMessage)]);
       }
       if (activeRun.value?.runId === message.runId) {
         activeRun.value = null;
       }
       pending.value = false;
       remoteGenerating.value = false;
+      return;
+    }
+
+    if (message.type === "action_executed") {
+      if (message.rev >= bucketRev.value) {
+        bucketRev.value = message.rev;
+      }
+      // 跨标签页仅同步已执行 ID，绝不在接收端重复执行无副作用自动动作。
+      recordExecutedActionId(message.actionId, false);
+      return;
+    }
+
+    if (message.type === "action_card_update") {
+      if (message.rev >= bucketRev.value) {
+        bucketRev.value = message.rev;
+      }
+      upsertMessageActionCard(message.messageId, message.card, false);
       return;
     }
 
@@ -1088,6 +1242,8 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     send,
     sendQuickAction,
     clearSelectedText,
+    confirmActionCard,
+    dismissActionCard,
     stop,
     clear,
     retryExpired,

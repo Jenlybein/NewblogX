@@ -1,4 +1,5 @@
 import { computed, onScopeDispose, ref, shallowRef } from "vue";
+import { defineStore } from "pinia";
 import type { ThemeMode } from "~/types/api";
 import { THEME_COOKIE_NAME, THEME_MEDIA_QUERY, resolveThemeMode } from "~/utils/themePreference";
 
@@ -37,8 +38,17 @@ export const useUiStore = defineStore("ui", () => {
     resolveThemeMode({ cookie: themeCookie.value, systemPrefersDark: systemPrefersDark.value }),
   );
 
-  function setTheme(next: ThemeMode) {
+  function setTheme(next: ThemeMode | "system") {
+    if (next === "system") {
+      themeCookie.value = null;
+      return;
+    }
     themeCookie.value = next;
+  }
+
+  /** 清除显式主题选择，恢复跟随系统 prefers-color-scheme。 */
+  function resetThemePreference() {
+    themeCookie.value = null;
   }
 
   function openAuthModal() {
@@ -57,6 +67,7 @@ export const useUiStore = defineStore("ui", () => {
     authModalOpen,
     theme,
     setTheme,
+    resetThemePreference,
     openAuthModal,
     closeAuthModal,
     toggleTheme,

@@ -69,6 +69,10 @@ let mermaidRef: MermaidRuntime | null = null;
 /** 上一次 initialize 用的模式：与当前 props 不同就要重新 initialize（换肤要跟手）。 */
 let mermaidModeRef: MarkdownThemeMode | null = null;
 let renderTicket = 0;
+let highlightTimer: ReturnType<typeof setTimeout> | null = null;
+let highlightedHeading: HTMLElement | null = null;
+const HEADING_HIGHLIGHT_DURATION_MS = 1800;
+const HEADING_HIGHLIGHT_CLASS = "jelly-heading-highlight";
 const MERMAID_CACHE_LIMIT = 120;
 const mermaidSvgCache = new Map<string, string>();
 
@@ -113,6 +117,20 @@ function ensureShadowRoot() {
     }
     *, *::before, *::after {
       box-sizing: border-box;
+    }
+    .${HEADING_HIGHLIGHT_CLASS} {
+      background: var(--color-highlight);
+      border-radius: var(--radius-sm);
+      outline: 2px solid var(--color-focus);
+      outline-offset: 2px;
+      transition:
+        background-color var(--motion-base) var(--motion-ease),
+        outline-color var(--motion-base) var(--motion-ease);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .${HEADING_HIGHLIGHT_CLASS} {
+        transition: none;
+      }
     }
   `;
 
@@ -249,29 +267,95 @@ async function renderMermaid(targetArticle: HTMLElement, ticket: number) {
   }
 }
 
-function scrollToHeading(id: string) {
-  if (!shadowRootRef || !id) {
-    return false;
+function clearHeadingHighlight() {
+  if (highlightTimer !== null) {
+    clearTimeout(highlightTimer);
+    highlightTimer = null;
+  }
+  if (highlightedHeading) {
+    highlightedHeading.classList.remove(HEADING_HIGHLIGHT_CLASS);
+    delete highlightedHeading.dataset.jellyHighlighted;
+    highlightedHeading = null;
+  }
+}
+
+function isReducedMotionPreferred() {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    prefersReducedMotionFrom(window.matchMedia(REDUCED_MOTION_QUERY))
+  );
+}
+
+function findHeadingByTarget(target: { headingId?: string; headingText?: string }): HTMLElement | null {
+  if (!shadowRootRef) {
+    return null;
+  }
+  const headingId = String(target.headingId || "").trim();
+  if (headingId) {
+    const exact = shadowRootRef.getElementById(headingId) as HTMLElement | null;
+    if (exact) {
+      return exact;
+    }
   }
 
-  const heading = shadowRootRef.getElementById(id);
+  const headings = Array.from(
+    shadowRootRef.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6"),
+  );
+  if (headingId) {
+    const normalizedId = headingId.toLowerCase();
+    const byIdCaseInsensitive = headings.find((el) => el.id.toLowerCase() === normalizedId);
+    if (byIdCaseInsensitive) {
+      return byIdCaseInsensitive;
+    }
+  }
+
+  const needle = String(target.headingText || headingId || "")
+    .trim()
+    .toLowerCase();
+  if (!needle) {
+    return null;
+  }
+
+  const exactTextMatch = headings.find(
+    (el) => (el.textContent || "").trim().toLowerCase() === needle,
+  );
+  if (exactTextMatch) {
+    return exactTextMatch;
+  }
+
+  return headings.find((el) => (el.textContent || "").trim().toLowerCase().includes(needle)) ?? null;
+}
+
+function scrollToHeading(id: string) {
+  return scrollToHeadingTarget({ headingId: id }, { highlight: false });
+}
+
+function scrollToHeadingTarget(
+  target: { headingId?: string; headingText?: string },
+  options: { highlight?: boolean } = {},
+) {
+  const heading = findHeadingByTarget(target);
   if (!heading) {
     return false;
   }
 
-  // 点击目录跳转本来就要把整页滚到标题处，用 scrollIntoView 是对的；
-  // 但必须尊重"减少动效"偏好——该偏好下直接定位，不做平滑动画。
-  // 复用既有的媒体查询工具，不另写一份 matchMedia 字符串：动效档位的
-  // 判据必须只有一处，否则两份预算会各自漂移。
-  const reduceMotion =
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    prefersReducedMotionFrom(window.matchMedia(REDUCED_MOTION_QUERY));
-
+  // 点击目录跳转或 AI 伴读滚章节都尊重"减少动效"偏好：该偏好下直接定位，不做平滑动画。
+  const reduceMotion = isReducedMotionPreferred();
   heading.scrollIntoView({
     behavior: reduceMotion ? "auto" : "smooth",
     block: "start",
   });
+
+  if (options.highlight) {
+    clearHeadingHighlight();
+    heading.classList.add(HEADING_HIGHLIGHT_CLASS);
+    heading.dataset.jellyHighlighted = "true";
+    highlightedHeading = heading;
+    highlightTimer = setTimeout(() => {
+      clearHeadingHighlight();
+    }, HEADING_HIGHLIGHT_DURATION_MS);
+  }
   return true;
 }
 
@@ -336,6 +420,7 @@ function unbindShadowSelectionListeners() {
 
 defineExpose({
   scrollToHeading,
+  scrollToHeadingTarget,
   getHeadingElement,
   getSelectionSnapshot,
 });
@@ -349,6 +434,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  clearHeadingHighlight();
   unbindShadowSelectionListeners();
 });
 

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppAvatar from "~/components/common/AppAvatar.vue";
+import LoadingSkeleton from "~/components/common/LoadingSkeleton.vue";
 import ProfileEmptyState from "~/components/profile/ProfileEmptyState.vue";
 import type { RelationItem } from "~/types/api";
 import { getRelationLabel } from "~/utils/relation";
@@ -37,7 +38,13 @@ withDefaults(
     size="md"
     :title="lockedTitle || `${title}暂未公开`"
     :description="lockedDescription || '这位作者关闭了该列表的公开，当前登录用户无权查看。'"
-  />
+  >
+    <slot name="locked-actions" />
+  </ProfileEmptyState>
+
+  <div v-else-if="pending && !items.length" class="space-y-4">
+    <LoadingSkeleton :rows="3" variant="card" :label="`正在加载${title}`" />
+  </div>
 
   <div v-else-if="items.length" class="profile-relation-grid">
     <NuxtLink
@@ -59,9 +66,7 @@ withDefaults(
   <ProfileEmptyState
     v-else
     size="md"
-    :pending="pending"
-    :title="pending ? `正在加载${title}` : `还没有${title}`"
-    :description="pending ? '系统正在读取最新关系数据。' : '当前这个分栏还没有可展示的关系记录。'"
-    :hints="pending ? [] : ['关注/粉丝列表属于登录态接口，先登录后才能查看完整记录。']"
+    :title="`还没有${title}`"
+    description="当前这个分栏还没有可展示的关系记录。"
   />
 </template>

@@ -399,8 +399,34 @@ const visibilityBadges = computed(() => [
   profile.value?.fans_visibility ? "粉丝公开" : "粉丝私密",
 ]);
 
+const followActionPending = ref(false);
+
+const USER_TAB_ITEMS: { label: string; value: UserTab }[] = [
+  { label: "文章", value: "articles" },
+  { label: "收藏", value: "favorites" },
+  { label: "分类", value: "categories" },
+  { label: "关注", value: "follow" },
+  { label: "粉丝", value: "fans" },
+];
+
+function handleTabKeydown(event: KeyboardEvent, index: number) {
+  let nextIndex = -1;
+  if (event.key === "ArrowRight") nextIndex = (index + 1) % USER_TAB_ITEMS.length;
+  else if (event.key === "ArrowLeft") nextIndex = (index - 1 + USER_TAB_ITEMS.length) % USER_TAB_ITEMS.length;
+  else if (event.key === "Home") nextIndex = 0;
+  else if (event.key === "End") nextIndex = USER_TAB_ITEMS.length - 1;
+  if (nextIndex < 0) return;
+  event.preventDefault();
+  const nextTab = USER_TAB_ITEMS[nextIndex];
+  if (!nextTab) return;
+  updateActiveTab(nextTab.value);
+  const tablist = (event.currentTarget as HTMLElement | null)?.parentElement;
+  const target = tablist?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIndex];
+  target?.focus();
+}
+
 async function handleFollow() {
-  if (!profile.value) return;
+  if (!profile.value || followActionPending.value) return;
   if (profileLoadFailed.value) {
     message.error("作者资料加载失败，当前无法执行关注操作");
     return;
@@ -411,6 +437,7 @@ async function handleFollow() {
     return;
   }
 
+  followActionPending.value = true;
   try {
     if (isFollowing(profile.value.relation)) {
       await unfollowUser(profile.value.id);
@@ -422,6 +449,8 @@ async function handleFollow() {
     await Promise.all([refreshProfile(), refreshFollowData(), refreshFansData()]);
   } catch (error) {
     message.error(errorMessage(error, "操作失败"));
+  } finally {
+    followActionPending.value = false;
   }
 }
 
@@ -469,8 +498,10 @@ useSeoMeta({
           :relation-text="relationText"
           :action-disabled="profileLoadFailed"
           :action-active="isFollowing(profile?.relation)"
+          :follow-loading="followActionPending"
           @follow="handleFollow"
           @message="handlePrivateMessage"
+          @select-tab="updateActiveTab($event)"
         />
         <LoadingSkeleton
           v-else-if="profilePending"
@@ -485,21 +516,18 @@ useSeoMeta({
           </div>
 
           <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
-            <div class="flex flex-wrap gap-2">
+            <div class="flex flex-wrap gap-2" role="tablist" aria-label="主页分栏">
               <button
-                v-for="item in [
-                  { label: '文章', value: 'articles' },
-                  { label: '收藏', value: 'favorites' },
-                  { label: '分类', value: 'categories' },
-                  { label: '关注', value: 'follow' },
-                  { label: '粉丝', value: 'fans' },
-                ]"
+                v-for="(item, index) in USER_TAB_ITEMS"
                 :key="item.value"
                 type="button"
+                role="tab"
                 class="blueprint-tab"
                 :class="{ 'is-active': activeTab === item.value }"
-                :aria-pressed="activeTab === item.value"
-                @click="updateActiveTab(item.value as UserTab)"
+                :aria-selected="activeTab === item.value"
+                :tabindex="activeTab === item.value ? 0 : -1"
+                @click="updateActiveTab(item.value)"
+                @keydown="handleTabKeydown($event, index)"
               >
                 {{ item.label }}
               </button>
@@ -616,9 +644,13 @@ useSeoMeta({
             :locked-description="
               authStore.isLoggedIn
                 ? '这位作者关闭了关注列表公开，当前登录用户无权查看。'
-                : '关注/粉丝列表接口是登录态接口，先登录后才能继续查看。'
+                : '登录后即可查看这位作者的关注列表。'
             "
-          />
+          >
+            <template v-if="!authStore.isLoggedIn" #locked-actions>
+              <NButton size="small" type="primary" @click="uiStore.openAuthModal()">立即登录</NButton>
+            </template>
+          </ProfileRelationList>
 
           <ProfileRelationList
             v-else-if="activeTab === 'fans'"
@@ -630,9 +662,13 @@ useSeoMeta({
             :locked-description="
               authStore.isLoggedIn
                 ? '这位作者关闭了粉丝列表公开，当前登录用户无权查看。'
-                : '粉丝列表属于登录态接口，先登录后才能继续查看。'
+                : '登录后即可查看这位作者的粉丝列表。'
             "
-          />
+          >
+            <template v-if="!authStore.isLoggedIn" #locked-actions>
+              <NButton size="small" type="primary" @click="uiStore.openAuthModal()">立即登录</NButton>
+            </template>
+          </ProfileRelationList>
 
           <ProfileEmptyState
             v-else

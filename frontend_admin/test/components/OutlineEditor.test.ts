@@ -58,6 +58,8 @@ describe('OutlineTreeEditor：按 kind 读树', () => {
     expect(wrapper.findAll('[data-outline-row]').length).toBeGreaterThanOrEqual(2)
     expect(wrapper.find('.n-tree').exists()).toBe(true)
     expect(wrapper.text()).toContain('第一章')
+    expect(wrapper.text()).not.toContain('Ctrl / Shift')
+    expect(wrapper.find('.admin-info-tip').exists()).toBe(true)
   })
 
   it('项目 kind 读项目树，保存也走项目接口', async () => {

@@ -774,6 +774,50 @@
                 },
                 "type": "object"
             },
+            "internal_analytics_adapter_http.DeadLetterDetailResponse": {
+                "properties": {
+                    "action": {
+                        "type": "string"
+                    },
+                    "cdc_job_id": {
+                        "type": "string"
+                    },
+                    "created_at": {
+                        "type": "string"
+                    },
+                    "error_code": {
+                        "type": "string"
+                    },
+                    "error_msg": {
+                        "type": "string"
+                    },
+                    "id": {
+                        "type": "string"
+                    },
+                    "payload_json": {
+                        "type": "string"
+                    },
+                    "retry_count": {
+                        "type": "integer"
+                    },
+                    "source_table": {
+                        "type": "string"
+                    },
+                    "status": {
+                        "type": "string"
+                    },
+                    "stream": {
+                        "type": "string"
+                    },
+                    "target_key": {
+                        "type": "string"
+                    },
+                    "updated_at": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "internal_analytics_adapter_http.DeadLetterItemResponse": {
                 "properties": {
                     "action": {
@@ -7245,6 +7289,20 @@
                     },
                     "data": {
                         "$ref": "#/components/schemas/internal_analytics_adapter_http.DeadLetterDeleteResultResponse"
+                    },
+                    "msg": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "myblogx_internal_kernel.Envelope-internal_analytics_adapter_http_DeadLetterDetailResponse": {
+                "properties": {
+                    "code": {
+                        "type": "integer"
+                    },
+                    "data": {
+                        "$ref": "#/components/schemas/internal_analytics_adapter_http.DeadLetterDetailResponse"
                     },
                     "msg": {
                         "type": "string"
@@ -14114,6 +14172,14 @@
                         }
                     },
                     {
+                        "description": "关键词",
+                        "in": "query",
+                        "name": "key",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
                         "description": "开始时间",
                         "in": "query",
                         "name": "start_at",
@@ -14125,6 +14191,22 @@
                         "description": "结束时间",
                         "in": "query",
                         "name": "end_at",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "日志级别",
+                        "in": "query",
+                        "name": "level",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "HTTP 方法",
+                        "in": "query",
+                        "name": "method",
                         "schema": {
                             "type": "string"
                         }
@@ -14146,9 +14228,17 @@
                         }
                     },
                     {
-                        "description": "操作名",
+                        "description": "操作名（精确匹配）",
                         "in": "query",
                         "name": "action_name",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "操作名（模糊匹配）",
+                        "in": "query",
+                        "name": "action_name_like",
                         "schema": {
                             "type": "string"
                         }
@@ -14337,6 +14427,14 @@
                         }
                     },
                     {
+                        "description": "关键词",
+                        "in": "query",
+                        "name": "key",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
                         "description": "开始时间",
                         "in": "query",
                         "name": "start_at",
@@ -14361,7 +14459,7 @@
                         }
                     },
                     {
-                        "description": "场景：scoring / metainfo / overwrite / diagnose / search_rewrite / search_answer",
+                        "description": "场景：scoring / metainfo / overwrite / diagnose / search_rewrite / search_answer / moderation / agent_chat / article_companion / agent_router",
                         "in": "query",
                         "name": "scene",
                         "schema": {
@@ -14377,11 +14475,67 @@
                         }
                     },
                     {
-                        "description": "模型",
+                        "description": "模型（精确匹配）",
                         "in": "query",
                         "name": "model",
                         "schema": {
                             "type": "string"
+                        }
+                    },
+                    {
+                        "description": "模型（子串模糊匹配）",
+                        "in": "query",
+                        "name": "model_like",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "请求 ID",
+                        "in": "query",
+                        "name": "request_id",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "请求 ID 前缀匹配",
+                        "in": "query",
+                        "name": "request_id_prefix",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "链路 ID",
+                        "in": "query",
+                        "name": "trace_id",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "链路 ID 前缀匹配",
+                        "in": "query",
+                        "name": "trace_id_prefix",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "是否流式调用",
+                        "in": "query",
+                        "name": "stream",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "最小耗时（毫秒）",
+                        "in": "query",
+                        "name": "min_latency_ms",
+                        "schema": {
+                            "type": "integer"
                         }
                     },
                     {
@@ -14396,6 +14550,14 @@
                         "description": "错误码",
                         "in": "query",
                         "name": "error_code",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "错误信息（模糊匹配）",
+                        "in": "query",
+                        "name": "error_message",
                         "schema": {
                             "type": "string"
                         }
@@ -14480,6 +14642,14 @@
                         }
                     },
                     {
+                        "description": "关键词",
+                        "in": "query",
+                        "name": "key",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
                         "description": "开始时间",
                         "in": "query",
                         "name": "start_at",
@@ -14531,6 +14701,14 @@
                         "description": "操作类型",
                         "in": "query",
                         "name": "action",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "目标键（模糊匹配）",
+                        "in": "query",
+                        "name": "target_key",
                         "schema": {
                             "type": "string"
                         }
@@ -14862,6 +15040,14 @@
                         }
                     },
                     {
+                        "description": "关键词（匹配任务 ID / 源表 / 目标键 / 错误码 / 错误信息）",
+                        "in": "query",
+                        "name": "key",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
                         "description": "Stream 名称",
                         "in": "query",
                         "name": "stream",
@@ -14873,6 +15059,46 @@
                         "description": "状态：pending 待处理 / resolved 已解决",
                         "in": "query",
                         "name": "status",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "源表",
+                        "in": "query",
+                        "name": "source_table",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "动作类型",
+                        "in": "query",
+                        "name": "action",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "错误码",
+                        "in": "query",
+                        "name": "error_code",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "开始时间（2006-01-02 15:04:05）",
+                        "in": "query",
+                        "name": "start_at",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "结束时间（2006-01-02 15:04:05）",
+                        "in": "query",
+                        "name": "end_at",
                         "schema": {
                             "type": "string"
                         }
@@ -14947,6 +15173,42 @@
                 ]
             }
         },
+        "/logs/dead-letter/{id}": {
+            "get": {
+                "parameters": [
+                    {
+                        "description": "死信 ID",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/myblogx_internal_kernel.Envelope-internal_analytics_adapter_http_DeadLetterDetailResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "死信详情",
+                "tags": [
+                    "log"
+                ]
+            }
+        },
         "/logs/login": {
             "get": {
                 "parameters": [
@@ -14967,6 +15229,14 @@
                         }
                     },
                     {
+                        "description": "关键词",
+                        "in": "query",
+                        "name": "key",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
                         "description": "开始时间",
                         "in": "query",
                         "name": "start_at",
@@ -14983,6 +15253,14 @@
                         }
                     },
                     {
+                        "description": "日志级别",
+                        "in": "query",
+                        "name": "level",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
                         "description": "用户 ID",
                         "in": "query",
                         "name": "user_id",
@@ -14994,6 +15272,14 @@
                         "description": "IP 地址",
                         "in": "query",
                         "name": "ip",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "归属地（模糊匹配）",
+                        "in": "query",
+                        "name": "addr",
                         "schema": {
                             "type": "string"
                         }
@@ -15174,6 +15460,14 @@
                         }
                     },
                     {
+                        "description": "关键词",
+                        "in": "query",
+                        "name": "key",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
                         "description": "开始时间",
                         "in": "query",
                         "name": "start_at",
@@ -15225,6 +15519,14 @@
                         "description": "操作类型",
                         "in": "query",
                         "name": "action",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "目标键（模糊匹配）",
+                        "in": "query",
+                        "name": "target_key",
                         "schema": {
                             "type": "string"
                         }
@@ -15474,6 +15776,38 @@
                         "name": "path",
                         "schema": {
                             "type": "string"
+                        }
+                    },
+                    {
+                        "description": "来源 IP",
+                        "in": "query",
+                        "name": "ip",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "HTTP 状态码",
+                        "in": "query",
+                        "name": "status_code",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "HTTP 状态段：2xx / 3xx / 4xx / 5xx",
+                        "in": "query",
+                        "name": "status_class",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "最小耗时（毫秒）",
+                        "in": "query",
+                        "name": "min_latency_ms",
+                        "schema": {
+                            "type": "integer"
                         }
                     },
                     {

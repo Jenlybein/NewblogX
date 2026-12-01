@@ -11,10 +11,13 @@ package http
 // 重投的语义与支持范围见 docs/adr/0008-dead-letter-replay.md。
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"myblogx/internal/analytics/domain"
+	"myblogx/internal/apperr"
 	"myblogx/internal/kernel/ctype"
 	"myblogx/internal/kernel/page"
 	"myblogx/internal/platform/http/middleware"
@@ -31,8 +34,13 @@ const maxReplayBatch = 100
 // DeadLetterListRequest 是死信列表的查询参数。
 type DeadLetterListRequest struct {
 	page.PageInfo
-	Stream string `form:"stream"`
-	Status string `form:"status"`
+	Stream      string `form:"stream"`
+	Status      string `form:"status"`
+	SourceTable string `form:"source_table"`
+	Action      string `form:"action"`
+	ErrorCode   string `form:"error_code"`
+	StartAt     string `form:"start_at"`
+	EndAt       string `form:"end_at"`
 	// CdcJobID 支持前缀匹配（运维手里通常只有一段任务 ID）。
 	CdcJobID string `form:"cdc_job_id"`
 }
@@ -45,6 +53,23 @@ type DeadLetterItemResponse struct {
 	SourceTable string    `json:"source_table"`
 	Action      string    `json:"action"`
 	TargetKey   string    `json:"target_key"`
+	RetryCount  int       `json:"retry_count"`
+	Status      string    `json:"status"`
+	ErrorCode   string    `json:"error_code"`
+	ErrorMsg    string    `json:"error_msg"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// DeadLetterDetailResponse 是单条死信详情（含完整 payload_json，供重投/清理前核验）。
+type DeadLetterDetailResponse struct {
+	ID          ctype.ID  `json:"id"`
+	Stream      string    `json:"stream"`
+	CdcJobID    string    `json:"cdc_job_id"`
+	SourceTable string    `json:"source_table"`
+	Action      string    `json:"action"`
+	TargetKey   string    `json:"target_key"`
+	PayloadJSON string    `json:"payload_json"`
 	RetryCount  int       `json:"retry_count"`
 	Status      string    `json:"status"`
 	ErrorCode   string    `json:"error_code"`
@@ -87,8 +112,14 @@ type DeadLetterDeleteResultResponse struct {
 // @Security BearerAuth
 // @Param page query int false "页码"
 // @Param limit query int false "每页条数"
+// @Param key query string false "关键词（匹配任务 ID / 源表 / 目标键 / 错误码 / 错误信息）"
 // @Param stream query string false "Stream 名称"
 // @Param status query string false "状态：pending 待处理 / resolved 已解决"
+// @Param source_table query string false "源表"
+// @Param action query string false "动作类型"
+// @Param error_code query string false "错误码"
+// @Param start_at query string false "开始时间（2006-01-02 15:04:05）"
+// @Param end_at query string false "结束时间（2006-01-02 15:04:05）"
 // @Param cdc_job_id query string false "CDC 任务 ID（前缀匹配）"
 // @Success 200 {object} kernel.Envelope[kernel.ListData[DeadLetterItemResponse]]
 // @Router /logs/dead-letter [get]
@@ -99,8 +130,12 @@ func (h *Handler) DeadLetterListView(c *gin.Context) {
 		return
 	}
 
-	query := deadLetterQuery(cr)
-	total, err := h.deadLetters.Count(c.Request.Context(), query)
+	query, err := deadLetterQuery(cr)
+	if err != nil {
+		res.Fail(err, c)
+		return
+	}
+	total, err := h.deadLetters.Count(reqCtx(c), query)
 	if err != nil {
 		res.Fail(err, c)
 		return
@@ -109,7 +144,7 @@ func (h *Handler) DeadLetterListView(c *gin.Context) {
 	query.Offset = cr.GetOffset(int(total))
 	query.Limit = cr.GetLimit()
 
-	list, err := h.deadLetters.Query(c.Request.Context(), query)
+	list, err := h.deadLetters.Query(reqCtx(c), query)
 	if err != nil {
 		res.Fail(err, c)
 		return
@@ -133,6 +168,50 @@ func (h *Handler) DeadLetterListView(c *gin.Context) {
 		})
 	}
 	res.OkWithList(items, int(total), c)
+}
+
+// DeadLetterDetailView 死信单条详情（管理员）。
+// @Summary 死信详情
+// @Tags log
+// @Produce json
+// @Security BearerAuth
+// @Param id path string true "死信 ID"
+// @Success 200 {object} kernel.Envelope[DeadLetterDetailResponse]
+// @Router /logs/dead-letter/{id} [get]
+func (h *Handler) DeadLetterDetailView(c *gin.Context) {
+	cr := middleware.GetBindUri[IDRequest](c)
+	if h.deadLetters == nil {
+		res.FailWithMsg("死信查询未初始化", c)
+		return
+	}
+	item, err := h.deadLetters.Get(reqCtx(c), cr.ID)
+	if err != nil {
+		if errors.Is(err, domain.ErrDeadLetterNotFound) {
+			res.FailWithMsg("死信记录不存在", c)
+			return
+		}
+		res.Fail(err, c)
+		return
+	}
+	if item == nil {
+		res.FailWithMsg("死信记录不存在", c)
+		return
+	}
+	res.OkWithData(DeadLetterDetailResponse{
+		ID:          item.ID,
+		Stream:      item.Stream,
+		CdcJobID:    item.CdcJobID,
+		SourceTable: item.SourceTable,
+		Action:      item.Action,
+		TargetKey:   item.TargetKey,
+		PayloadJSON: item.PayloadJSON,
+		RetryCount:  item.RetryCount,
+		Status:      item.Status,
+		ErrorCode:   item.ErrorCode,
+		ErrorMsg:    item.ErrorMsg,
+		CreatedAt:   item.CreatedAt,
+		UpdatedAt:   item.UpdatedAt,
+	}, c)
 }
 
 // DeadLetterReplayView 重投死信（管理员）。
@@ -211,15 +290,36 @@ func (h *Handler) DeadLetterDeleteView(c *gin.Context) {
 }
 
 // deadLetterQuery 把请求参数翻译成领域查询（分页参数由调用方补，因为 Count 用不到）。
-func deadLetterQuery(cr DeadLetterListRequest) domain.DeadLetterQuery {
+func deadLetterQuery(cr DeadLetterListRequest) (domain.DeadLetterQuery, error) {
 	q := domain.DeadLetterQuery{
-		Stream:   cr.Stream,
-		Status:   cr.Status,
-		CdcJobID: cr.CdcJobID,
+		Key:         cr.Key,
+		Stream:      cr.Stream,
+		Status:      cr.Status,
+		SourceTable: cr.SourceTable,
+		Action:      cr.Action,
+		ErrorCode:   cr.ErrorCode,
+		CdcJobID:    cr.CdcJobID,
 	}
-	if cr.CdcJobID != "" {
+	if strings.TrimSpace(cr.CdcJobID) != "" {
 		// 运维手里通常只有一段任务 ID，按前缀匹配更实用。
 		q.CdcJobIDPrefix = true
 	}
-	return q
+	if startRaw := strings.TrimSpace(cr.StartAt); startRaw != "" {
+		parsed, err := time.ParseInLocation("2006-01-02 15:04:05", startRaw, time.Local)
+		if err != nil {
+			return domain.DeadLetterQuery{}, apperr.NewWithMessage(apperr.CodeCommonInvalidArgument, "start_at 时间格式错误，应为 2006-01-02 15:04:05")
+		}
+		q.StartAt = &parsed
+	}
+	if endRaw := strings.TrimSpace(cr.EndAt); endRaw != "" {
+		parsed, err := time.ParseInLocation("2006-01-02 15:04:05", endRaw, time.Local)
+		if err != nil {
+			return domain.DeadLetterQuery{}, apperr.NewWithMessage(apperr.CodeCommonInvalidArgument, "end_at 时间格式错误，应为 2006-01-02 15:04:05")
+		}
+		q.EndAt = &parsed
+	}
+	if q.StartAt != nil && q.EndAt != nil && q.EndAt.Before(*q.StartAt) {
+		return domain.DeadLetterQuery{}, apperr.NewWithMessage(apperr.CodeCommonInvalidArgument, "end_at 不能早于 start_at")
+	}
+	return q, nil
 }

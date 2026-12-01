@@ -25,6 +25,7 @@ type CdcEventListRequest struct {
 	Stream          string `form:"stream"`
 	SourceTable     string `form:"source_table"`
 	Action          string `form:"action"`
+	TargetKey       string `form:"target_key"`
 	Result          string `form:"result"`
 	RetryCount      *int   `form:"retry_count"`
 	RequestID       string `form:"request_id"`
@@ -48,6 +49,7 @@ type ReplayEventListRequest struct {
 	Stream          string `form:"stream"`
 	SourceTable     string `form:"source_table"`
 	Action          string `form:"action"`
+	TargetKey       string `form:"target_key"`
 	Result          string `form:"result"`
 	RetryCount      *int   `form:"retry_count"`
 	RequestID       string `form:"request_id"`
@@ -107,6 +109,7 @@ type ChainQueryResponse struct {
 // @Security BearerAuth
 // @Param limit query int false "每页条数"
 // @Param page query int false "页码"
+// @Param key query string false "关键词"
 // @Param start_at query string false "开始时间"
 // @Param end_at query string false "结束时间"
 // @Param service query string false "服务名"
@@ -114,6 +117,7 @@ type ChainQueryResponse struct {
 // @Param stream query string false "Stream 名称"
 // @Param source_table query string false "源表"
 // @Param action query string false "操作类型"
+// @Param target_key query string false "目标键（模糊匹配）"
 // @Param result query string false "执行结果"
 // @Param retry_count query int false "重试次数"
 // @Param request_id query string false "请求 ID"
@@ -134,16 +138,19 @@ func (h *Handler) CdcEventListView(c *gin.Context) {
 		PageInfo: page.PageInfo{
 			Limit: cr.Limit,
 			Page:  cr.Page,
+			Key:   cr.Key,
 		},
 		LogTimeRange: clickhouse.LogTimeRange{
 			StartAt: cr.StartAt,
 			EndAt:   cr.EndAt,
 		},
+		Key:             cr.Key,
 		Service:         cr.Service,
 		Level:           cr.Level,
 		Stream:          cr.Stream,
 		SourceTable:     cr.SourceTable,
 		Action:          cr.Action,
+		TargetKey:       cr.TargetKey,
 		Result:          cr.Result,
 		RetryCount:      cr.RetryCount,
 		RequestID:       cr.RequestID,
@@ -193,6 +200,7 @@ func (h *Handler) CdcEventDetailView(c *gin.Context) {
 // @Security BearerAuth
 // @Param limit query int false "每页条数"
 // @Param page query int false "页码"
+// @Param key query string false "关键词"
 // @Param start_at query string false "开始时间"
 // @Param end_at query string false "结束时间"
 // @Param service query string false "服务名"
@@ -200,6 +208,7 @@ func (h *Handler) CdcEventDetailView(c *gin.Context) {
 // @Param stream query string false "Stream 名称"
 // @Param source_table query string false "源表"
 // @Param action query string false "操作类型"
+// @Param target_key query string false "目标键（模糊匹配）"
 // @Param result query string false "执行结果"
 // @Param retry_count query int false "重试次数"
 // @Param request_id query string false "请求 ID"
@@ -220,16 +229,19 @@ func (h *Handler) ReplayEventListView(c *gin.Context) {
 		PageInfo: page.PageInfo{
 			Limit: cr.Limit,
 			Page:  cr.Page,
+			Key:   cr.Key,
 		},
 		LogTimeRange: clickhouse.LogTimeRange{
 			StartAt: cr.StartAt,
 			EndAt:   cr.EndAt,
 		},
+		Key:             cr.Key,
 		Service:         cr.Service,
 		Level:           cr.Level,
 		Stream:          cr.Stream,
 		SourceTable:     cr.SourceTable,
 		Action:          cr.Action,
+		TargetKey:       cr.TargetKey,
 		Result:          cr.Result,
 		RetryCount:      cr.RetryCount,
 		RequestID:       cr.RequestID,

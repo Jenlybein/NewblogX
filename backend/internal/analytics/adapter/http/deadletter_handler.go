@@ -181,20 +181,20 @@ func (h *Handler) DeadLetterListView(c *gin.Context) {
 func (h *Handler) DeadLetterDetailView(c *gin.Context) {
 	cr := middleware.GetBindUri[IDRequest](c)
 	if h.deadLetters == nil {
-		res.FailWithMsg("死信查询未初始化", c)
+		res.Fail(apperr.New(apperr.CodeDeadLetterUnavailable), c)
 		return
 	}
 	item, err := h.deadLetters.Get(reqCtx(c), cr.ID)
 	if err != nil {
 		if errors.Is(err, domain.ErrDeadLetterNotFound) {
-			res.FailWithMsg("死信记录不存在", c)
+			res.Fail(apperr.New(apperr.CodeDeadLetterNotFound), c)
 			return
 		}
 		res.Fail(err, c)
 		return
 	}
 	if item == nil {
-		res.FailWithMsg("死信记录不存在", c)
+		res.Fail(apperr.New(apperr.CodeDeadLetterNotFound), c)
 		return
 	}
 	res.OkWithData(DeadLetterDetailResponse{

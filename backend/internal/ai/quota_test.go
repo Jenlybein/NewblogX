@@ -69,9 +69,14 @@ func metaCtx(meta CallMeta) context.Context {
 }
 
 func TestSceneDailyLimitMapsEveryScene(t *testing.T) {
-	limits := conf.DailyLimits{
-		Scoring: 1, Metainfo: 2, Overwrite: 3, Diagnose: 4,
-		SearchRewrite: 5, SearchAnswer: 6, Moderation: 7, AgentChat: 8,
+	cfg := conf.AI{
+		DailyLimits: conf.DailyLimits{
+			Scoring: 1, Metainfo: 2, Overwrite: 3, Diagnose: 4,
+			SearchRewrite: 5, SearchAnswer: 6, Moderation: 7, AgentChat: 8,
+		},
+		Agent: conf.AIAgentConfig{
+			DOMDailyUserLimit: 9,
+		},
 	}
 	cases := []struct {
 		scene string
@@ -85,14 +90,28 @@ func TestSceneDailyLimitMapsEveryScene(t *testing.T) {
 		{SceneSearchAnswer, 6},
 		{SceneModeration, 7},
 		{SceneAgentChat, 8},
+		{SceneArticleCompanion, 8},
+		{SceneAgentDOM, 9},
 		// 没打标的调用不猜额度：与日志里"scene 为空显示 -"的口径一致。
 		{"", 0},
 		{"unknown_scene", 0},
 	}
 	for _, tc := range cases {
-		if got := SceneDailyLimit(limits, tc.scene); got != tc.want {
+		if got := SceneDailyLimit(cfg, tc.scene); got != tc.want {
 			t.Errorf("SceneDailyLimit(%q)=%d，期望 %d", tc.scene, got, tc.want)
 		}
+	}
+
+	// SceneAgentDOM 归一化：0 表示不限，负数或越界回落默认 5
+	cfgUnlimited := cfg
+	cfgUnlimited.Agent.DOMDailyUserLimit = 0
+	if got := SceneDailyLimit(cfgUnlimited, SceneAgentDOM); got != 0 {
+		t.Errorf("SceneDailyLimit(SceneAgentDOM, 0)=%d，期望 0", got)
+	}
+	cfgNeg := cfg
+	cfgNeg.Agent.DOMDailyUserLimit = -3
+	if got := SceneDailyLimit(cfgNeg, SceneAgentDOM); got != 5 {
+		t.Errorf("SceneDailyLimit(SceneAgentDOM, -3)=%d，期望默认 5", got)
 	}
 }
 

@@ -333,10 +333,10 @@ _Avoid_: 把场景直接绑死在某个 `provider_id` 上（换模型要改多�
 _Avoid_: 把 Redis 运行态叫成「服务端聊天记录」或「会话持久化」；在 SSE 订阅路径使用 `XREAD BLOCK` 占住 Redis 连接；把「关闭面板」等同于「取消运行态」。
 
 **前端动作（Client Action）**：
-智能体经 SSE `ui_action` 事件下发、由读者站 `useJellyActions` 受控执行的站内交互白名单，严格分两档安全边界：第 2 档无副作用动作（`navigate_page` / `scroll_to_heading` / `set_theme` / `open_modal`）前后端双重校验白名单后幂等自动执行；第 3 档有副作用写操作（`like_article` / `bookmark_article` / `follow_author` / `create_draft_with_outline`）前后端双重强制 `confirm: true`，只渲染操作确认卡片，由用户点击确认后才调用真实业务接口。每条动作凭唯一 `action_id` 落盘防重，刷新补流不重复执行。
-位置：`backend/internal/ai/agent/client_actions.go`、`frontend/app/composables/useJellyActions.ts`、`frontend/app/components/jelly/JellyAiPanel.vue`；决定见 [ADR-0038](./docs/adr/0038-ai-agent-multi-model-routing-and-resumable-runs.md)。
-易混：它与服务端第 1 档「只读数据工具（Toolkit）」不同——数据工具在后端 Graph 查库/查 ES，前端动作经 SSE 下发到浏览器执行。
-_Avoid_: 叫它「DOM 自动化」「模拟点击」「Computer Use」；允许模型不经确认卡片静默触发写接口；把外链或 `/admin` 路由放进 `navigate_page`。
+智能体经 SSE `ui_action` 事件下发、由读者站 `useJellyActions` 受控执行的站内语义交互白名单，严格分两档安全边界：第 2 档无副作用动作（`navigate_page` / `scroll_to_heading` / `set_theme` / `open_modal`）前后端双重校验白名单后幂等自动执行；第 3 档有副作用写操作（`like_article` / `bookmark_article` / `follow_author` / `create_draft_with_outline`）前后端双重强制 `confirm: true`，只渲染操作确认卡片，由用户点击确认后才调用真实业务接口。每条动作凭唯一 `action_id` 落盘防重，刷新补流不重复执行。当语义白名单无法覆盖页内筛选、翻页或安全搜索预填时，可在授权范围内回落到有界、快照验真的 **DOM 页面操控兜底工具**（`dom_observe` / `dom_scroll` / `dom_input` / `dom_click`，经 SSE `dom_tool_call` + `POST /api/ai/agent/runs/:id/tool-result` 往返，受 `ai.agent.dom_agent_scope`、禁区路由物理隔离、陈旧 `snapshot_id` 拒绝与写操作确认卡片约束）。
+位置：`backend/internal/ai/agent/{client_actions.go,dom_policy.go,dom_tools.go}`、`frontend/app/composables/{useJellyActions.ts,useJellyPanel.ts}`、`frontend/app/utils/{jellyDomGuard.ts,jellyDomController.ts}`、`frontend/app/components/jelly/JellyAiPanel.vue`；决定见 [ADR-0038](./docs/adr/0038-ai-agent-multi-model-routing-and-resumable-runs.md)。
+易混：它与服务端第 1 档「只读数据工具（Toolkit）」不同——数据工具在后端 Graph 查库/查 ES，前端动作与 DOM 操控经 SSE 下发到浏览器执行；两者优先级为「语义白名单优先、受控 DOM 原子工具兜底」。
+_Avoid_: 把它做成无护栏的「自由 Computer Use / 任意 DOM 点击」；允许模型不经确认卡片静默触发写接口或复用陈旧 `snapshot_id`；把外链或 `/admin`、`/studio/settings` 等禁区路由放进 `navigate_page` 或 DOM 操控。
 
 **两层开关**：
 AI 真正可调用要同时满足站点总闸 `ai.enable`（runtime_config 的 `ai` 段，位于「站点配置 → AI 助手 → 基础与外观」）与目标场景路由能解析出有效模型配置（`default` 档位绑定或兼容兜底 `enabled=1`）；读者站右下角浮窗显隐由独立的 `ai.assistant_enabled` 控制，关掉浮窗不影响后端评分与合规能力。

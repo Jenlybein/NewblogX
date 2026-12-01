@@ -8,6 +8,8 @@ const (
 	CodeCommonServiceFailed   Code = "common.service_failed"
 	CodeCommonDBRequired      Code = "common.db_required"
 	CodeCdcRuleNotExist       Code = "cdc.rule_not_exist"
+	CodeDeadLetterUnavailable Code = "dead_letter.unavailable"
+	CodeDeadLetterNotFound    Code = "dead_letter.not_found"
 
 	CodeJWTTokenEmpty      Code = "jwt.token_empty"
 	CodeJWTSignAlgoInvalid Code = "jwt.sign_algo_invalid"
@@ -28,6 +30,8 @@ func init() {
 		{CodeCommonServiceFailed, ProtocolService, "服务异常，请稍后重试"},
 		{CodeCommonDBRequired, ProtocolService, "缺少查询数据库依赖"},
 		{CodeCdcRuleNotExist, ProtocolService, "规则不存在"},
+		{CodeDeadLetterUnavailable, ProtocolService, "死信查询未初始化"},
+		{CodeDeadLetterNotFound, ProtocolValidation, "死信记录不存在"},
 
 		{CodeJWTTokenEmpty, ProtocolService, "请登录：token 为空"},
 		{CodeJWTSignAlgoInvalid, ProtocolService, "token 签名算法错误"},

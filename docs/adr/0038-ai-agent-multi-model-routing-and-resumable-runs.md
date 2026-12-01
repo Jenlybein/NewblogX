@@ -62,8 +62,16 @@
 - **否决「引入向量数据库 + Embedding 流水线」**：博客数据天然具备清晰的标题、标签、作者、合集/项目目录树与现有 ES 全文索引，用只读结构化工具成本接近零、结果可解释、无需在 3.6G 单机额外维护向量索引与增量同步。
 - **否决「服务端 MySQL / ClickHouse 存聊天历史」**：违反零 DDL 与隐私最小化原则，也会把大量低价值对话塞进数据库；`localStorage` 分桶 + Redis 5 分钟运行态续传精准覆盖了「多页/刷新不丢当前回复」的核心痛点。
 - **否决「每 SSE 连接用 Redis `XREAD BLOCK`」**：200 个在线流式连接会占满 200 条 Redis 长连接，在单机小内存下极易雪崩；进程内 `RunHub` + 短命令 `XRANGE` 做到 0 额外 Redis 阻塞连接，同时保留未来多实例扩展 `RunStore` 的清晰接口。
-- **否决「给模型开放任意 DOM 点击 / 通用 HTTP 写工具」**：文章正文不可信，提示词注入极易诱导静默点赞、关注或发帖；白名单动作 + 第 3 档强制确认卡片在安全边界上不可绕过。
+- **否决「给模型开放任意 DOM 点击 / 通用 HTTP 写工具」**：文章正文不可信，提示词注入极易诱导静默点赞、关注或发帖；白名单动作 + 第 3 档强制确认卡片在安全边界上不可绕过。（见下方「2026-12-01 修订」：对受控页面 DOM 操控的有限、分级补充。）
 - **否决「自由无限循环 ReAct」**：容易因查不到内容死循环烧光 token 或拖满并发槽位；有界 3 轮 + 3s 单工具超时 + 错误原因回注兼顾召回与成本上限。
+
+### 修订（2026-12-01 · Spec [#542](https://github.com/Jenlybein/NewblogX/issues/542) / [#550](https://github.com/Jenlybein/NewblogX/issues/550)）：有界、分级、快照验真的页面 DOM 操控兜底
+
+上述「不开放任意 DOM 点击」的宽泛限制由受控的 **DOM 页面操控兜底能力** 有限度取代，作为白名单语义动作之后的补充：
+
+1. **三档范围闸门与角色分级（零 DDL，存 `ai.agent.dom_agent_scope`）**：默认 `disabled`；`admin_only` 仅站长可用（`full`）；`authenticated_users` 下站长为 `full`、普通登录用户为 `readonly`，匿名游客恒为 `none`。
+2. **双端纵深护栏与物理隔离**：浏览器侧按需懒加载 `@page-agent/page-controller`（绝不引入 `@page-agent/core` 自治循环），对禁区路由（`/studio/settings`、`/studio/profile`、`/studio/recent-logins`、`/admin`、`/api`）、捏捏面板/登录弹窗/敏感输入框、`[data-agent-deny]` 与写作页正文/发布按钮执行物理隔离；后端 `dom_policy.go` 仅基于服务端缓存的**最新** `snapshot_id` 反查元素真实文案与风险等级，写操作/高危/语义不明按钮对普通用户硬拒绝、对站长强制弹确认卡片（`confirm: true`），陈旧 `snapshot_id` 在前后端双端一律拒绝。
+3. **单步串行、KV Cache 保序与独立并发子池**：DOM 工具（`dom_observe` / `dom_scroll` / `dom_input` / `dom_click`）每轮强制单步串行（限 1 个），初始 `<page_dom_snapshot>` 只能追加在尾部用户消息之后（保住 `<article_context>` 与历史对话的 KV Cache 前缀），历史旧快照在每轮调用前自动折叠（含标签防逃逸转义），独立并发子池 `dom_max_concurrent_runs` 与独立日额度 `SceneAgentDOM`（`dom_daily_user_limit`）确保慢 DOM 任务绝不拖垮常规对话。
 
 ## 代价 / 不做什么
 

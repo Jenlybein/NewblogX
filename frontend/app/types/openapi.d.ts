@@ -4516,7 +4516,7 @@ export interface paths {
                     end_at?: string;
                     /** @description 用户 ID */
                     user_id?: string;
-                    /** @description 场景：scoring / metainfo / overwrite / diagnose / search_rewrite / search_answer / moderation / agent_chat / article_companion / agent_router */
+                    /** @description 场景：scoring / metainfo / overwrite / diagnose / search_rewrite / search_answer / moderation / agent_chat / article_companion / agent_router / agent_dom */
                     scene?: string;
                     /** @description 供应商 */
                     vendor?: string;
@@ -7779,7 +7779,20 @@ export interface paths {
         /** 用户列表 */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    /** @description 页码 */
+                    page?: number;
+                    /** @description 每页条数 */
+                    limit?: number;
+                    /** @description 关键词（匹配用户名或昵称） */
+                    key?: string;
+                    /** @description 角色筛选（1 管理员 / 2 普通用户 / 3 访客） */
+                    role?: number;
+                    /** @description 状态筛选（1 正常 / 2 封禁 / 3 禁用） */
+                    status?: number;
+                    /** @description 是否仅看禁言中用户 */
+                    muted?: boolean;
+                };
                 header?: never;
                 path?: never;
                 cookie?: never;

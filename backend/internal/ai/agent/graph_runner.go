@@ -448,11 +448,10 @@ func (r *GraphRunner) runExploreBranch(ctx context.Context, st *graphState) (*gr
 		exploreSystem += "\n\n" + domAgentGuidance(bridge.Mode())
 	}
 
-	referenceBlock := ""
+	messages := buildKVOrderedMessages(exploreSystem, "", st.req.Messages, "", st.aiConf.MaxInputChars)
 	if bridge != nil && st.req.DOMSnapshot != nil {
-		referenceBlock = FormatDOMSnapshotBlock(st.req.DOMSnapshot)
+		messages = injectInitialDOMSnapshot(messages, st.req.DOMSnapshot)
 	}
-	messages := buildKVOrderedMessages(exploreSystem, referenceBlock, st.req.Messages, "", st.aiConf.MaxInputChars)
 	return st, r.runToolLoop(ctx, st, ai.SceneAgentChat, messages, activeTools, toolInfos)
 }
 
@@ -461,15 +460,22 @@ func injectInitialDOMSnapshot(messages []*schema.Message, snap *DOMSnapshot) []*
 	if block == "" {
 		return messages
 	}
-	out := make([]*schema.Message, 0, len(messages)+1)
-	if len(messages) > 0 && messages[0] != nil && messages[0].Role == schema.System {
-		out = append(out, messages[0], schema.SystemMessage("当前页面初始 DOM 快照（仅作只读观察参考）：\n"+block))
-		out = append(out, messages[1:]...)
+	note := "当前页面初始 DOM 快照（仅作只读观察参考）：\n" + block
+	out := make([]*schema.Message, len(messages))
+	copy(out, messages)
+	// 严格遵守 ADR-0038 KV Cache 五段铁律：动态页面快照只能追加在尾部最新用户提问之后，
+	// 绝不插在静态 System、<article_context> 或历史对话之前。
+	if n := len(out); n > 0 && out[n-1] != nil && out[n-1].Role == schema.User {
+		copied := *out[n-1]
+		if strings.TrimSpace(copied.Content) != "" {
+			copied.Content = copied.Content + "\n\n" + note
+		} else {
+			copied.Content = note
+		}
+		out[n-1] = &copied
 		return out
 	}
-	out = append(out, schema.SystemMessage("当前页面初始 DOM 快照（仅作只读观察参考）：\n"+block))
-	out = append(out, messages...)
-	return out
+	return append(out, schema.UserMessage(note))
 }
 
 func (r *GraphRunner) runToolLoop(

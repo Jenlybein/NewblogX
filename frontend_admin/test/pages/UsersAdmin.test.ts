@@ -238,11 +238,39 @@ describe('用户管理：单卡 5 列零溢出、搜索筛选分页与行级忙�
     expect(Number(table.attributes('data-scroll-x'))).toBeLessThanOrEqual(880)
     expect(wrapper.get('[data-role="users-pagination"]').attributes('data-count')).toBe('3')
 
-    // 按角色筛选管理员
+    // 按角色筛选管理员：走服务端参数 role=1，不再拉 100 条做客户端截断
+    adminApi.getAdminUsers.mockResolvedValueOnce({ list: [sampleUsers[0]], count: 1 })
     await wrapper.get('[data-role="users-role-filter"]').setValue('1')
     await flushPromises()
+    expect(adminApi.getAdminUsers).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 1, limit: 20, role: 1 }),
+    )
     expect(wrapper.find('[data-role="user-row-101"]').exists()).toBe(true)
     expect(wrapper.find('[data-role="user-row-102"]').exists()).toBe(false)
+
+    // 按状态筛选封禁（status=3）走服务端参数
+    adminApi.getAdminUsers.mockResolvedValueOnce({ list: [sampleUsers[2]], count: 1 })
+    await wrapper.get('[data-role="users-status-filter"]').setValue('3')
+    await flushPromises()
+    expect(adminApi.getAdminUsers).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 1, limit: 20, role: 1, status: 3 }),
+    )
+
+    // 按禁言中（muted=true）走服务端参数并支持翻页
+    adminApi.getAdminUsers.mockResolvedValueOnce({ list: [sampleUsers[1]], count: 25 })
+    await wrapper.get('[data-role="users-status-filter"]').setValue('muted')
+    await flushPromises()
+    expect(adminApi.getAdminUsers).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 1, limit: 20, role: 1, muted: true }),
+    )
+    expect(wrapper.get('[data-role="users-pagination"]').attributes('data-count')).toBe('25')
+
+    adminApi.getAdminUsers.mockResolvedValueOnce({ list: [sampleUsers[1]], count: 25 })
+    await wrapper.get('[data-role="page-2"]').trigger('click')
+    await flushPromises()
+    expect(adminApi.getAdminUsers).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 2, limit: 20, role: 1, muted: true }),
+    )
   })
 
   it('详情抽屉不再重复渲染只读简介行，且单行操作只锁当前行', async () => {

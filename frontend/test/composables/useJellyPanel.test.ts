@@ -1285,14 +1285,17 @@ describe("useJellyPanel · 页面 DOM 操控开关、懒加载与挂起恢复闭
     });
     await flushPromises();
 
-    expect(domCtrl.click).toHaveBeenCalledWith(0, "full");
+    expect(domCtrl.click).toHaveBeenCalledWith(0, "full", "snap-1");
     expect(ctrlApi.toolResultCalls).toHaveLength(1);
     expect(ctrlApi.toolResultCalls[0]).toMatchObject({
       runId: "run-1",
       input: {
         call_id: "call-auto-1",
         ok: true,
-        snapshot_id: "snap-after-click-0",
+        snapshot_id: "snap-1",
+        snapshot: {
+          snapshot_id: "snap-after-click-0",
+        },
       },
     });
 
@@ -1320,12 +1323,15 @@ describe("useJellyPanel · 页面 DOM 操控开关、懒加载与挂起恢复闭
     // 用户点击「确认执行」→ 触发点击并回传 /tool-result
     await h.panel.confirmActionCard(assistantMsg.id, "call-confirm-1");
     await flushPromises();
-    expect(domCtrl.click).toHaveBeenCalledWith(1, "full");
+    expect(domCtrl.click).toHaveBeenCalledWith(1, "full", "snap-after-click-0");
     expect(ctrlApi.toolResultCalls).toHaveLength(2);
     expect(ctrlApi.toolResultCalls[1]?.input).toMatchObject({
       call_id: "call-confirm-1",
       ok: true,
-      snapshot_id: "snap-after-click-1",
+      snapshot_id: "snap-after-click-0",
+      snapshot: {
+        snapshot_id: "snap-after-click-1",
+      },
     });
     expect(assistantMsg.actions![0]?.status).toBe("confirmed");
 
@@ -1356,6 +1362,90 @@ describe("useJellyPanel · 页面 DOM 操控开关、懒加载与挂起恢复闭
     await flushPromises();
 
     expect(domCtrl.cleanup).toHaveBeenCalled();
+    h.dispose();
+  });
+
+  it("收到陈旧 snapshot_id 的 dom_click / dom_input 时绝不点击真实 DOM，而是带最新快照上报过期失败", async () => {
+    const ctrlApi = controllableAgentApi({
+      capabilities: { dom_agent_allowed: true, dom_agent_mode: "full" },
+    });
+    let observeCount = 0;
+    const domCtrl = fakeDomController();
+    domCtrl.observe = vi.fn(async () => {
+      observeCount += 1;
+      return {
+        snapshot_id: `snap-fresh-${observeCount}`,
+        url: "/articles",
+        title: "文章列表",
+        summary: `[0]<button>最新 />`,
+        elements: [{ index: 0, tag: "button", text: "最新", risk: "read" as const }],
+      };
+    });
+    const loadDomController = vi.fn(async () => domCtrl);
+
+    const h = harness({
+      agentApi: ctrlApi.api,
+      loadDomController,
+      getCurrentPath: () => "/articles",
+    });
+    await flushPromises();
+    h.panel.toggleDomMode();
+
+    const sendPromise = h.panel.send("帮我点一下");
+    await flushPromises();
+    expect(ctrlApi.createCalls[0]?.dom_snapshot?.snapshot_id).toBe("snap-fresh-1");
+
+    // 下发一个过期的 snapshot_id
+    ctrlApi.emitDomToolCall({
+      call_id: "call-stale-1",
+      tool: "dom_click",
+      snapshot_id: "snap-old-drifted",
+      confirm: false,
+      label: "点击旧索引",
+      params: { index: 0 },
+    });
+    await flushPromises();
+
+    expect(domCtrl.click).not.toHaveBeenCalled();
+    expect(ctrlApi.toolResultCalls).toHaveLength(1);
+    expect(ctrlApi.toolResultCalls[0]?.input).toMatchObject({
+      call_id: "call-stale-1",
+      snapshot_id: "snap-old-drifted",
+      ok: false,
+      message: "页面快照已过期，请重新观察页面",
+      snapshot: {
+        snapshot_id: "snap-fresh-2",
+      },
+    });
+
+    // 确认卡片同样拦截过期的 snapshot_id
+    ctrlApi.emitDomToolCall({
+      call_id: "call-stale-confirm",
+      tool: "dom_click",
+      snapshot_id: "snap-fresh-1",
+      confirm: true,
+      label: "点击确认按钮",
+      params: { index: 0 },
+    });
+    await flushPromises();
+    const assistantMsg = h.panel.messages.value.find((m) => m.role === "assistant")!;
+    await h.panel.confirmActionCard(assistantMsg.id, "call-stale-confirm");
+    await flushPromises();
+
+    expect(domCtrl.click).not.toHaveBeenCalled();
+    expect(ctrlApi.toolResultCalls).toHaveLength(2);
+    expect(ctrlApi.toolResultCalls[1]?.input).toMatchObject({
+      call_id: "call-stale-confirm",
+      snapshot_id: "snap-fresh-1",
+      ok: false,
+      message: "页面快照已过期，请重新观察页面",
+      snapshot: {
+        snapshot_id: "snap-fresh-3",
+      },
+    });
+
+    ctrlApi.emitDone();
+    await sendPromise;
     h.dispose();
   });
 

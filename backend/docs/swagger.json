@@ -14695,7 +14695,7 @@
                         }
                     },
                     {
-                        "description": "场景：scoring / metainfo / overwrite / diagnose / search_rewrite / search_answer / moderation / agent_chat / article_companion / agent_router",
+                        "description": "场景：scoring / metainfo / overwrite / diagnose / search_rewrite / search_answer / moderation / agent_chat / article_companion / agent_router / agent_dom",
                         "in": "query",
                         "name": "scene",
                         "schema": {
@@ -18356,6 +18356,56 @@
         },
         "/users/admin/list": {
             "get": {
+                "parameters": [
+                    {
+                        "description": "页码",
+                        "in": "query",
+                        "name": "page",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "每页条数",
+                        "in": "query",
+                        "name": "limit",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "关键词（匹配用户名或昵称）",
+                        "in": "query",
+                        "name": "key",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "角色筛选（1 管理员 / 2 普通用户 / 3 访客）",
+                        "in": "query",
+                        "name": "role",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "状态筛选（1 正常 / 2 封禁 / 3 禁用）",
+                        "in": "query",
+                        "name": "status",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "是否仅看禁言中用户",
+                        "in": "query",
+                        "name": "muted",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    }
+                ],
                 "responses": {
                     "200": {
                         "content": {

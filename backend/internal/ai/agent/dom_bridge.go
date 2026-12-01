@@ -16,7 +16,6 @@ type DOMBridge interface {
 	AutoTimeout() time.Duration
 	ConfirmTimeout() time.Duration
 	LatestSnapshot() *DOMSnapshot
-	GetSnapshot(snapshotID string) *DOMSnapshot
 	DispatchAndWait(ctx context.Context, payload DOMToolCallPayload, timeout time.Duration) (ClientToolResult, error)
 }
 
@@ -75,10 +74,6 @@ func (b *runDOMBridge) LatestSnapshot() *DOMSnapshot {
 	return b.active.latestDOMSnapshot()
 }
 
-func (b *runDOMBridge) GetSnapshot(snapshotID string) *DOMSnapshot {
-	return b.active.getDOMSnapshot(snapshotID)
-}
-
 func (b *runDOMBridge) DispatchAndWait(
 	ctx context.Context,
 	payload DOMToolCallPayload,
@@ -91,7 +86,7 @@ func (b *runDOMBridge) DispatchAndWait(
 		timeout = DefaultDOMAutoTimeout
 	}
 
-	ch, err := b.active.registerPendingTool(payload.CallID)
+	ch, err := b.active.registerPendingTool(payload.CallID, payload.SnapshotID)
 	if err != nil {
 		return ClientToolResult{}, err
 	}

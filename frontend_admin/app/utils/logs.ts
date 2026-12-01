@@ -1,3 +1,4 @@
+import type { LogChainResponse } from '~/types/api'
 import { deadLetterStatusLabel, replayResultLabel, streamLabel } from '~/utils/deadLetters'
 
 export type LogKind = 'runtime' | 'action' | 'login' | 'cdc' | 'replay' | 'ai'
@@ -138,6 +139,7 @@ export interface LogFilterState {
   user_id: string
   username: string
   login_type: string
+  event_name: string
   action_name: string
   action_name_like: string
   target_type: string
@@ -187,15 +189,6 @@ export interface ChainTimelineItem {
   detail: string
   statusTag: string
   statusType: TagType
-}
-
-export interface ChainResponseLike {
-  runtime_logs?: Record<string, unknown>[]
-  action_logs?: Record<string, unknown>[]
-  login_logs?: Record<string, unknown>[]
-  cdc_logs?: Record<string, unknown>[]
-  replay_logs?: Record<string, unknown>[]
-  dlq?: Record<string, unknown>[]
 }
 
 function pickLabel(dict: Record<string, string>, raw: string): string {
@@ -307,6 +300,7 @@ export function createEmptyLogFilters(): LogFilterState {
     user_id: '',
     username: '',
     login_type: '',
+    event_name: '',
     action_name: '',
     action_name_like: '',
     target_type: '',
@@ -338,7 +332,7 @@ export function createEmptyLogFilters(): LogFilterState {
 const FUZZY_FIELDS_BY_KIND: Record<LogKind, (keyof LogFilterState)[]> = {
   runtime: ['key', 'path', 'module', 'error_message'],
   action: ['key', 'action_name_like', 'target_id', 'path', 'module', 'error_message'],
-  login: ['key', 'username', 'addr', 'module', 'error_message'],
+  login: ['key', 'username', 'event_name', 'addr', 'module', 'error_message'],
   cdc: ['key', 'target_key', 'module', 'error_message'],
   replay: ['key', 'target_key', 'module', 'error_message'],
   ai: ['key', 'model_like', 'error_message'],
@@ -347,7 +341,7 @@ const FUZZY_FIELDS_BY_KIND: Record<LogKind, (keyof LogFilterState)[]> = {
 const ADVANCED_FIELDS_BY_KIND: Record<LogKind, (keyof LogFilterState)[]> = {
   runtime: ['status_code', 'path', 'ip', 'min_latency_ms', 'user_id', 'request_id', 'trace_id', 'error_code', 'error_message', 'service', 'module'],
   action: ['level', 'action_name_like', 'target_type', 'target_id', 'path', 'user_id', 'ip', 'request_id', 'trace_id', 'error_code', 'error_message'],
-  login: ['level', 'username', 'ip', 'addr', 'user_id', 'request_id', 'trace_id', 'error_code', 'error_message'],
+  login: ['level', 'event_name', 'username', 'ip', 'addr', 'user_id', 'request_id', 'trace_id', 'error_code', 'error_message'],
   cdc: ['level', 'source_table', 'action', 'target_key', 'cdc_job_id', 'request_id', 'trace_id', 'error_code', 'error_message'],
   replay: ['level', 'source_table', 'action', 'target_key', 'cdc_job_id', 'request_id', 'trace_id', 'error_code', 'error_message'],
   ai: ['vendor', 'model_like', 'ai_stream', 'min_latency_ms', 'user_id', 'request_id', 'trace_id', 'error_code', 'error_message'],
@@ -446,6 +440,7 @@ export function buildLogApiQuery(
   } else if (kind === 'login') {
     setStr(q, 'level', filters.level)
     setStr(q, 'login_type', filters.login_type)
+    setStr(q, 'event_name', filters.event_name)
     setBoolStr(q, 'success', filters.success)
     setStr(q, 'username', filters.username)
     setStr(q, 'ip', filters.ip)
@@ -487,6 +482,7 @@ const STRING_FILTER_KEYS: (keyof LogFilterState)[] = [
   'user_id',
   'username',
   'login_type',
+  'event_name',
   'action_name',
   'action_name_like',
   'target_type',
@@ -638,43 +634,43 @@ export function buildDeadLetterRouteQuery(
   return out
 }
 
-function txt(row: Record<string, unknown>, key: string): string {
-  return String(row[key] ?? '').trim()
+function cleanStr(value: unknown): string {
+  return String(value ?? '').trim()
 }
 
 function joinParts(parts: string[]): string {
   return parts.filter(Boolean).join(' · ')
 }
 
-export function buildChainTimeline(chain: ChainResponseLike): ChainTimelineItem[] {
+export function buildChainTimeline(chain: Partial<LogChainResponse>): ChainTimelineItem[] {
   const items: ChainTimelineItem[] = []
 
   for (const row of chain.runtime_logs ?? []) {
     const status = Number(row.status_code) || 0
-    const req = `${txt(row, 'method')} ${txt(row, 'path')}`.trim()
+    const req = `${cleanStr(row.method)} ${cleanStr(row.path)}`.trim()
     items.push({
-      id: `runtime-${txt(row, 'event_id')}`,
+      id: `runtime-${cleanStr(row.event_id)}`,
       source: 'runtime',
       sourceLabel: '运行日志',
-      ts: txt(row, 'ts'),
-      level: txt(row, 'level'),
-      summary: req || txt(row, 'message') || '运行日志',
-      detail: joinParts([txt(row, 'message'), txt(row, 'error_message'), row.latency_ms ? `${row.latency_ms}ms` : '']),
-      statusTag: status ? String(status) : txt(row, 'level') || '-',
-      statusType: status ? statusCodeTagType(status) : levelTagType(txt(row, 'level')),
+      ts: cleanStr(row.ts),
+      level: cleanStr(row.level),
+      summary: req || cleanStr(row.message) || '运行日志',
+      detail: joinParts([cleanStr(row.message), cleanStr(row.error_message), row.latency_ms ? `${row.latency_ms}ms` : '']),
+      statusTag: status ? String(status) : cleanStr(row.level) || '-',
+      statusType: status ? statusCodeTagType(status) : levelTagType(cleanStr(row.level)),
     })
   }
 
   for (const row of chain.action_logs ?? []) {
     const ok = Number(row.success) === 1
     items.push({
-      id: `action-${txt(row, 'event_id')}`,
+      id: `action-${cleanStr(row.event_id)}`,
       source: 'action',
       sourceLabel: '审计日志',
-      ts: txt(row, 'ts'),
-      level: txt(row, 'level'),
-      summary: `${txt(row, 'action_name') || '操作'} (${txt(row, 'target_type') || '-'}#${txt(row, 'target_id') || '-'})`,
-      detail: joinParts([txt(row, 'message'), txt(row, 'error_message')]),
+      ts: cleanStr(row.ts),
+      level: cleanStr(row.level),
+      summary: `${cleanStr(row.action_name) || '操作'} (${cleanStr(row.target_type) || '-'}#${cleanStr(row.target_id) || '-'})`,
+      detail: joinParts([cleanStr(row.message), cleanStr(row.error_message)]),
       statusTag: ok ? '成功' : '失败',
       statusType: ok ? 'success' : 'error',
     })
@@ -683,58 +679,58 @@ export function buildChainTimeline(chain: ChainResponseLike): ChainTimelineItem[
   for (const row of chain.login_logs ?? []) {
     const ok = Number(row.success) === 1
     items.push({
-      id: `login-${txt(row, 'event_id')}`,
+      id: `login-${cleanStr(row.event_id)}`,
       source: 'login',
       sourceLabel: '登录日志',
-      ts: txt(row, 'ts'),
-      level: txt(row, 'level'),
-      summary: `${txt(row, 'username') || '-'} · ${loginTypeLabel(txt(row, 'login_type'))}`,
-      detail: joinParts([txt(row, 'reason'), txt(row, 'message')]),
+      ts: cleanStr(row.ts),
+      level: cleanStr(row.level),
+      summary: `${cleanStr(row.username) || '-'} · ${loginTypeLabel(cleanStr(row.login_type))}`,
+      detail: joinParts([cleanStr(row.reason), cleanStr(row.message)]),
       statusTag: ok ? '成功' : '失败',
       statusType: ok ? 'success' : 'error',
     })
   }
 
   for (const row of chain.cdc_logs ?? []) {
-    const result = txt(row, 'result')
+    const result = cleanStr(row.result)
     items.push({
-      id: `cdc-${txt(row, 'event_id')}`,
+      id: `cdc-${cleanStr(row.event_id)}`,
       source: 'cdc',
       sourceLabel: 'CDC 事件',
-      ts: txt(row, 'ts'),
-      level: txt(row, 'level'),
-      summary: `${streamLabel(txt(row, 'stream'))} · ${txt(row, 'source_table') || '-'} (${cdcActionLabel(txt(row, 'action'))})`,
-      detail: joinParts([txt(row, 'message'), txt(row, 'error_message')]),
+      ts: cleanStr(row.ts),
+      level: cleanStr(row.level),
+      summary: `${streamLabel(cleanStr(row.stream))} · ${cleanStr(row.source_table) || '-'} (${cdcActionLabel(cleanStr(row.action))})`,
+      detail: joinParts([cleanStr(row.message), cleanStr(row.error_message)]),
       statusTag: cdcResultLabel(result),
       statusType: cdcResultTagType(result),
     })
   }
 
   for (const row of chain.replay_logs ?? []) {
-    const result = txt(row, 'result')
+    const result = cleanStr(row.result)
     items.push({
-      id: `replay-${txt(row, 'event_id')}`,
+      id: `replay-${cleanStr(row.event_id)}`,
       source: 'replay',
       sourceLabel: '回放日志',
-      ts: txt(row, 'ts'),
-      level: txt(row, 'level'),
-      summary: `${streamLabel(txt(row, 'stream'))} · ${txt(row, 'source_table') || '-'}`,
-      detail: joinParts([txt(row, 'message'), txt(row, 'error_message')]),
+      ts: cleanStr(row.ts),
+      level: cleanStr(row.level),
+      summary: `${streamLabel(cleanStr(row.stream))} · ${cleanStr(row.source_table) || '-'}`,
+      detail: joinParts([cleanStr(row.message), cleanStr(row.error_message)]),
       statusTag: replayResultLabel(result),
       statusType: cdcResultTagType(result),
     })
   }
 
   for (const row of chain.dlq ?? []) {
-    const status = txt(row, 'status')
+    const status = cleanStr(row.status)
     items.push({
-      id: `dlq-${txt(row, 'id')}`,
+      id: `dlq-${cleanStr(row.id)}`,
       source: 'dlq',
       sourceLabel: '同步死信',
-      ts: txt(row, 'created_at') || txt(row, 'updated_at'),
+      ts: cleanStr(row.created_at) || cleanStr(row.updated_at),
       level: status === 'resolved' ? 'info' : 'error',
-      summary: `${streamLabel(txt(row, 'stream'))} · ${txt(row, 'source_table') || '-'} (${cdcActionLabel(txt(row, 'action'))})`,
-      detail: joinParts([txt(row, 'error_code'), txt(row, 'error_msg')]),
+      summary: `${streamLabel(cleanStr(row.stream))} · ${cleanStr(row.source_table) || '-'} (${cdcActionLabel(cleanStr(row.action))})`,
+      detail: joinParts([cleanStr(row.error_code), cleanStr(row.error_msg)]),
       statusTag: deadLetterStatusLabel(status),
       statusType: status === 'resolved' ? 'success' : 'warning',
     })

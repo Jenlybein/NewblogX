@@ -1,11 +1,11 @@
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { flushPromises, mount } from '@vue/test-utils'
 import { h } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import CollectionCardGrid, {
-  type CollectionCardItem,
-} from '~/components/articles/CollectionCardGrid.vue'
 import CollectionEditorOverlay from '~/components/articles/CollectionEditorOverlay.vue'
+import type { CollectionCardItem } from '~/utils/collectionAdmin'
 
 /**
  * 合集 / 项目的卡片网格与编辑弹窗（决定清单 §8 第 33–36 条）。
@@ -88,47 +88,9 @@ beforeEach(() => {
   treeStubBehavior.nodes = []
 })
 
-describe('CollectionCardGrid：卡片呈现与 hover 动作', () => {
-  it('渲染标题 / 描述 / 篇数，并把 id 落在 data-id 上', () => {
-    const wrapper = mount(CollectionCardGrid, { props: { kind: 'collection', items: [card()] } })
-    const node = wrapper.get('[data-role="collection-card"]')
-
-    expect(node.attributes('data-id')).toBe('c1')
-    expect(node.text()).toContain('Nuxt 部署实战')
-    expect(node.text()).toContain('从零到上线')
-    expect(node.text()).toContain('7 篇')
-  })
-
-  it('没有封面也没有回退时不发空 src：渲染显式占位', () => {
-    const wrapper = mount(CollectionCardGrid, { props: { kind: 'collection', items: [card()] } })
-
-    expect(wrapper.find('img').exists()).toBe(false)
-    expect(wrapper.text()).toContain('无封面')
-  })
-
-  it('回退封面照读者的样子预览（有 fallback_cover 就渲染 img）', () => {
-    const wrapper = mount(CollectionCardGrid, {
-      props: { kind: 'collection', items: [card({ fallback_cover: 'https://cdn.test/a.jpg' })] },
-    })
-
-    expect(wrapper.get('img').attributes('src')).toBe('https://cdn.test/a.jpg')
-  })
-
-  it('编辑 / 删除只在卡片的 hover 层里，点击只抛事件', async () => {
-    const wrapper = mount(CollectionCardGrid, { props: { kind: 'collection', items: [card()] } })
-
-    const hover = wrapper.get('.collection-card__hover')
-    expect(hover.find('[data-role="collection-card-edit"]').exists()).toBe(true)
-    expect(hover.find('[data-role="collection-card-remove"]').exists()).toBe(true)
-
-    await wrapper.get('[data-role="collection-card-edit"]').trigger('click')
-    await wrapper.get('[data-role="collection-card-remove"]').trigger('click')
-
-    expect(wrapper.emitted('edit')?.[0]).toEqual([expect.objectContaining({ id: 'c1' })])
-    expect(wrapper.emitted('remove')?.[0]).toEqual([expect.objectContaining({ id: 'c1' })])
-    // 组件是哑的：不自己发请求。
-    expect(adminApi.updateCollection).not.toHaveBeenCalled()
-    expect(adminApi.setCollectionDisplay).not.toHaveBeenCalled()
+describe('清理死代码：CollectionCardGrid.vue 已删除', () => {
+  it('不再保留未使用的旧 CollectionCardGrid.vue 文件', () => {
+    expect(existsSync(join(process.cwd(), 'app/components/articles/CollectionCardGrid.vue'))).toBe(false)
   })
 })
 

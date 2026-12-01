@@ -16,6 +16,7 @@
  */
 import { nextTick, onMounted, ref, watch } from 'vue'
 
+import AdminInfoTip from '~/components/admin/AdminInfoTip.vue'
 import { normalizeRichTextLink } from '~/utils/richTextLink'
 
 const props = defineProps<{ modelValue: string }>()
@@ -252,6 +253,11 @@ function confirmLink() {
         @mousedown.prevent
         @click="apply(tool.format)"
       >{{ tool.label }}</button>
+      <span class="sidebar-richtext__tip">
+        <AdminInfoTip
+          text="支持标题、粗体、斜体、列表与链接；选中文字后点「链接」填地址，选中已有链接则改其地址。脚本、iframe 与内联事件不会进入读者站。"
+        />
+      </span>
     </div>
 
     <div v-if="linkPanelOpen" class="sidebar-richtext__link" data-role="rich-text-link-panel">
@@ -280,7 +286,6 @@ function confirmLink() {
       aria-label="富文本正文"
       @input="onInput"
     />
-    <p class="admin-hint">支持标题、粗体、斜体、列表与链接；选中文字后点「链接」填地址，选中已有链接则改它的地址。脚本、iframe 与内联事件不会进入读者站。</p>
   </div>
 </template>
 
@@ -292,12 +297,19 @@ function confirmLink() {
 .sidebar-richtext__toolbar {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 0.25rem;
   border: 1px solid var(--color-line);
   border-bottom: 0;
   border-radius: var(--radius-md) var(--radius-md) 0 0;
   background: var(--color-bg-subtle);
   padding: 0.25rem;
+}
+
+.sidebar-richtext__tip {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
 }
 
 .sidebar-richtext__tool {

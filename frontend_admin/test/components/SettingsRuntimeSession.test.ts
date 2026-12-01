@@ -7,6 +7,7 @@ import {
   nextTick,
   onMounted as vueOnMounted,
   ref as vueRef,
+  watch as vueWatch,
   type Component,
 } from 'vue'
 import { ApiBusinessError, ApiTimeoutError } from '~/services/http/errors'
@@ -30,7 +31,13 @@ vi.mock('naive-ui', async () => {
       name,
       inheritAttrs: false,
       setup(_, { slots, attrs }) {
-        return () => vh('div', { ...attrs, 'data-stub': name }, slots.default ? slots.default() : [])
+        return () =>
+          vh('div', { ...attrs, 'data-stub': name }, [
+            slots.header ? slots.header() : null,
+            slots['header-extra'] ? slots['header-extra']() : null,
+            slots.default ? slots.default() : null,
+            slots.footer ? slots.footer() : null,
+          ])
       },
     })
 
@@ -188,7 +195,18 @@ vi.mock('naive-ui', async () => {
   return {
     NAlert: passthrough('NAlert'),
     NButton: buttonStub,
-    NCard: passthrough('NCard'),
+    NCard: dc({
+      name: 'NCard',
+      inheritAttrs: false,
+      setup(_, { slots, attrs }) {
+        return () =>
+          vh('div', { ...attrs, 'data-stub': 'NCard' }, [
+            slots.header ? slots.header() : null,
+            slots['header-extra'] ? slots['header-extra']() : null,
+            ...(slots.default ? slots.default() : []),
+          ])
+      },
+    }),
     NCheckbox: checkboxStub,
     NCheckboxGroup: checkboxGroupStub,
     NDivider: passthrough('NDivider'),
@@ -200,12 +218,28 @@ vi.mock('naive-ui', async () => {
       setup(props, { slots, attrs }) {
         return () =>
           vh('div', { ...attrs, 'data-stub': 'NFormItem', 'data-label': props.label }, [
+            slots.label ? slots.label() : null,
             slots.default ? slots.default() : null,
+            slots.feedback ? slots.feedback() : null,
           ])
       },
     }),
     NInput: inputStub,
     NInputNumber: inputNumberStub,
+    NModal: dc({
+      name: 'NModal',
+      inheritAttrs: false,
+      props: { show: { type: Boolean, default: false } },
+      setup(props, { slots, attrs }) {
+        return () =>
+          props.show
+            ? vh('div', { ...attrs, 'data-stub': 'NModal' }, [
+                slots.default ? slots.default() : null,
+                slots.footer ? slots.footer() : null,
+              ])
+            : null
+      },
+    }),
     NPopconfirm: dc({
       name: 'NPopconfirm',
       inheritAttrs: false,
@@ -224,6 +258,18 @@ vi.mock('naive-ui', async () => {
               },
               '确认',
             ),
+          ])
+      },
+    }),
+    NPopover: dc({
+      name: 'NPopover',
+      inheritAttrs: false,
+      props: { show: { type: Boolean, default: false } },
+      setup(_, { slots, attrs }) {
+        return () =>
+          vh('span', { ...attrs, 'data-stub': 'NPopover' }, [
+            slots.trigger ? slots.trigger() : null,
+            vh('div', { 'data-stub': 'NPopoverContent' }, slots.default ? slots.default() : []),
           ])
       },
     }),
@@ -260,6 +306,7 @@ Object.assign(globalThis, {
   ref: vueRef,
   computed: vueComputed,
   onMounted: vueOnMounted,
+  watch: vueWatch,
 })
 
 const { RUNTIME_CONFIG_TRANSPORT_KEY } = await import('~/composables/useRuntimeSectionEditor')

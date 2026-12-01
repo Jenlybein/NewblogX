@@ -24,7 +24,7 @@
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 20px;
+  gap: 16px;
 }
 
 /* 弹窗（编辑词条 / 批量导入）里的字段行：标签在上、控件在下（窄弹窗里比左右排更稳）。 */
@@ -43,15 +43,15 @@
   margin-bottom: 0;
 }
 
-/* ---- 吸顶工具栏：内容在下面滚，保存按钮与脏标记始终在手边 ---- */
+/* ---- 吸顶工具栏：单行 ~52px，内容在下面滚，保存按钮与脏标记始终在手边 ---- */
 
 .cf-head {
   position: sticky;
   top: 0;
   z-index: 20;
-  /* 内容区 .admin-main 有 20px 内边距：左右 -20px 让吸顶条横贯整宽不露出接缝。 */
+  /* 内容区 .admin-main 在 >1024px 有 20px 内边距，<=1024px 切到 12px 内边距。 */
   margin: 0 -20px;
-  padding: 12px 20px 10px;
+  padding: 4px 20px;
   border-bottom: 1px solid var(--color-line-faint);
   background: var(--color-surface-raised);
   box-shadow: var(--shadow-card);
@@ -59,27 +59,19 @@
 
 .cf-head__bar {
   display: flex;
+  min-height: 44px;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px 16px;
+  gap: 8px 16px;
 }
 
-.cf-head__title {
-  margin: 0;
-  color: var(--color-ink);
-  font-size: 16px;
-  font-weight: 700;
-  letter-spacing: var(--type-tracking-dense);
-}
-
-.cf-head__note {
-  max-width: 52rem;
-  margin: 4px 0 0;
-  color: var(--color-ink-muted);
-  font-size: 12px;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
+.cf-head__left {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .cf-head__actions {
@@ -95,15 +87,13 @@
   display: flex;
   flex-wrap: wrap;
   gap: 2px;
-  margin-top: 10px;
-  border-bottom: 1px solid var(--color-line);
 }
 
 .cf-tab {
   display: inline-flex;
   min-height: 44px;
   align-items: center;
-  padding: 0 14px;
+  padding: 0 12px;
   border: 0;
   border-bottom: 2px solid transparent;
   background: transparent;
@@ -140,7 +130,6 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 10px 12px;
-  margin-top: 12px;
 }
 
 .cf-filter-row {
@@ -201,15 +190,50 @@
   color: var(--color-ink);
 }
 
-/* ---- 过滤示例：两条真实文本代替三条规则说明 ---- */
+/* ---- 过滤示例：紧凑单行实时试测 ---- */
 
 .cf-sample {
   display: grid;
   gap: 10px;
-  padding: 14px 16px;
+  padding: 12px 14px;
   border: 1px solid var(--color-line);
   border-radius: var(--radius-md);
   background: var(--color-surface);
+}
+
+.cf-sample--inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.cf-sample__label {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.cf-sample__input {
+  flex: 1 1 240px;
+  min-width: 180px;
+  max-width: 420px;
+}
+
+.cf-sample__arrow {
+  flex: none;
+  color: var(--color-ink-faint);
+  font-size: 13px;
+}
+
+.cf-sample__result {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 240px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .cf-sample__row {
@@ -461,6 +485,31 @@
   letter-spacing: var(--type-tracking-dense);
 }
 
+.cf-panel__title-left {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.cf-cli-recipe {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--color-ink);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.cf-cli-recipe code {
+  padding: 1px 5px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-subtle);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
 .cf-meter {
   display: grid;
   grid-template-columns: 62px minmax(0, 1fr) 60px;
@@ -636,13 +685,15 @@
   color: var(--color-ink);
 }
 
-/* 窄屏（后台侧栏收起后的手机宽度）：吸顶条跟随 16px 内边距，不留负边距接缝。 */
-@media (max-width: 720px) {
+/* 中屏与窄屏（<=1024px）：对齐 .admin-main 的 12px 内边距，彻底消除 721~1024px 横向溢出。 */
+@media (max-width: 1024px) {
   .cf-head {
-    margin: 0 -16px;
-    padding: 10px 16px 8px;
+    margin: 0 -12px;
+    padding: 4px 12px;
   }
+}
 
+@media (max-width: 720px) {
   .cf-search,
   .cf-filter-select {
     width: 100%;

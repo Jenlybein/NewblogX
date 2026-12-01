@@ -21,6 +21,7 @@
 import { computed, reactive, ref, watch } from "vue";
 import { NButton, NForm, NFormItem, NInput, NModal, NSwitch, useMessage } from "naive-ui";
 
+import AdminInfoTip from "~/components/admin/AdminInfoTip.vue";
 import ImageCropDialog from "~/components/media/ImageCropDialog.vue";
 import { useImageCropUpload } from "~/composables/useImageCropUpload";
 import { createBanner, updateBanner } from "~/services/admin";
@@ -320,15 +321,20 @@ function close() {
     @update:show="value => { if (!value) close() }"
   >
     <NForm class="admin-banner-form" label-placement="top" :show-feedback="false" :disabled="submitting">
-      <NFormItem label="封面图片">
+      <NFormItem>
+        <template #label>
+          <span class="banner-form__label-row">
+            <span>封面图片</span>
+            <AdminInfoTip
+              :text="`选图后自动定形为 ${COVER_SHAPE_RATIO_TEXT}（${COVER_SHAPE_SIZE_TEXT}），仅上传定形后的图；读者侧固定居中显示。`"
+              label="轮播封面规格说明" />
+          </span>
+        </template>
         <div class="banner-form__cover" data-role="banner-form-cover">
           <div class="banner-form__preview">
             <img v-if="coverPreviewUrl" :src="coverPreviewUrl" alt="轮播封面预览">
             <span v-else class="banner-form__placeholder">还没有选择封面</span>
           </div>
-          <p class="banner-form__hint">
-            选图后自动裁成 {{ COVER_SHAPE_RATIO_TEXT }}（{{ COVER_SHAPE_SIZE_TEXT }}），只上传定形后的图；读者侧固定居中显示
-          </p>
           <div class="banner-form__cover-actions">
             <NButton quaternary size="small" :loading="uploading" data-role="banner-form-pick" @click="openFilePicker">
               {{ coverPreviewUrl ? "重新选择" : "选择图片" }}
@@ -378,10 +384,10 @@ function close() {
     <p v-if="stage" class="banner-form__stage" data-role="banner-form-stage">{{ stage }}</p>
 
     <div class="banner-form__actions">
+      <NButton :disabled="submitting || uploading" data-role="banner-form-cancel" @click="close">取消</NButton>
       <NButton type="primary" :loading="submitting" data-role="banner-form-submit" @click="submit">
         {{ submitText }}
       </NButton>
-      <NButton :disabled="submitting || uploading" data-role="banner-form-cancel" @click="close">取消</NButton>
     </div>
 
     <ImageCropDialog
@@ -412,6 +418,12 @@ function close() {
  *
  * 下面这些 `.banner-form__*` 都落在本组件模板自己的节点上，scoped 正常工作。
  */
+.banner-form__label-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
 .banner-form__cover {
   display: flex;
   flex-wrap: wrap;

@@ -81,82 +81,93 @@ const columns = computed<DataTableColumns<AIProviderItem>>(() => [
   {
     title: '名称',
     key: 'name',
-    render: row => h('div', { class: 'flex items-center gap-2' }, [
-      h('span', { class: 'font-medium' }, row.name),
-      row.enabled ? h(NTag, { type: 'success', size: 'small', bordered: false }, { default: () => '兼容兜底' }) : null,
-    ]),
+    minWidth: 160,
+    ellipsis: { tooltip: true },
+    render: row =>
+      h('div', { class: 'flex min-w-0 items-center gap-1.5' }, [
+        h('span', { class: 'truncate font-medium' }, row.name),
+        row.enabled
+          ? h(NTag, { type: 'success', size: 'small', bordered: false, class: 'flex-none' }, { default: () => '兜底' })
+          : null,
+      ]),
   },
   {
     title: '供应商',
     key: 'vendor',
-    width: 150,
+    width: 128,
+    ellipsis: { tooltip: true },
     render: row => vendorLabel(row.vendor),
   },
   {
     title: '模型',
     key: 'model',
-    width: 200,
+    minWidth: 160,
+    ellipsis: { tooltip: true },
   },
   {
     title: '操作',
     key: 'actions',
-    width: 220,
-    render: row => h('div', { class: 'flex items-center gap-2' }, [
-      h(
-        NButton,
-        {
-          size: 'small',
-          type: 'primary',
-          ghost: true,
-          loading: busyId.value === row.id,
-          disabled: row.enabled || busyId.value !== null,
-          onClick: () => enable(row),
-        },
-        { default: () => (row.enabled ? '兜底中' : '设为兜底') },
-      ),
-      h(
-        NButton,
-        { size: 'small', ghost: true, disabled: busyId.value !== null, onClick: () => openEdit(row) },
-        { default: () => '编辑' },
-      ),
-      h(
-        NPopconfirm,
-        { onPositiveClick: () => remove(row) },
-        {
-          trigger: () => h(NButton, { size: 'small', ghost: true, type: 'error', disabled: busyId.value !== null }, { default: () => '删除' }),
-          default: () => '若该配置仍被下方模型档位引用，后端会拒绝删除。确定删掉这条配置？',
-        },
-      ),
-    ]),
+    width: 196,
+    render: row =>
+      h('div', { class: 'flex items-center gap-1.5 whitespace-nowrap' }, [
+        h(
+          NButton,
+          {
+            size: 'tiny',
+            type: 'primary',
+            ghost: true,
+            loading: busyId.value === row.id,
+            disabled: row.enabled || busyId.value !== null,
+            onClick: () => enable(row),
+          },
+          { default: () => (row.enabled ? '兜底中' : '设为兜底') },
+        ),
+        h(
+          NButton,
+          { size: 'tiny', ghost: true, disabled: busyId.value !== null, onClick: () => openEdit(row) },
+          { default: () => '编辑' },
+        ),
+        h(
+          NPopconfirm,
+          { onPositiveClick: () => remove(row) },
+          {
+            trigger: () =>
+              h(
+                NButton,
+                { size: 'tiny', ghost: true, type: 'error', disabled: busyId.value !== null },
+                { default: () => '删除' },
+              ),
+            default: () => '若该配置仍被下方模型档位引用，后端会拒绝删除。确定删掉这条配置？',
+          },
+        ),
+      ]),
   },
 ])
+
+defineExpose({ openCreate })
 
 onMounted(refresh)
 </script>
 
 <template>
-  <div>
-    <div class="mb-3 flex items-center justify-between">
-      <div>
-        <p class="m-0 font-medium">可用模型配置池</p>
-        <p class="muted m-0 text-xs">
-          可同时维护多家供应商的模型实例，供下方「模型档位」绑定为主模型或备用模型；「设为兜底」仅在 default 档位留空时生效
-        </p>
-      </div>
-      <NButton type="primary" ghost @click="openCreate">添加模型实例</NButton>
-    </div>
-
+  <div class="ai-provider-list">
     <NDataTable
       :columns="columns"
       :data="rows"
       :loading="loading"
       :bordered="false"
-      :scroll-x="820"
+      size="small"
       :row-key="(row: AIProviderItem) => row.id"
     />
 
-    <p v-if="!loading && !rows.length" class="admin-empty">还没有模型配置，请先添加至少一条模型实例</p>
+    <p v-if="!loading && !rows.length" class="admin-empty">还没有模型配置，请先点击右上角「添加模型实例」</p>
 
     <AiProviderForm v-model:show="showForm" :vendors="vendors" :item="editing" @saved="refresh" />
   </div>
 </template>
+
+<style scoped>
+.ai-provider-list {
+  min-width: 0;
+}
+</style>

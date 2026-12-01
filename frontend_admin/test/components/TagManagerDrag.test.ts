@@ -91,13 +91,16 @@ describe('标签卡网格：呈现', () => {
     expect(wrapper.text()).toContain('3 篇')
   })
 
-  it('提示里说明拖动会节流保存，让用户知道什么时候落地', async () => {
-    adminApi.getAdminTags.mockResolvedValue({ list: [tag()], count: 1 })
+  it('空闲时不堆叠常驻说明，拖动后才展示待保存状态胶囊（含 10 秒提示）', async () => {
+    adminApi.getAdminTags.mockResolvedValue({ list: [tag({ id: 'a' }), tag({ id: 'b' })], count: 2 })
     const wrapper = mountManager()
     await flushPromises()
 
+    expect(wrapper.find('[data-role="tag-sort-hint"]').exists()).toBe(false)
+    expect(wrapper.find('.admin-info-tip').exists()).toBe(true)
+
+    await simulateDrop(wrapper, ['b', 'a'])
     const hint = wrapper.get('[data-role="tag-sort-hint"]').text()
-    expect(hint).toContain('拖动')
     expect(hint).toContain('10 秒')
   })
 })

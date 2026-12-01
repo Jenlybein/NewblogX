@@ -173,6 +173,7 @@ describe('分组网格：折叠', () => {
     await toggle.trigger('click')
 
     expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(toggle.find('.grouped-grid__chevron--collapsed').exists()).toBe(true)
     expect(wrapper.get('[data-role="collection-group-cards-g1"]').attributes('style')).toContain('display: none')
 
     await toggle.trigger('click')

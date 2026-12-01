@@ -86,18 +86,33 @@ export default defineComponent({
         )
       }
 
-      // 父项永远是"展开/收起"的开关，不是链接：
-      // 它有自身页面时那页会作为第一个子项出现（见 utils/menu.ts 的树定义），
-      // 点标题不会把人带去另一个页面。
-      const header = h(
+      // 父项永远是"展开/收起"的开关，不是链接：合并成单个 button 避免双 Tab 焦点。
+      const groupButton = h(
         'button',
         {
           type: 'button',
           class: 'admin-nav__group-title',
           'aria-expanded': entry.expanded ? 'true' : 'false',
+          'aria-label': `${entry.expanded ? '收起' : '展开'}${entry.label}`,
           onClick: () => emit('toggle', entry.key),
         },
-        renderLabel(entry),
+        [
+          ...renderLabel(entry),
+          h(
+            'span',
+            { class: 'admin-nav__toggle', 'aria-hidden': 'true' },
+            [
+              h(IconChevronDown, {
+                size: 16,
+                strokeWidth: 1.5,
+                class: [
+                  'admin-nav__chevron',
+                  { 'admin-nav__chevron--open': entry.expanded },
+                ],
+              }),
+            ],
+          ),
+        ],
       )
 
       return h(
@@ -109,29 +124,7 @@ export default defineComponent({
             {
               class: ['admin-nav__group', { 'admin-nav__group--active': entry.active }],
             },
-            [
-              header,
-              h(
-                'button',
-                {
-                  type: 'button',
-                  class: 'admin-nav__toggle',
-                  'aria-expanded': entry.expanded ? 'true' : 'false',
-                  'aria-label': `${entry.expanded ? '收起' : '展开'}${entry.label}`,
-                  onClick: () => emit('toggle', entry.key),
-                },
-                [
-                  h(IconChevronDown, {
-                    size: 16,
-                    strokeWidth: 1.5,
-                    class: [
-                      'admin-nav__chevron',
-                      { 'admin-nav__chevron--open': entry.expanded },
-                    ],
-                  }),
-                ],
-              ),
-            ],
+            [groupButton],
           ),
           entry.expanded && entry.children.length > 0
             ? h('ul', { class: 'admin-nav__children' }, entry.children.map(renderEntry))

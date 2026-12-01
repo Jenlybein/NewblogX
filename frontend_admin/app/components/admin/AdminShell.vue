@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import AdminAvatar from '~/components/admin/AdminAvatar.vue'
 import AdminBreadcrumb from '~/components/admin/AdminBreadcrumb.vue'
 import AdminNavTree from '~/components/admin/AdminNavTree.vue'
 import {
@@ -13,7 +14,6 @@ import {
 } from '~/utils/menu'
 import { BRAND } from '~/utils/brand'
 import {
-  NAvatar,
   NButton,
   NDropdown,
   NLayout,
@@ -29,6 +29,27 @@ const router = useRouter()
 const config = useRuntimeConfig()
 const auth = useAuthStore()
 const message = useMessage()
+const siderToggleRef = ref<HTMLInputElement | null>(null)
+
+function closeSiderDrawer() {
+  if (siderToggleRef.value?.checked) {
+    siderToggleRef.value.checked = false
+  }
+}
+
+function handleSiderKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    closeSiderDrawer()
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', handleSiderKeydown)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleSiderKeydown)
+})
 
 const fallbackNav = ADMIN_NAV[0]!
 // 高亮 / 标题的唯一来源是拍平视图：按精确 path 查激活项，子项命中后标题取子项名。
@@ -52,6 +73,7 @@ watch(
   () => route.path,
   (to, from) => {
     expandedKeys.value = reconcileExpandedGroups(to, from, expandedKeys.value)
+    closeSiderDrawer()
   },
 )
 
@@ -92,7 +114,7 @@ async function handleUserCommand(key: string) {
 </script>
 
 <template>
-  <input id="admin-sider-toggle" class="admin-sider-toggle" type="checkbox" aria-label="打开后台菜单">
+  <input id="admin-sider-toggle" ref="siderToggleRef" class="admin-sider-toggle" type="checkbox" aria-label="打开后台菜单">
   <label class="admin-sider-tab" for="admin-sider-toggle" role="button" tabindex="0" @keydown="activateAdminToggle">
     菜单
   </label>
@@ -109,7 +131,9 @@ async function handleUserCommand(key: string) {
         </div>
       </div>
 
-      <AdminNavTree :entries="menuEntries" @toggle="toggleGroup" />
+      <nav aria-label="后台导航">
+        <AdminNavTree :entries="menuEntries" @toggle="toggleGroup" />
+      </nav>
     </NLayoutSider>
 
     <!--
@@ -122,7 +146,6 @@ async function handleUserCommand(key: string) {
         <header class="admin-header">
           <div>
             <AdminBreadcrumb v-if="breadcrumbItems.length > 0" :items="breadcrumbItems" />
-            <p class="eyebrow">Admin Console</p>
             <h1 class="admin-page-title">{{ routeMeta.label }}</h1>
           </div>
 
@@ -131,9 +154,7 @@ async function handleUserCommand(key: string) {
             <NButton secondary @click="router.go(0)">刷新</NButton>
             <NDropdown :options="userOptions" trigger="click" @select="handleUserCommand">
               <button class="admin-user-pill" type="button">
-                <NAvatar round size="small" :src="auth.profileAvatar">
-                  {{ auth.profileName.slice(0, 1) }}
-                </NAvatar>
+                <AdminAvatar :size="28" :src="auth.profileAvatar" :name="auth.profileName" fallback="管" />
                 <span>{{ auth.profileName }}</span>
               </button>
             </NDropdown>
@@ -142,7 +163,9 @@ async function handleUserCommand(key: string) {
       </NLayoutHeader>
 
       <NLayoutContent id="admin-content-scroll" class="admin-main">
-        <slot />
+        <main>
+          <slot />
+        </main>
       </NLayoutContent>
     </NLayout>
   </NLayout>

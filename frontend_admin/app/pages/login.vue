@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { IconLock, IconRefresh, IconShieldCheck, IconUser } from '@tabler/icons-vue'
-import { NButton, NCard, NCheckbox, NInput, NSpace, useMessage } from 'naive-ui'
+import { NButton, NCard, NInput, NSpace, useMessage } from 'naive-ui'
 import { getLoginCaptcha, getPublicSiteLoginFlags } from '~/services/auth'
 import { isApiBusinessError } from '~/services/http/errors'
 import { getSetupStatus } from '~/services/setup'
@@ -44,7 +44,6 @@ const form = reactive({
   username: '',
   password: '',
   captchaCode: '',
-  remember: true,
 })
 
 /**
@@ -87,6 +86,7 @@ onMounted(async () => {
 })
 
 async function submit() {
+  if (auth.pending) return
   if (!form.username.trim() || !form.password) {
     message.warning('请输入账号和密码')
     return
@@ -135,8 +135,7 @@ async function submit() {
         </div>
 
         <div class="admin-login-copy">
-          <p class="eyebrow">Admin Access</p>
-          <h1>登录区</h1>
+          <h1>管理后台</h1>
           <p class="muted mt-4 max-w-[680px] leading-7">
             统一处理内容审核、站点配置与运行观测。
           </p>
@@ -152,53 +151,66 @@ async function submit() {
           </div>
         </template>
 
-        <NSpace vertical :size="16">
-          <NInput v-model:value="form.username" size="large" placeholder="用户名或邮箱" clearable @keyup.enter="submit">
-            <template #prefix>
-              <IconUser :size="16" />
-            </template>
-          </NInput>
-
-          <NInput
-v-model:value="form.password" type="password" show-password-on="click" size="large" placeholder="登录密码"
-            @keyup.enter="submit">
-            <template #prefix>
-              <IconLock :size="16" />
-            </template>
-          </NInput>
-
-          <div v-if="captchaRequired" class="flex items-center gap-3" data-role="login-captcha">
+        <form @submit.prevent="submit">
+          <NSpace vertical :size="16">
             <NInput
-              v-model:value="form.captchaCode"
+              v-model:value="form.username"
               size="large"
-              placeholder="图形验证码"
-              data-role="login-captcha-code"
-              @keyup.enter="submit">
+              placeholder="用户名或邮箱"
+              aria-label="用户名或邮箱"
+              :input-props="{ autocomplete: 'username' }"
+              clearable
+            >
               <template #prefix>
-                <IconShieldCheck :size="16" />
+                <IconUser :size="16" aria-hidden="true" />
               </template>
             </NInput>
-            <button
-              type="button"
-              class="admin-login-captcha"
-              data-role="login-captcha-image"
-              title="看不清？换一张"
-              :disabled="captchaLoading"
-              @click="refreshCaptcha">
-              <img v-if="captchaImage" :src="captchaImage" alt="图形验证码" >
-              <IconRefresh v-else :size="18" />
-            </button>
-          </div>
 
-          <div class="flex items-center justify-between gap-3">
-            <NCheckbox v-model:checked="form.remember">记住当前设备</NCheckbox>
-            <NuxtLink class="text-sm text-focus underline-offset-4 hover:underline" to="/">返回仪表盘</NuxtLink>
-          </div>
+            <NInput
+              v-model:value="form.password"
+              type="password"
+              show-password-on="click"
+              size="large"
+              placeholder="登录密码"
+              aria-label="登录密码"
+              :input-props="{ autocomplete: 'current-password' }"
+            >
+              <template #prefix>
+                <IconLock :size="16" aria-hidden="true" />
+              </template>
+            </NInput>
 
-          <NButton type="primary" size="large" block :loading="auth.pending" @click="submit">
-            登录后台
-          </NButton>
-        </NSpace>
+            <div v-if="captchaRequired" class="flex items-center gap-3" data-role="login-captcha">
+              <NInput
+                v-model:value="form.captchaCode"
+                size="large"
+                placeholder="图形验证码"
+                aria-label="图形验证码"
+                :input-props="{ autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' }"
+                data-role="login-captcha-code"
+              >
+                <template #prefix>
+                  <IconShieldCheck :size="16" aria-hidden="true" />
+                </template>
+              </NInput>
+              <button
+                type="button"
+                class="admin-login-captcha"
+                data-role="login-captcha-image"
+                title="看不清？换一张"
+                aria-label="刷新图形验证码"
+                :disabled="captchaLoading"
+                @click="refreshCaptcha">
+                <img v-if="captchaImage" :src="captchaImage" alt="图形验证码" >
+                <IconRefresh v-else :size="18" aria-hidden="true" />
+              </button>
+            </div>
+
+            <NButton type="primary" attr-type="submit" size="large" block :loading="auth.pending">
+              登录后台
+            </NButton>
+          </NSpace>
+        </form>
       </NCard>
     </div>
   </main>

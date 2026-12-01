@@ -40,6 +40,12 @@ const (
 	CodeAIPolicySkillMissing Code = "ai.policy_skill_missing"
 	CodeAIDailyLimitExceeded Code = "ai.daily_limit_exceeded"
 	CodeAIQuotaUnavailable   Code = "ai.quota_unavailable"
+	CodeAIAgentDisabled      Code = "ai.agent_disabled"
+	CodeAIRunBusy            Code = "ai.run_busy"
+	CodeAIRunCapacityFull    Code = "ai.run_capacity_full"
+	CodeAIRunNotFound        Code = "ai.run_not_found"
+	CodeAIRunForbidden       Code = "ai.run_forbidden"
+	CodeAIRunInvalidInput    Code = "ai.run_invalid_input"
 )
 
 func init() {
@@ -82,5 +88,11 @@ func init() {
 		{CodeAIPolicySkillMissing, ProtocolService, "AI 场景配置引用的运行时策略文本缺失"},
 		{CodeAIDailyLimitExceeded, ProtocolService, "今天的 AI 使用次数已用完，明天恢复"},
 		{CodeAIQuotaUnavailable, ProtocolService, "AI 次数校验服务暂不可用，请稍后再试"},
+		{CodeAIAgentDisabled, ProtocolValidation, "AI 助手浮窗已关闭"},
+		{CodeAIRunBusy, ProtocolValidation, "您已有一个回答正在生成中，请稍候或先停止当前回答"},
+		{CodeAIRunCapacityFull, ProtocolService, "当前使用人数较多，请稍后再试"},
+		{CodeAIRunNotFound, ProtocolValidation, "该次对话运行记录不存在或已过期"},
+		{CodeAIRunForbidden, ProtocolValidation, "无权访问该对话运行记录"},
+		{CodeAIRunInvalidInput, ProtocolValidation, "对话消息不能为空"},
 	})
 }

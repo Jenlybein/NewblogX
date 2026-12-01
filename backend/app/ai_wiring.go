@@ -11,6 +11,7 @@ import (
 	aihttp "myblogx/internal/ai/adapter/http"
 	aimysql "myblogx/internal/ai/adapter/mysql"
 	airedis "myblogx/internal/ai/adapter/redis"
+	"myblogx/internal/ai/agent"
 	aiapp "myblogx/internal/ai/app"
 	"myblogx/internal/ai/domain"
 	"myblogx/internal/apperr"
@@ -32,7 +33,7 @@ var (
 )
 
 // WireAI 装配 AI 模块并返回路由处理器。
-func WireAI(infra *Infra) *aihttp.Handler {
+func WireAI(infra *Infra, lc *Lifecycle) *aihttp.Handler {
 	if infra == nil {
 		return nil
 	}
@@ -62,6 +63,22 @@ func WireAI(infra *Infra) *aihttp.Handler {
 		infra.Logger.Errorf("加载模型配置失败（AI 将不可用，检查是否已建 ai_provider_models 表）: %v", err)
 	}
 
+	aiConfLoader := func() conf.AI {
+		if infra.RuntimeSite == nil {
+			return conf.AI{}
+		}
+		cfg := infra.RuntimeSite.GetRuntimeAI()
+		// 每次现填而不是缓存整份 conf.AI：站点级设置与"用哪条模型"是
+		// 两处数据源，任一处改了都要立刻生效。
+		cfg.Active = providers.Active()
+		cfg.Providers = providers.Pool()
+		// 额度在此归一化（越界值回落到默认值）：出站口每调用一次都要用
+		// 它做判定，不该让一个手改的负数变成"全站 AI 立刻不可用"。
+		cfg.DailyLimits = infra.Effective.AIDailyLimits()
+		return cfg
+	}
+
+	skillReader := sceneSkillCatalog{catalog: infra.Skills}
 	svc := aiapp.New(
 		aimysql.New(infra.DB),
 		catalog,
@@ -73,23 +90,29 @@ func WireAI(infra *Infra) *aihttp.Handler {
 			// AI 搜索复用 type 1，因此同样受「显示非管理员发布文章」开关约束。
 			onlyAdminAuthors: onlyAdminAuthors(infra.Effective),
 		},
-		func() conf.AI {
-			if infra.RuntimeSite == nil {
-				return conf.AI{}
-			}
-			cfg := infra.RuntimeSite.GetRuntimeAI()
-			// 每次现填而不是缓存整份 conf.AI：站点级设置与"用哪条模型"是
-			// 两处数据源，任一处改了都要立刻生效。
-			cfg.Active = providers.Active()
-			cfg.Providers = providers.Pool()
-			// 额度在此归一化（越界值回落到默认值）：出站口每调用一次都要用
-			// 它做判定，不该让一个手改的负数变成"全站 AI 立刻不可用"。
-			cfg.DailyLimits = infra.Effective.AIDailyLimits()
-			return cfg
-		},
+		aiConfLoader,
 		infra.Logger,
 	).WithRawLogger(infra.Logger).
-		WithSceneSkills(sceneSkillCatalog{catalog: infra.Skills})
+		WithSceneSkills(skillReader)
+
+	var runStore agent.RunStore
+	if infra.Redis != nil {
+		runStore = airedis.NewRunStore(redisOptions)
+	} else {
+		runStore = agent.NewMemoryRunStore()
+	}
+	runManager := agent.NewRunManager(agent.ManagerOptions{
+		Store:         runStore,
+		Runner:        agent.NewDirectRunner(skillReader),
+		AIConfig:      aiConfLoader,
+		MaxConcurrent: infra.Effective.AIMaxConcurrentRunsFunc(),
+		Logger:        infra.Logger,
+	})
+	if lc != nil {
+		lc.OnStop("ai-agent-runs", func(ctx context.Context) error {
+			return runManager.Shutdown(ctx)
+		})
+	}
 
 	aiService = svc
 	// 评分开关的现读闭包：AI handler 用它把三个评分 type 一起关掉（2026-11-28）。
@@ -99,7 +122,7 @@ func WireAI(infra *Infra) *aihttp.Handler {
 			return true
 		}
 		return infra.Effective.Article().ScoreEnabled
-	})
+	}).WithRunManager(runManager)
 
 	// 安装 AI 调用上报：每次调用的场景、模型、token 用量、耗时都落
 	// ai_call_logs（ClickHouse + 每日文件）。

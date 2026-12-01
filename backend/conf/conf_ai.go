@@ -111,6 +111,7 @@ type DailyLimits struct {
 	SearchRewrite int `yaml:"search_rewrite" json:"search_rewrite"`
 	SearchAnswer  int `yaml:"search_answer" json:"search_answer"`
 	Moderation    int `yaml:"moderation" json:"moderation"`
+	AgentChat     int `yaml:"agent_chat" json:"agent_chat"`
 }
 
 // AIProvider 是"当前用哪条模型配置"的投影。

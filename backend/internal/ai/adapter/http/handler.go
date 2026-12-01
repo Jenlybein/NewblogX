@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"myblogx/internal/ai"
+	"myblogx/internal/ai/agent"
 	"myblogx/internal/ai/app"
 	"myblogx/internal/ai/diagnose"
 	"myblogx/internal/ai/overwrite"
@@ -26,6 +27,7 @@ import (
 type Handler struct {
 	svc       *app.Service
 	providers *app.ProviderService
+	runs      *agent.RunManager
 	// scoreEnabled 现读「文章质量评分」开关（2026-11-28）。
 	//
 	// 评分关掉之后三个 type 的评分接口必须**一起**返回「评分已关闭」：界面隐藏只是
@@ -43,6 +45,12 @@ func NewHandler(svc *app.Service, providers *app.ProviderService, scoreEnabled f
 		panic("ai/http: 用例服务未注入")
 	}
 	return &Handler{svc: svc, providers: providers, scoreEnabled: scoreEnabled}
+}
+
+// WithRunManager 注入智能体运行态管理器（供 /api/ai/agent/runs/* 端点使用）。
+func (h *Handler) WithRunManager(runs *agent.RunManager) *Handler {
+	h.runs = runs
+	return h
 }
 
 // userID 从 claims 取当前登录用户。

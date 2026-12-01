@@ -114,7 +114,7 @@ func WireHTTP(infra *Infra, lc *Lifecycle) error {
 	WirePublishGate(infra, chatModule)
 
 	// ai 链路：AI 能力改由 internal/ai 提供。
-	handlers.AI = WireAI(infra)
+	handlers.AI = WireAI(infra, lc)
 
 	// analytics 链路：站点统计与日志查询改由 internal/analytics 提供。
 	// 必须在 WireUser 之后：用户列表的"最后登录"依赖同一份日志查询配置。

@@ -17,6 +17,15 @@ const panelMock = vi.hoisted(() => ({ current: null as unknown }));
 
 vi.mock("~/composables/useJellyPanel", () => ({
   useJellyPanel: () => panelMock.current,
+  JELLY_PANEL_ERROR_TEXTS: {
+    timeout: "超时",
+    quota: "配额",
+    disabled: "关闭",
+    auth: "登录",
+    expired: "该次对话已超过 5 分钟续传窗口，已保留已生成内容，可点击重试。",
+    generic: "中断",
+  },
+  JELLY_PANEL_REMOTE_LOCK_TEXT: "另一标签页正在生成回答，实时同步中…",
 }));
 
 vi.mock("motion-v", () => {
@@ -53,12 +62,14 @@ interface FakePanel {
   messages: ReturnType<typeof ref<JellyChatMessage[]>>;
   draft: ReturnType<typeof ref<string>>;
   pending: ReturnType<typeof ref<boolean>>;
+  remoteGenerating: ReturnType<typeof ref<boolean>>;
   canSend: ReturnType<typeof computed<boolean>>;
   showEmptyState: ReturnType<typeof computed<boolean>>;
   quickQuestions: readonly string[];
   send: ReturnType<typeof vi.fn>;
   stop: ReturnType<typeof vi.fn>;
   clear: ReturnType<typeof vi.fn>;
+  retryExpired: ReturnType<typeof vi.fn>;
   fillDraft: ReturnType<typeof vi.fn>;
   openPanel: ReturnType<typeof vi.fn>;
   closePanel: ReturnType<typeof vi.fn>;
@@ -73,7 +84,8 @@ function makePanel(overrides: Partial<FakePanel> = {}): FakePanel {
     messages: ref<JellyChatMessage[]>([]),
     draft: ref(""),
     pending: ref(false),
-    canSend: computed(() => Boolean(panel.draft.value.trim()) && !panel.pending.value),
+    remoteGenerating: ref(false),
+    canSend: computed(() => Boolean(panel.draft.value.trim()) && !panel.pending.value && !panel.remoteGenerating.value),
     showEmptyState: computed(() => panel.messages.value.length === 0),
     quickQuestions: [
       "帮我找几篇讲 Go 并发的文章",
@@ -82,8 +94,9 @@ function makePanel(overrides: Partial<FakePanel> = {}): FakePanel {
       "站内有哪些高赞的 Nuxt 笔记？",
     ],
     send: vi.fn(() => Promise.resolve()),
-    stop: vi.fn(),
+    stop: vi.fn(() => Promise.resolve()),
     clear: vi.fn(),
+    retryExpired: vi.fn(() => Promise.resolve()),
     fillDraft: vi.fn((question: string) => {
       panel.draft.value = question;
     }),
@@ -278,6 +291,43 @@ describe("JellyAiPanel · 消息与流式反馈", () => {
     const closeButton = wrapper.find(".jelly-panel__close");
     await closeButton.trigger("click");
     expect(panel.closePanel).toHaveBeenCalled();
+
+    wrapper.unmount();
+  });
+
+  it("超过 5 分钟续传窗口的过期消息保留已生成内容并提供一键重试按钮", async () => {
+    const panel = makePanel({
+      messages: ref<JellyChatMessage[]>([
+        { id: "u1", role: "user", content: "总结本文" },
+        {
+          id: "a1",
+          role: "assistant",
+          content: "已生成前半段",
+          expired: true,
+          errorKind: "expired",
+          retryPrompt: "总结本文",
+        },
+      ]),
+    });
+    const { wrapper } = await setup({ panel });
+
+    expect(wrapper.find(".md-surface").text()).toContain("已生成前半段");
+    expect(wrapper.find(".jelly-panel__expired-hint").exists()).toBe(true);
+    await wrapper.find(".jelly-panel__retry").trigger("click");
+    expect(panel.retryExpired).toHaveBeenCalledWith("a1");
+
+    wrapper.unmount();
+  });
+
+  it("另一标签页生成中时展示同步锁提示并禁用输入框", async () => {
+    const panel = makePanel({
+      pending: ref(true),
+      remoteGenerating: ref(true),
+    });
+    const { wrapper } = await setup({ panel });
+
+    expect(wrapper.find(".jelly-panel__remote-lock").exists()).toBe(true);
+    expect(wrapper.find("textarea").attributes("disabled")).toBeDefined();
 
     wrapper.unmount();
   });

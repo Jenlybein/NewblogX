@@ -54,7 +54,7 @@ func (g *fakeGate) Reserve(_ context.Context, scene string, userID ctype.ID, lim
 func limitsAll(n int) conf.DailyLimits {
 	return conf.DailyLimits{
 		Scoring: n, Metainfo: n, Overwrite: n, Diagnose: n,
-		SearchRewrite: n, SearchAnswer: n, Moderation: n,
+		SearchRewrite: n, SearchAnswer: n, Moderation: n, AgentChat: n,
 	}
 }
 
@@ -71,7 +71,7 @@ func metaCtx(meta CallMeta) context.Context {
 func TestSceneDailyLimitMapsEveryScene(t *testing.T) {
 	limits := conf.DailyLimits{
 		Scoring: 1, Metainfo: 2, Overwrite: 3, Diagnose: 4,
-		SearchRewrite: 5, SearchAnswer: 6, Moderation: 7,
+		SearchRewrite: 5, SearchAnswer: 6, Moderation: 7, AgentChat: 8,
 	}
 	cases := []struct {
 		scene string
@@ -84,6 +84,7 @@ func TestSceneDailyLimitMapsEveryScene(t *testing.T) {
 		{SceneSearchRewrite, 5},
 		{SceneSearchAnswer, 6},
 		{SceneModeration, 7},
+		{SceneAgentChat, 8},
 		// 没打标的调用不猜额度：与日志里"scene 为空显示 -"的口径一致。
 		{"", 0},
 		{"unknown_scene", 0},

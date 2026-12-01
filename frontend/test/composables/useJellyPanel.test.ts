@@ -1,27 +1,59 @@
 import { flushPromises } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
-import { nextTick, ref } from "vue";
+import { effectScope, nextTick, ref } from "vue";
 
+import type { JellyAssistantApi } from "~/composables/useJellyAssistant";
 import {
   JELLY_PANEL_ERROR_TEXTS,
   JELLY_QUICK_QUESTIONS,
   classifyJellyPanelError,
   useJellyPanel,
+  type JellyAgentRunApi,
   type JellyPanelDeps,
+  type JellyScopeInfo,
 } from "~/composables/useJellyPanel";
-import type { JellyAssistantApi } from "~/composables/useJellyAssistant";
+import {
+  AgentRunStreamError,
+  parseAgentSseBlock,
+  type AgentRunCreateInput,
+  type AgentRunEvent,
+  type StreamAgentRunOptions,
+} from "~/services/ai";
+import {
+  JELLY_MAX_ARTICLE_SCOPES,
+  JELLY_MAX_MESSAGES_PER_SCOPE,
+  JELLY_RUN_TTL_MS,
+  createMemoryJellySyncBus,
+  jellyChatBucketKey,
+  readJellyChatBucket,
+  resolveJellyScopeFromPath,
+  writeJellyChatBucket,
+  type JellyStorageLike,
+  type JellySyncTransport,
+} from "~/utils/jellyChatSync";
 
-// 捏捏 AI 面板（票 #10）的 S1 接缝。
+// 捏捏 AI 面板（票 #10 / 修订 #536）的组合层行为接缝测试。
 //
-// 面板的"网络"全部走注入的假流式服务（真实现是 services/ai.ts 的 streamAiAssistantReply，
-// 它自己的单测已钉住 SSE 解析/401 重试）。这里只钉面板自己的行为：
-//   - 流式逐块追加 → 完成；中途停止；关闭面板即中断（且不再追加幽灵内容）；
-//   - 超时/配额/未启用/未登录四类错误各说各的人话（可行动文案）；
-//   - 历史保留与一键清空（关掉再打开不能丢对话）；
-//   - 空态快捷问句点击后填进输入框。
-//
-// 注意：面板的开关**不是**自己的一套 ref，而是共享的 useJellyAssistant 实例 ——
-// 角色以为开着、面板以为关着的分裂状态就是这么来的。
+// 所有外部边界均注入内存替身：
+//   - 有状态内存 agentApi（模拟 POST /runs、GET /stream?after= 与 POST /cancel）；
+//   - 内存 localStorage（验证「用户 + 作用域」分桶、20 条上限与 15 篇 LRU 淘汰）；
+//   - 内存 BroadcastChannel 总线（验证双标签页实时流式同步与并发输入锁）。
+
+function memoryStorage(initial: Record<string, string> = {}): JellyStorageLike & {
+  map: Map<string, string>;
+} {
+  const map = new Map(Object.entries(initial));
+  return {
+    map,
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => {
+      map.set(key, value);
+    },
+    removeItem: (key) => {
+      map.delete(key);
+    },
+  };
+}
 
 type FakeAssistant = {
   isOpen: ReturnType<typeof ref<boolean>>;
@@ -44,319 +76,584 @@ function fakeAssistant(options: { open?: boolean; available?: boolean } = {}): F
   return assistant;
 }
 
-/** 一次可控流式：emit 逐块推内容，finish 正常结束，abort 时像真实 fetch 一样抛 AbortError。 */
-function controllableStream() {
-  let emit: ((chunk: string) => void) | null = null;
-  let finish: (() => void) | null = null;
-  const signals: AbortSignal[] = [];
+interface ControllableRunHandle {
+  api: JellyAgentRunApi;
+  createCalls: AgentRunCreateInput[];
+  streamCalls: Array<{ runId: string; after?: string; signal?: AbortSignal }>;
+  cancelCalls: string[];
+  emitDelta: (chunk: string, cursor?: string) => void;
+  emitDone: (cursor?: string) => void;
+  emitError: (message: string, cursor?: string) => void;
+  failStreamWith: (error: unknown) => void;
+}
 
-  const streamReply = (content: string, options: { history?: unknown[]; signal?: AbortSignal; onChunk?: (chunk: string) => void }) =>
-    new Promise<string>((resolve, reject) => {
-      if (options.signal) signals.push(options.signal);
-      emit = (chunk) => {
-        // 故意允许 abort 之后还回调（真实世界里的迟到竞态），
-        // 由面板自己挡住 —— 这就是「无幽灵响应」要测的那条防御。
-        options.onChunk?.(chunk);
-      };
-      finish = () => resolve("");
-      options.signal?.addEventListener("abort", () => {
-        const error = new Error("The operation was aborted.");
-        error.name = "AbortError";
-        reject(error);
+function controllableAgentApi(): ControllableRunHandle {
+  let runSeq = 0;
+  let cursorSeq = 0;
+  const createCalls: AgentRunCreateInput[] = [];
+  const streamCalls: Array<{ runId: string; after?: string; signal?: AbortSignal }> = [];
+  const cancelCalls: string[] = [];
+
+  let currentOnEvent: ((ev: AgentRunEvent) => void) | null = null;
+  let currentResolve: (() => void) | null = null;
+  let currentReject: ((err: unknown) => void) | null = null;
+
+  const api: JellyAgentRunApi = {
+    async createRun(input) {
+      createCalls.push(input);
+      runSeq += 1;
+      return { run_id: `run-${runSeq}` };
+    },
+    streamRun(runId, options: StreamAgentRunOptions) {
+      streamCalls.push({ runId, after: options.after, signal: options.signal });
+      return new Promise<void>((resolve, reject) => {
+        currentOnEvent = options.onEvent ?? null;
+        currentResolve = resolve;
+        currentReject = reject;
+        options.signal?.addEventListener("abort", () => {
+          const err = new Error("The operation was aborted.");
+          err.name = "AbortError";
+          reject(err);
+        });
       });
-    });
+    },
+    async cancelRun(runId) {
+      cancelCalls.push(runId);
+      return {};
+    },
+  };
 
   return {
-    streamReply,
-    emit: (chunk: string) => emit?.(chunk),
-    finish: () => finish?.(),
-    signals,
+    api,
+    createCalls,
+    streamCalls,
+    cancelCalls,
+    emitDelta(chunk, cursor) {
+      cursorSeq += 1;
+      currentOnEvent?.({
+        id: cursor ?? `1000-${cursorSeq}`,
+        type: "delta",
+        data: { content: chunk },
+      });
+    },
+    emitDone(cursor) {
+      cursorSeq += 1;
+      currentOnEvent?.({
+        id: cursor ?? `1000-${cursorSeq}`,
+        type: "done",
+        data: { finished_at: 1000 },
+      });
+      currentResolve?.();
+    },
+    emitError(message, cursor) {
+      cursorSeq += 1;
+      currentOnEvent?.({
+        id: cursor ?? `1000-${cursorSeq}`,
+        type: "error",
+        data: { message },
+      });
+      currentResolve?.();
+    },
+    failStreamWith(error) {
+      currentReject?.(error);
+    },
   };
 }
 
 interface HarnessOverrides {
   aiAvailable?: boolean;
   loggedIn?: boolean;
-  streamReply?: JellyPanelDeps["streamReply"];
+  userId?: ReturnType<typeof ref<string>>;
+  scope?: ReturnType<typeof ref<JellyScopeInfo>>;
+  storage?: JellyStorageLike;
+  syncTransport?: JellySyncTransport | null;
+  agentApi?: JellyAgentRunApi;
+  tabId?: string;
+  now?: () => number;
 }
 
 function harness(overrides: HarnessOverrides = {}) {
   const assistant = fakeAssistant({ available: overrides.aiAvailable ?? true });
   const requestLogin = vi.fn();
+  const storage = overrides.storage ?? memoryStorage();
+  const userId = overrides.userId ?? ref("user-1");
+  const scope = overrides.scope ?? ref<JellyScopeInfo>({ scope: "global" });
   let idCounter = 0;
-  const calls: Array<{ content: string; options: { history?: unknown[]; signal?: AbortSignal } }> = [];
 
-  const streamReply: NonNullable<JellyPanelDeps["streamReply"]> =
-    overrides.streamReply ??
-    (async (_content, options) => {
-      options.onChunk?.("先");
-      await Promise.resolve();
-      options.onChunk?.("答");
-      return "先答";
-    });
-
-  const panel = useJellyPanel({
-    assistant: assistant as unknown as JellyAssistantApi,
-    streamReply: (content, options) => {
-      calls.push({ content, options });
-      return streamReply(content, options);
+  const defaultApi: JellyAgentRunApi = {
+    async createRun() {
+      return { run_id: "run-instant" };
     },
-    ensureLoggedIn: async () => overrides.loggedIn ?? true,
-    requestLogin,
-    makeId: () => `msg-${(idCounter += 1)}`,
-  });
+    async streamRun(_runId, options) {
+      options.onEvent?.({ id: "100-1", type: "delta", data: { content: "先" } });
+      await Promise.resolve();
+      options.onEvent?.({ id: "100-2", type: "delta", data: { content: "答" } });
+      options.onEvent?.({ id: "100-3", type: "done", data: { finished_at: 100 } });
+    },
+    async cancelRun() {
+      return {};
+    },
+  };
 
-  return { panel, assistant, requestLogin, calls, streamReply };
+  const effect = effectScope();
+  const panel = effect.run(() =>
+    useJellyPanel({
+      assistant: assistant as unknown as JellyAssistantApi,
+      agentApi: overrides.agentApi ?? defaultApi,
+      storage,
+      syncTransport: overrides.syncTransport ?? null,
+      getUserId: () => userId.value,
+      getScope: () => scope.value,
+      tabId: overrides.tabId ?? "tab-main",
+      now: overrides.now,
+      ensureLoggedIn: async () => overrides.loggedIn ?? true,
+      requestLogin,
+      makeId: () => `msg-${(idCounter += 1)}`,
+    } satisfies JellyPanelDeps),
+  )!;
+
+  return {
+    panel,
+    assistant,
+    requestLogin,
+    storage,
+    userId,
+    scope,
+    dispose: () => effect.stop(),
+  };
 }
 
-describe("useJellyPanel · 流式回答", () => {
-  it("发送后逐块追加内容，完成后 pending 归位", async () => {
-    const s = controllableStream();
-    const { panel } = harness({ streamReply: s.streamReply });
+describe("useJellyPanel · 运行态主链路与关闭/停止语义（修订 ADR-0010）", () => {
+  it("发送后创建 Run 并逐块追加内容，完成后 pending 归位并持久化", async () => {
+    const ctrl = controllableAgentApi();
+    const { panel, storage, dispose } = harness({ agentApi: ctrl.api });
 
     const sending = panel.send("你好");
-    await nextTick();
+    await flushPromises();
     expect(panel.pending.value).toBe(true);
-    expect(panel.messages.value).toHaveLength(2);
-    expect(panel.messages.value[0]).toMatchObject({ role: "user", content: "你好" });
-    expect(panel.messages.value[1]).toMatchObject({ role: "assistant", streaming: true, content: "" });
+    expect(ctrl.createCalls).toHaveLength(1);
+    expect(ctrl.streamCalls[0]?.runId).toBe("run-1");
 
-    s.emit("你");
+    ctrl.emitDelta("你", "1-1");
     await nextTick();
-    expect(panel.messages.value[1].content).toBe("你");
+    expect(panel.messages.value[1]?.content).toBe("你");
 
-    s.emit("好呀");
-    s.finish();
+    ctrl.emitDelta("好呀", "1-2");
+    ctrl.emitDone("1-3");
     await sending;
 
-    expect(panel.messages.value[1].content).toBe("你好呀");
-    expect(panel.messages.value[1].streaming).toBe(false);
+    expect(panel.messages.value[1]?.content).toBe("你好呀");
+    expect(panel.messages.value[1]?.streaming).toBe(false);
     expect(panel.pending.value).toBe(false);
+
+    const persisted = readJellyChatBucket(storage, "user-1", "global");
+    expect(persisted.messages).toHaveLength(2);
+    expect(persisted.activeRun).toBeNull();
+    dispose();
   });
 
-  it("空内容不发送（输入框白空格不算提问）", async () => {
-    const { panel, calls } = harness();
+  it("关闭面板不取消后台运行态：重开后仍能继续接收并展示完整回答", async () => {
+    const ctrl = controllableAgentApi();
+    const { panel, assistant, dispose } = harness({ agentApi: ctrl.api });
 
-    await panel.send("   ");
-
-    expect(panel.messages.value).toHaveLength(0);
-    expect(calls).toHaveLength(0);
-  });
-
-  it("发送后清空输入框；pending 期间不允许并发发送", async () => {
-    const s = controllableStream();
-    const { panel } = harness({ streamReply: s.streamReply });
-
-    panel.draft.value = "第一问";
-    const first = panel.send();
-    await nextTick();
-    expect(panel.draft.value).toBe("");
-    expect(panel.pending.value).toBe(true);
-
-    await panel.send("第二问");
-    expect(panel.messages.value).toHaveLength(2);
-
-    s.finish();
-    await first;
-  });
-
-  it("中途停止：消息保留已生成内容并标记 stopped，pending 归位", async () => {
-    const s = controllableStream();
-    const { panel } = harness({ streamReply: s.streamReply });
-
-    const sending = panel.send("讲个长回答");
-    await nextTick();
-    s.emit("前半段");
-    await nextTick();
-
-    panel.stop();
-    await sending;
-
-    const assistantMessage = panel.messages.value[1];
-    expect(assistantMessage.content).toBe("前半段");
-    expect(assistantMessage.stopped).toBe(true);
-    expect(assistantMessage.streaming).toBe(false);
-    expect(panel.pending.value).toBe(false);
-  });
-
-  it("一个字都没出来就被停止时，给一句「已停止」的兜底文案", async () => {
-    const s = controllableStream();
-    const { panel } = harness({ streamReply: s.streamReply });
-
-    const sending = panel.send("讲个长回答");
-    panel.stop();
-    await sending;
-
-    expect(panel.messages.value[1].content).toBe("本次回答已停止。");
-    expect(panel.messages.value[1].stopped).toBe(true);
-  });
-
-  it("关闭面板即中断请求，迟到的 chunk 不会再追加（无幽灵响应）", async () => {
-    const s = controllableStream();
-    const { panel, assistant } = harness({ streamReply: s.streamReply });
-
-    const sending = panel.send("问一个会超时的题");
-    await nextTick();
-    s.emit("已经说了");
+    const sending = panel.send("讲讲 Go 并发");
+    await flushPromises();
+    ctrl.emitDelta("前半段", "2-1");
     await nextTick();
 
     panel.closePanel();
     await nextTick();
 
     expect(assistant.isOpen.value).toBe(false);
-    expect(s.signals[0]?.aborted).toBe(true);
+    expect(ctrl.cancelCalls).toHaveLength(0);
+    expect(ctrl.streamCalls[0]?.signal?.aborted).toBe(false);
 
-    // 迟到的回调（真实世界里的竞态）也不能改已经停止的消息。
-    s.emit("幽灵内容");
+    // 面板关着时流继续推进。
+    ctrl.emitDelta("后半段", "2-2");
+    ctrl.emitDone("2-3");
     await sending;
-    await nextTick();
 
-    expect(panel.messages.value[1].content).toBe("已经说了");
-    expect(panel.pending.value).toBe(false);
-  });
-
-  it("把历史（最近对话）传给流式服务，服务层自己截最近 6 轮", async () => {
-    const { panel, calls } = harness();
-
-    await panel.send("第一问");
-    await nextTick();
-
-    panel.draft.value = "第二问";
-    await panel.send();
-
-    const secondCall = calls[1];
-    expect(secondCall.content).toBe("第二问");
-    expect(secondCall.options.history).toEqual([
-      { role: "user", content: "第一问" },
-      { role: "assistant", content: "先答" },
-    ]);
-  });
-
-  it("面板关掉再打开，历史仍在（关面板不等于清空对话）", async () => {
-    const { panel, assistant } = harness();
-
-    await panel.send("保留我");
-    panel.closePanel();
-    await nextTick();
     panel.openPanel();
-
-    expect(assistant.isOpen.value).toBe(true);
-    expect(panel.messages.value).toHaveLength(2);
+    expect(panel.messages.value[1]?.content).toBe("前半段后半段");
+    expect(panel.messages.value[1]?.stopped).toBeFalsy();
+    dispose();
   });
 
-  it("一键清空：消息清空、进行中的请求被中断", async () => {
-    const s = controllableStream();
-    const { panel } = harness({ streamReply: s.streamReply });
+  it("显式点击停止回答：立即调用 POST /cancel 中止上游，保留已生成内容并标记 stopped", async () => {
+    const ctrl = controllableAgentApi();
+    const { panel, dispose } = harness({ agentApi: ctrl.api });
 
-    const sending = panel.send("正在回答");
-    await nextTick();
-    s.emit("半句");
+    const sending = panel.send("讲个长回答");
+    await flushPromises();
+    ctrl.emitDelta("前半段", "3-1");
     await nextTick();
 
-    panel.clear();
+    await panel.stop();
+    await sending;
+
+    expect(ctrl.cancelCalls).toEqual(["run-1"]);
+    const assistantMsg = panel.messages.value[1];
+    expect(assistantMsg?.content).toBe("前半段");
+    expect(assistantMsg?.stopped).toBe(true);
+    expect(assistantMsg?.streaming).toBe(false);
+    expect(panel.pending.value).toBe(false);
+    dispose();
+  });
+
+  it("空输入不发送；pending 期间阻止并发发送；快捷问句只填输入框不自动发送", async () => {
+    const ctrl = controllableAgentApi();
+    const { panel, dispose } = harness({ agentApi: ctrl.api });
+
+    await panel.send("   ");
+    expect(ctrl.createCalls).toHaveLength(0);
+
+    panel.fillDraft(JELLY_QUICK_QUESTIONS[0]);
+    expect(panel.draft.value).toBe(JELLY_QUICK_QUESTIONS[0]);
+    expect(ctrl.createCalls).toHaveLength(0);
+
+    const sending = panel.send();
+    await flushPromises();
+    expect(panel.canSend.value).toBe(false);
+    await panel.send("并发第二问");
+    expect(ctrl.createCalls).toHaveLength(1);
+
+    ctrl.emitDone();
+    await sending;
+    dispose();
+  });
+});
+
+describe("useJellyPanel · 5 分钟断点续传与超期降级重试", () => {
+  it("刷新页面后 5 分钟内回来：自动凭 activeRun.cursor 重连 /stream 无缝补齐并续播", async () => {
+    const storage = memoryStorage();
+    let nowMs = 1_700_000_000_000;
+
+    // 刷新前：Tab 1 发起提问并收到第一段后离开（pagehide / dispose，不触发 /cancel）。
+    const ctrl1 = controllableAgentApi();
+    const tabBeforeRefresh = harness({
+      storage,
+      agentApi: ctrl1.api,
+      tabId: "tab-old",
+      now: () => nowMs,
+    });
+    const sendPromise = tabBeforeRefresh.panel.send("总结架构");
+    await flushPromises();
+    ctrl1.emitDelta("已收到前半段，", "100-1");
+    await nextTick();
+    tabBeforeRefresh.dispose();
+    await sendPromise.catch(() => {});
+    expect(ctrl1.cancelCalls).toHaveLength(0);
+
+    // 模拟 30 秒后刷新回来（新 tabId，仍在 5 分钟窗口内，且旧 tab 心跳已过期）。
+    nowMs += 30_000;
+    const ctrl2 = controllableAgentApi();
+    const tabAfterRefresh = harness({
+      storage,
+      agentApi: ctrl2.api,
+      tabId: "tab-refreshed",
+      now: () => nowMs,
+    });
+    await flushPromises();
+
+    // 自动按断点游标 100-1 重连！
+    expect(ctrl2.streamCalls).toHaveLength(1);
+    expect(ctrl2.streamCalls[0]).toMatchObject({ runId: "run-1", after: "100-1" });
+
+    ctrl2.emitDelta("补齐后半段。", "100-2");
+    ctrl2.emitDone("100-3");
+    await flushPromises();
+
+    expect(tabAfterRefresh.panel.messages.value[1]?.content).toBe("已收到前半段，补齐后半段。");
+    expect(tabAfterRefresh.panel.messages.value[1]?.streaming).toBe(false);
+    expect(tabAfterRefresh.panel.pending.value).toBe(false);
+    tabAfterRefresh.dispose();
+  });
+
+  it("超过 5 分钟或后端返回过期：保留已落盘内容、给出过期提示并支持一键重试", async () => {
+    const storage = memoryStorage();
+    const nowMs = 1_700_000_500_000;
+    writeJellyChatBucket(
+      storage,
+      "user-1",
+      "global",
+      {
+        rev: 2,
+        updatedAt: nowMs - JELLY_RUN_TTL_MS - 10_000,
+        messages: [
+          { id: "u1", role: "user", content: "解释下 Redis Stream" },
+          {
+            id: "a1",
+            role: "assistant",
+            content: "Redis Stream 是日志型数据结构…",
+            streaming: true,
+            retryPrompt: "解释下 Redis Stream",
+          },
+        ],
+        activeRun: {
+          runId: "run-expired",
+          cursor: "100-1",
+          startedAt: nowMs - JELLY_RUN_TTL_MS - 5_000,
+          assistantMessageId: "a1",
+          ownerTabId: "tab-old",
+          heartbeatAt: nowMs - JELLY_RUN_TTL_MS - 5_000,
+        },
+        executedActionIds: [],
+      },
+      nowMs - JELLY_RUN_TTL_MS - 10_000,
+    );
+
+    const ctrl = controllableAgentApi();
+    const { panel, dispose } = harness({
+      storage,
+      agentApi: ctrl.api,
+      tabId: "tab-new",
+      now: () => nowMs,
+    });
+    await flushPromises();
+
+    // 已经超 5 分钟窗口：不再白连已过期的 run，直接保留已落盘内容并标记 expired。
+    expect(ctrl.streamCalls).toHaveLength(0);
+    expect(panel.messages.value[1]?.content).toBe("Redis Stream 是日志型数据结构…");
+    expect(panel.messages.value[1]?.expired).toBe(true);
+    expect(panel.messages.value[1]?.errorKind).toBe("expired");
+    expect(panel.pending.value).toBe(false);
+
+    // 点击一键重试：用原问题发起全新 Run。
+    const retryPromise = panel.retryExpired("a1");
+    await flushPromises();
+    expect(ctrl.createCalls).toHaveLength(1);
+    expect(ctrl.createCalls[0]?.messages.at(-1)).toEqual({
+      role: "user",
+      content: "解释下 Redis Stream",
+    });
+    ctrl.emitDelta("重试成功回答", "200-1");
+    ctrl.emitDone("200-2");
+    await retryPromise;
+    expect(panel.messages.value.at(-1)?.content).toBe("重试成功回答");
+    dispose();
+  });
+
+  it("服务端返回 404/过期错误时同样保留已生成内容并标记 expired", async () => {
+    const storage = memoryStorage();
+    const nowMs = 1_700_000_100_000;
+    writeJellyChatBucket(
+      storage,
+      "user-1",
+      "global",
+      {
+        rev: 1,
+        updatedAt: nowMs - 20_000,
+        messages: [
+          { id: "u1", role: "user", content: "问一题" },
+          { id: "a1", role: "assistant", content: "半截内容", streaming: true, retryPrompt: "问一题" },
+        ],
+        activeRun: {
+          runId: "run-gone",
+          cursor: "10-1",
+          startedAt: nowMs - 20_000,
+          assistantMessageId: "a1",
+          ownerTabId: "tab-old",
+          heartbeatAt: nowMs - 20_000,
+        },
+        executedActionIds: [],
+      },
+      nowMs - 20_000,
+    );
+
+    const ctrl = controllableAgentApi();
+    const { panel, dispose } = harness({
+      storage,
+      agentApi: ctrl.api,
+      tabId: "tab-resume",
+      now: () => nowMs,
+    });
+    await flushPromises();
+
+    ctrl.failStreamWith(new AgentRunStreamError("expired", "该次对话运行记录不存在或已过期"));
+    await flushPromises();
+
+    expect(panel.messages.value[1]?.content).toBe("半截内容");
+    expect(panel.messages.value[1]?.expired).toBe(true);
+    expect(panel.activeRun.value).toBeNull();
+    dispose();
+  });
+});
+
+describe("useJellyPanel · 多标签页 BroadcastChannel 实时同步与并发输入锁", () => {
+  it("标签页 A 流式吐字实时同步到标签页 B，同时锁住标签页 B 输入防并发覆写", async () => {
+    const storage = memoryStorage();
+    const bus = createMemoryJellySyncBus();
+    const ctrlA = controllableAgentApi();
+    const ctrlB = controllableAgentApi();
+
+    const tabA = harness({
+      storage,
+      syncTransport: bus.createTabTransport(),
+      agentApi: ctrlA.api,
+      tabId: "tab-a",
+    });
+    const tabB = harness({
+      storage,
+      syncTransport: bus.createTabTransport(),
+      agentApi: ctrlB.api,
+      tabId: "tab-b",
+    });
+
+    const sending = tabA.panel.send("双标签页测试");
+    await flushPromises();
+
+    // Tab B 立即看到用户提问、进入远程生成锁定状态，无法并发发送。
+    expect(tabB.panel.messages.value).toHaveLength(2);
+    expect(tabB.panel.remoteGenerating.value).toBe(true);
+    expect(tabB.panel.canSend.value).toBe(false);
+
+    tabB.panel.draft.value = "抢发";
+    await tabB.panel.send();
+    expect(ctrlB.createCalls).toHaveLength(0);
+
+    // Tab A 吐字通过 BroadcastChannel 毫秒同步到 Tab B。
+    ctrlA.emitDelta("同步第一段，", "1-1");
+    await nextTick();
+    expect(tabB.panel.messages.value[1]?.content).toBe("同步第一段，");
+
+    ctrlA.emitDelta("同步第二段。", "1-2");
+    ctrlA.emitDone("1-3");
     await sending;
     await nextTick();
 
-    expect(panel.messages.value).toHaveLength(0);
-    expect(panel.pending.value).toBe(false);
+    // 结束后 Tab B 解锁，内容完全一致。
+    expect(tabB.panel.messages.value[1]?.content).toBe("同步第一段，同步第二段。");
+    expect(tabB.panel.remoteGenerating.value).toBe(false);
+    expect(tabB.panel.pending.value).toBe(false);
+    expect(tabB.panel.canSend.value).toBe(true);
+
+    // Tab B 清空对话，Tab A 同步清空。
+    tabB.panel.clear();
+    expect(tabA.panel.messages.value).toHaveLength(0);
+
+    tabA.dispose();
+    tabB.dispose();
   });
 });
 
-describe("useJellyPanel · 错误分类（超时 / 配额 / 未启用 / 未登录）", () => {
-  it("超时：给出可行动文案，而不是「失败」两个字", async () => {
-    const { panel } = harness({
-      streamReply: async () => {
-        throw new Error("AI 请求超时");
-      },
-    });
+describe("useJellyPanel · 账号/作用域分桶隔离与 LRU 淘汰", () => {
+  it("按「用户 + 作用域」隔离：切文章 / 切账号 / 退出登录立即隔离，不串话", async () => {
+    const storage = memoryStorage();
+    const userId = ref("user-1");
+    const scope = ref<JellyScopeInfo>({ scope: "global" });
 
-    await panel.send("问一下");
+    const { panel, dispose } = harness({ storage, userId, scope });
 
-    const message = panel.messages.value[1];
-    expect(message.errorKind).toBe("timeout");
-    expect(message.content).toBe(JELLY_PANEL_ERROR_TEXTS.timeout);
-    expect(message.content).toContain("稍后");
-  });
+    await panel.send("全站问题");
+    expect(panel.messages.value).toHaveLength(2);
 
-  it("配额：提示今天用完了、何时再来", async () => {
-    const { panel } = harness({
-      streamReply: async () => {
-        throw new Error("今日 AI 配额已用尽");
-      },
-    });
-
-    await panel.send("问一下");
-
-    const message = panel.messages.value[1];
-    expect(message.errorKind).toBe("quota");
-    expect(message.content).toBe(JELLY_PANEL_ERROR_TEXTS.quota);
-    expect(message.content).toContain("配额");
-  });
-
-  it("AI 总闸关闭：不发请求，直接说「还开着小差」", async () => {
-    const { panel, calls } = harness({ aiAvailable: false });
-
-    await panel.send("问一下");
-
-    expect(calls).toHaveLength(0);
-    const message = panel.messages.value[1];
-    expect(message.errorKind).toBe("disabled");
-    expect(message.content).toBe(JELLY_PANEL_ERROR_TEXTS.disabled);
-  });
-
-  it("登录态失效：先引导登录并收起面板，不产生失败消息", async () => {
-    const { panel, assistant, requestLogin } = harness({ loggedIn: false });
-
-    await panel.send("问一下");
-
-    expect(requestLogin).toHaveBeenCalledTimes(1);
-    expect(assistant.close).toHaveBeenCalled();
+    // 切到文章 101 作用域：空会话，不带入全站历史。
+    scope.value = { scope: "article:101", articleId: "101" };
+    await nextTick();
     expect(panel.messages.value).toHaveLength(0);
+    await panel.send("文章 101 问题");
+    expect(panel.messages.value).toHaveLength(2);
+
+    // 切回全站：恢复全站历史。
+    scope.value = { scope: "global" };
+    await nextTick();
+    expect(panel.messages.value[0]?.content).toBe("全站问题");
+
+    // 切换账号到 user-2：立即隔离。
+    userId.value = "user-2";
+    await nextTick();
+    expect(panel.messages.value).toHaveLength(0);
+
+    // 退出登录：内存清空。
+    userId.value = "";
+    await nextTick();
+    expect(panel.messages.value).toHaveLength(0);
+
+    dispose();
   });
 
-  it("没识别出的失败给通用文案（不能把原始错误对象甩给用户）", async () => {
-    const { panel } = harness({
-      streamReply: async () => {
-        throw new Error("socket hang up");
-      },
+  it("单分桶最多保留 20 条消息，文章分桶 LRU 最多保留 15 篇", () => {
+    const storage = memoryStorage();
+
+    // 写入 25 条消息应只保留最后 20 条。
+    const many = Array.from({ length: 25 }, (_, idx) => ({
+      id: `m-${idx}`,
+      role: (idx % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+      content: `msg-${idx}`,
+    }));
+    const saved = writeJellyChatBucket(storage, "u1", "global", {
+      rev: 1,
+      updatedAt: 1,
+      messages: many,
+      activeRun: null,
+      executedActionIds: [],
     });
+    expect(saved.messages).toHaveLength(JELLY_MAX_MESSAGES_PER_SCOPE);
+    expect(saved.messages[0]?.id).toBe("m-5");
 
-    await panel.send("问一下");
-
-    const message = panel.messages.value[1];
-    expect(message.errorKind).toBe("generic");
-    expect(message.content).toBe(JELLY_PANEL_ERROR_TEXTS.generic);
+    // 连续写入 16 篇文章分桶，最早的第 1 篇被 LRU 淘汰。
+    for (let i = 1; i <= JELLY_MAX_ARTICLE_SCOPES + 1; i += 1) {
+      writeJellyChatBucket(storage, "u1", `article:${i}`, {
+        rev: 1,
+        updatedAt: i,
+        messages: [{ id: `u-${i}`, role: "user", content: `q-${i}` }],
+        activeRun: null,
+        executedActionIds: [],
+      });
+    }
+    expect(storage.getItem(jellyChatBucketKey("u1", "article:1"))).toBeNull();
+    expect(storage.getItem(jellyChatBucketKey("u1", "article:2"))).not.toBeNull();
+    expect(storage.getItem(jellyChatBucketKey("u1", "article:16"))).not.toBeNull();
   });
+});
 
-  it("分类函数本身对常见后端文案稳定（单测门禁的独立真值）", () => {
+describe("useJellyPanel · 错误分类与辅助解析", () => {
+  it("超时 / 配额 / 禁用 / 未登录 / 过期分类稳定", () => {
     expect(classifyJellyPanelError(new Error("read timeout")).kind).toBe("timeout");
-    expect(classifyJellyPanelError(new Error("quota exceeded")).kind).toBe("quota");
-    expect(classifyJellyPanelError(new Error("AI 未启用")).kind).toBe("disabled");
-    expect(classifyJellyPanelError(new Error("请先登录后再使用 AI 辅助。")).kind).toBe("auth");
+    expect(classifyJellyPanelError(new Error("今天的 AI 使用次数已用完")).kind).toBe("quota");
+    expect(classifyJellyPanelError(new Error("AI 助手浮窗已关闭")).kind).toBe("disabled");
+    expect(classifyJellyPanelError(new Error("请先登录")).kind).toBe("auth");
+    expect(classifyJellyPanelError(new AgentRunStreamError("expired", "已过期")).kind).toBe("expired");
     expect(classifyJellyPanelError(new Error("boom")).kind).toBe("generic");
-    expect(classifyJellyPanelError("任意非 Error 值").kind).toBe("generic");
-  });
-});
-
-describe("useJellyPanel · 快捷问句与输入区", () => {
-  it("空态给出 4 个可直接点的问句", () => {
-    const { panel } = harness();
-
-    expect(panel.quickQuestions).toHaveLength(4);
-    expect(panel.messages.value).toHaveLength(0);
   });
 
-  it("点击快捷问句 = 把问题填进输入框（不自动发送）", () => {
-    const { panel, calls } = harness();
+  it("未登录发送时引导登录并关闭面板；AI 总闸关闭时不发请求", async () => {
+    const ctrl = controllableAgentApi();
+    const unauthed = harness({ loggedIn: false, agentApi: ctrl.api });
+    await unauthed.panel.send("问一下");
+    expect(unauthed.requestLogin).toHaveBeenCalledTimes(1);
+    expect(unauthed.assistant.close).toHaveBeenCalled();
+    expect(ctrl.createCalls).toHaveLength(0);
+    unauthed.dispose();
 
-    panel.fillDraft(JELLY_QUICK_QUESTIONS[1]);
-
-    expect(panel.draft.value).toBe("这篇长文的核心观点是什么？");
-    expect(calls).toHaveLength(0);
+    const off = harness({ aiAvailable: false, agentApi: ctrl.api });
+    await off.panel.send("问一下");
+    expect(ctrl.createCalls).toHaveLength(0);
+    expect(off.panel.messages.value[1]?.errorKind).toBe("disabled");
+    expect(off.panel.messages.value[1]?.content).toBe(JELLY_PANEL_ERROR_TEXTS.disabled);
+    off.dispose();
   });
 
-  it("Enter 发送、Shift+Enter 换行、输入法组合中的 Enter 不发送", async () => {
-    const { panel, calls } = harness();
+  it("路由作用域解析与 SSE 帧解析准确", () => {
+    expect(resolveJellyScopeFromPath("/article/375326834096607232")).toEqual({
+      scope: "article:375326834096607232",
+      articleId: "375326834096607232",
+    });
+    expect(resolveJellyScopeFromPath("/studio/write")).toEqual({ scope: "global" });
+
+    const parsed = parseAgentSseBlock(
+      'id: 1700000000000-0\nevent: delta\ndata: {"id":"1700000000000-0","type":"delta","data":{"content":"你好"}}',
+    );
+    expect(parsed).toEqual({
+      id: "1700000000000-0",
+      type: "delta",
+      data: { content: "你好" },
+    });
+  });
+
+  it("Enter 发送、Shift+Enter 换行、IME 组合态不发送", async () => {
+    const ctrl = controllableAgentApi();
+    const { panel, dispose } = harness({ agentApi: ctrl.api });
 
     panel.draft.value = "回车发送";
     const prevented = vi.fn();
@@ -367,10 +664,13 @@ describe("useJellyPanel · 快捷问句与输入区", () => {
       preventDefault: prevented,
     } as unknown as KeyboardEvent);
     await flushPromises();
-
     expect(prevented).toHaveBeenCalled();
-    expect(calls).toHaveLength(1);
+    expect(ctrl.createCalls).toHaveLength(1);
 
+    ctrl.emitDone();
+    await flushPromises();
+
+    panel.draft.value = "换行";
     panel.handleComposerKeydown({
       key: "Enter",
       shiftKey: true,
@@ -384,24 +684,7 @@ describe("useJellyPanel · 快捷问句与输入区", () => {
       preventDefault: vi.fn(),
     } as unknown as KeyboardEvent);
     await flushPromises();
-
-    expect(calls).toHaveLength(1);
-  });
-
-  it("canSend：空输入或进行中都不能发", async () => {
-    const s = controllableStream();
-    const { panel } = harness({ streamReply: s.streamReply });
-
-    expect(panel.canSend.value).toBe(false);
-
-    panel.draft.value = "有内容";
-    expect(panel.canSend.value).toBe(true);
-
-    const sending = panel.send();
-    await nextTick();
-    expect(panel.canSend.value).toBe(false);
-
-    s.finish();
-    await sending;
+    expect(ctrl.createCalls).toHaveLength(1);
+    dispose();
   });
 });

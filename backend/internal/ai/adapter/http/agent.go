@@ -1,0 +1,199 @@
+package http
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+
+	"myblogx/internal/ai/agent"
+	"myblogx/internal/apperr"
+	// 供 swag 注解里的 kernel.Envelope / kernel.EmptyData 解析用。
+	"myblogx/internal/kernel"
+	"myblogx/internal/kernel/ctype"
+	"myblogx/internal/platform/http/res"
+	"myblogx/utils/jwts"
+)
+
+// ── 智能体运行态 DTO ────────────────────────────────────────────
+
+// AgentMessage 是前端提交的单条对话消息。
+type AgentMessage struct {
+	Role    string `json:"role" binding:"required,oneof=user assistant" enums:"user,assistant"`
+	Content string `json:"content" binding:"required,max=8000"`
+}
+
+// AgentPageContext 是前端提交的当前页面上下文（供阅读页伴读与导览使用）。
+type AgentPageContext struct {
+	Kind         string    `json:"kind,omitempty" binding:"omitempty,max=32"`
+	ArticleID    *ctype.ID `json:"article_id,omitempty"`
+	SelectedText string    `json:"selected_text,omitempty" binding:"omitempty,max=4000"`
+}
+
+// AgentRunCreateRequest 对应 POST /api/ai/agent/runs。
+type AgentRunCreateRequest struct {
+	Scope       string            `json:"scope" binding:"omitempty,max=64"`
+	Messages    []AgentMessage    `json:"messages" binding:"required,min=1,max=30,dive"`
+	PageContext *AgentPageContext `json:"page_context,omitempty"`
+	IntentHint  string            `json:"intent_hint,omitempty" binding:"omitempty,max=64"`
+}
+
+// AgentRunCreateResponse 返回刚启动的运行态 ID。
+type AgentRunCreateResponse struct {
+	RunID ctype.ID `json:"run_id"`
+}
+
+// AgentRunIDRequest 是路径里的运行态 ID。
+type AgentRunIDRequest struct {
+	ID ctype.ID `uri:"id" binding:"required"`
+}
+
+// ── 智能体运行态接口 ────────────────────────────────────────────
+
+// AgentRunCreate 创建一次智能体后台运行并立即返回 run_id。
+// @Summary 创建智能体对话运行态
+// @Tags ai
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param body body AgentRunCreateRequest true "对话请求体"
+// @Success 200 {object} kernel.Envelope[AgentRunCreateResponse]
+// @Router /ai/agent/runs [post]
+func (h *Handler) AgentRunCreate(c *gin.Context) {
+	if h.runs == nil {
+		res.Fail(apperr.New(apperr.CodeAIConfigMissing), c)
+		return
+	}
+	cr, ok := bindJSON[AgentRunCreateRequest](c)
+	if !ok {
+		return
+	}
+
+	uid := ctype.NewID(userID(c))
+	isAdmin := false
+	if claims := jwts.GetClaimsByGin(c); claims != nil {
+		isAdmin = claims.IsAdmin()
+	}
+
+	msgs := make([]agent.Message, 0, len(cr.Messages))
+	for _, m := range cr.Messages {
+		msgs = append(msgs, agent.Message{
+			Role:    m.Role,
+			Content: m.Content,
+		})
+	}
+	var pageCtx agent.PageContext
+	if cr.PageContext != nil {
+		pageCtx = agent.PageContext{
+			Kind:         cr.PageContext.Kind,
+			ArticleID:    cr.PageContext.ArticleID,
+			SelectedText: cr.PageContext.SelectedText,
+		}
+	}
+
+	runID, err := h.runs.CreateRun(callCtx(c), uid, isAdmin, agent.RunRequest{
+		Scope:       cr.Scope,
+		Messages:    msgs,
+		PageContext: pageCtx,
+		IntentHint:  cr.IntentHint,
+	})
+	if err != nil {
+		res.Fail(err, c)
+		return
+	}
+	res.OkWithData(AgentRunCreateResponse{RunID: runID}, c)
+}
+
+// AgentRunStream 按游标断点续传订阅智能体运行态 SSE 事件流。
+// @Summary 订阅智能体运行态 SSE 事件流
+// @Tags ai
+// @Produce text/event-stream
+// @Security BearerAuth
+// @Param id path string true "运行态 ID"
+// @Param after query string false "断点游标（Redis Stream ID）"
+// @Success 200 {string} string "SSE 事件流"
+// @Router /ai/agent/runs/{id}/stream [get]
+func (h *Handler) AgentRunStream(c *gin.Context) {
+	if h.runs == nil {
+		res.Fail(apperr.New(apperr.CodeAIConfigMissing), c)
+		return
+	}
+	uri, ok := bindURI[AgentRunIDRequest](c)
+	if !ok {
+		return
+	}
+	uid := ctype.NewID(userID(c))
+	after := strings.TrimSpace(c.Query("after"))
+
+	// 在切换 SSE 头之前校验存在性与跨用户归属，非法/过期返回清晰 JSON 错误包。
+	if _, err := h.runs.VerifyAccess(c.Request.Context(), uid, uri.ID); err != nil {
+		res.Fail(err, c)
+		return
+	}
+
+	prepareSSE(c)
+	c.Writer.WriteHeaderNow()
+	c.Writer.Flush()
+
+	err := h.runs.Subscribe(c.Request.Context(), uid, uri.ID, after, func(ev agent.Event) error {
+		return writeAgentSSEEvent(c, ev)
+	})
+	if err != nil {
+		// 流已经建立后再出错，按 error 帧收尾，绝不混写 JSON 响应头。
+		payload, _ := json.Marshal(agent.ErrorPayload{
+			Message: apperr.Message(apperr.CodeCommonServiceFailed),
+		})
+		_ = writeAgentSSEEvent(c, agent.Event{
+			Type: agent.EventError,
+			Data: payload,
+		})
+	}
+}
+
+// AgentRunCancel 主动停止进行中的智能体运行态（立即中止上游 LLM 调用）。
+// @Summary 取消智能体运行态
+// @Tags ai
+// @Produce json
+// @Security BearerAuth
+// @Param id path string true "运行态 ID"
+// @Success 200 {object} kernel.Envelope[kernel.EmptyData]
+// @Router /ai/agent/runs/{id}/cancel [post]
+func (h *Handler) AgentRunCancel(c *gin.Context) {
+	if h.runs == nil {
+		res.Fail(apperr.New(apperr.CodeAIConfigMissing), c)
+		return
+	}
+	uri, ok := bindURI[AgentRunIDRequest](c)
+	if !ok {
+		return
+	}
+	uid := ctype.NewID(userID(c))
+	if err := h.runs.CancelRun(c.Request.Context(), uid, uri.ID); err != nil {
+		res.Fail(err, c)
+		return
+	}
+	res.OkWithData(kernel.EmptyData{}, c)
+}
+
+func writeAgentSSEEvent(c *gin.Context, ev agent.Event) error {
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	if ev.Cursor != "" {
+		if _, err := fmt.Fprintf(c.Writer, "id: %s\n", ev.Cursor); err != nil {
+			return err
+		}
+	}
+	if ev.Type != "" {
+		if _, err := fmt.Fprintf(c.Writer, "event: %s\n", ev.Type); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprintf(c.Writer, "data: %s\n\n", string(raw)); err != nil {
+		return err
+	}
+	c.Writer.Flush()
+	return nil
+}

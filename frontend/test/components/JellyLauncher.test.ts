@@ -170,7 +170,7 @@ describe("JellyLauncher · 渲染", () => {
     wrapper.unmount();
   });
 
-  it("创作区路由下不渲染（shouldRender=false 时整个角色消失）", async () => {
+  it("浮窗开关关闭时不渲染（shouldRender=false 时整个角色消失）", async () => {
     const { api, wrapper } = setup();
     api.shouldRender.value = false;
     await wrapper.vm.$nextTick();

@@ -4,7 +4,7 @@ import { AnimatePresence, Motion } from "motion-v";
 import katexCssUrl from "katex/dist/katex.min.css?url";
 
 import MarkdownRenderSurface from "~/components/common/MarkdownRenderSurface.vue";
-import { useJellyPanel } from "~/composables/useJellyPanel";
+import { JELLY_PANEL_ERROR_TEXTS, JELLY_PANEL_REMOTE_LOCK_TEXT, useJellyPanel } from "~/composables/useJellyPanel";
 import { usePointerSpecular } from "~/composables/usePointerSpecular";
 import type { JellyAssistantApi } from "~/composables/useJellyAssistant";
 import { JELLY_LAUNCHER_SIZE, JELLY_VIEWPORT_MARGIN } from "~/composables/useJellyAssistant";
@@ -39,12 +39,14 @@ const {
   messages,
   draft,
   pending,
+  remoteGenerating,
   canSend,
   showEmptyState,
   quickQuestions,
   send,
   stop,
   clear,
+  retryExpired,
   fillDraft,
   closePanel,
   handleComposerKeydown,
@@ -229,6 +231,18 @@ onBeforeUnmount(() => {
               />
               <span v-if="message.streaming" class="jelly-panel__caret" aria-hidden="true" />
               <span v-if="message.stopped" class="jelly-panel__stopped">已停止</span>
+              <div v-if="message.expired" class="jelly-panel__expired">
+                <span class="jelly-panel__expired-hint">{{ JELLY_PANEL_ERROR_TEXTS.expired }}</span>
+                <button
+                  v-if="message.retryPrompt"
+                  type="button"
+                  class="jelly-panel__retry"
+                  :disabled="pending"
+                  @click="retryExpired(message.id)"
+                >
+                  重试
+                </button>
+              </div>
             </div>
           </article>
         </template>
@@ -250,6 +264,9 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="jelly-panel__composer">
+        <p v-if="remoteGenerating" class="jelly-panel__remote-lock" role="status">
+          {{ JELLY_PANEL_REMOTE_LOCK_TEXT }}
+        </p>
         <textarea
           ref="composerRef"
           v-model="draft"
@@ -258,7 +275,14 @@ onBeforeUnmount(() => {
           name="jelly-ai-draft"
           autocomplete="off"
           aria-label="向 AI 助手提问"
-          :placeholder="isAvailable ? '问点什么…（Enter 发送，Shift + Enter 换行）' : 'AI 还开着小差，暂时不能提问'"
+          :disabled="remoteGenerating"
+          :placeholder="
+            !isAvailable
+              ? 'AI 还开着小差，暂时不能提问'
+              : remoteGenerating
+                ? JELLY_PANEL_REMOTE_LOCK_TEXT
+                : '问点什么…（Enter 发送，Shift + Enter 换行）'
+          "
           @keydown="handleComposerKeydown"
         />
         <div class="jelly-panel__actions">
@@ -450,6 +474,45 @@ onBeforeUnmount(() => {
   color: var(--color-ink-muted);
   font-size: 11px;
   letter-spacing: 0.08em;
+}
+
+.jelly-panel__expired {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--color-line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.jelly-panel__expired-hint {
+  color: var(--color-ink-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.jelly-panel__retry {
+  flex-shrink: 0;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-sm);
+  padding: 4px 10px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.jelly-panel__retry:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.jelly-panel__remote-lock {
+  margin: 0 0 8px;
+  color: var(--color-ink-muted);
+  font-size: 11px;
 }
 
 .jelly-panel__empty {

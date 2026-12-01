@@ -95,6 +95,7 @@ export function defaultAiFixture(): AIRuntimeConfig {
       search_rewrite: 50,
       search_answer: 50,
       moderation: 20,
+      agent_chat: 50,
     },
   }
 }

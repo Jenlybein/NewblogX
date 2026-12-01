@@ -5,6 +5,7 @@ import ArticleFeedItem from "~/components/article/ArticleFeedItem.vue";
 import ChipSelect from "~/components/common/ChipSelect.vue";
 import LoadingSkeleton from "~/components/common/LoadingSkeleton.vue";
 import ProfileEmptyState from "~/components/profile/ProfileEmptyState.vue";
+import { useMotionPreference } from "~/composables/useMotionPreference";
 import { getTagOptions, searchArticles, searchArticlesWithAi } from "~/services/search";
 import { searchUsers, type PublicUserSearchItem } from "~/services/user";
 import {
@@ -80,6 +81,9 @@ const tagModel = computed<string | null>({
   get: () => tagId.value || null,
   set: (value) => {
     tagId.value = typeof value === "string" ? value : "";
+    if (!isAiMode.value && tagId.value !== committedQuery.value.tagId) {
+      handleSearch();
+    }
   },
 });
 const tagChipOptions = computed(() =>
@@ -223,13 +227,18 @@ watch(
 const articles = computed(() => searchPager.currentItems.value);
 const pending = computed(() => searchPager.pending.value);
 const currentSearchPage = computed(() => searchPager.currentPage.value);
+const hasPreviousPage = computed(() => searchPager.hasPreviousPage.value);
+const hasNextPage = computed(() => searchPager.hasNextPage.value);
 const isAiMode = computed(() => mode.value === "ai");
+const hasActiveFilters = computed(
+  () => Boolean(key.value.trim() || (!isAiMode.value && (tagId.value || sort.value !== "1"))),
+);
+const { prefersReducedMotion } = useMotionPreference();
 const searchPlaceholder = computed(() =>
   isAiMode.value
-    ? "直接通过对话形式，输入你想要找怎么样的文章"
+    ? "用自然语言描述你想找的文章主题或问题…"
     : "输入关键字搜索文章标题、摘要或内容…",
 );
-const searchModeToggleLabel = computed(() => (isAiMode.value ? "切换到普通搜索" : "切换到智能搜索"));
 const resultTitle = computed(() => (isAiMode.value ? "智能搜索结果" : "搜索结果"));
 // 空态 / 错误态统一走纯函数（utils/searchState）：文案与"下一步该做什么"只写一处，
 // 页面只负责把 actions 渲染成按钮。
@@ -308,8 +317,8 @@ function buildQuery(targetPage = 1, targetMode: SearchMode = mode.value) {
   };
 }
 
-function handleToggleSearchMode() {
-  const nextMode: SearchMode = isAiMode.value ? "normal" : "ai";
+function handleSelectSearchMode(nextMode: SearchMode) {
+  if (mode.value === nextMode) return;
   page.value = 1;
   if (nextMode === "ai") {
     sort.value = "1";
@@ -322,12 +331,33 @@ function handleToggleSearchMode() {
   });
 }
 
+function handleToggleSearchMode() {
+  handleSelectSearchMode(isAiMode.value ? "normal" : "ai");
+}
+
+function scrollResultsIntoView() {
+  if (typeof document === "undefined") return;
+  const target = document.querySelector<HTMLElement>("[data-search-results]");
+  if (!target) return;
+  if (target.getBoundingClientRect().top < 0) {
+    target.scrollIntoView({
+      behavior: prefersReducedMotion.value ? "auto" : "smooth",
+      block: "start",
+    });
+  }
+}
+
 function handlePageChange(nextPage: number) {
   const targetPage = Math.min(Math.max(nextPage, 1), Math.max(totalPages.value, 1));
   router.push({
     path: "/search",
     query: buildQuery(targetPage),
   });
+  scrollResultsIntoView();
+}
+
+function isPrimaryEmptyAction(action: SearchAction, index: number): boolean {
+  return index === 0 && (action === "retry" || action === "clear-filters");
 }
 
 watch(
@@ -355,64 +385,101 @@ useNoIndexPage();
 <template>
   <div class="page-stack">
     <section class="filter-card">
-      <div class="mb-5">
+      <div class="search-head">
         <h1 class="section-title">搜索文章</h1>
-      </div>
 
-      <div class="space-y-4">
-        <NInput
-          v-model:value="key"
-          class="search-field"
-          name="article-search"
-          autocomplete="off"
-          aria-label="搜索文章关键字"
-          clearable
-          :placeholder="searchPlaceholder"
-          @keydown.enter.prevent="handleSearch"
-        />
-
-        <div v-if="!isAiMode" class="grid gap-4 md:grid-cols-2">
-          <div class="flex items-center">
-            <!-- 标签菜单与"发布文章"里那个 chip 网格是同一个组件：
-                 竖向列表翻着找标签是发布流程里的老痛点，搜索页同理。 -->
-            <ChipSelect
-              v-model="tagModel"
-              :options="tagChipOptions"
-              placeholder="全部标签"
-              data-role="search-tag"
-            />
-          </div>
-
-          <label class="flex items-center">
-            <span class="sr-only">排序方式</span>
-            <select v-model="sort" name="sort" class="search-select" aria-label="排序方式">
-              <option v-for="option in sortOptions" :key="option.value" :value="option.value">
-                {{ option.label }}
-              </option>
-            </select>
-          </label>
-        </div>
-
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <NButton secondary attr-type="button" @click="handleToggleSearchMode">{{ searchModeToggleLabel }}</NButton>
-          <div class="flex items-center gap-3 blueprint-actions">
-            <NButton quaternary attr-type="button" @click="handleReset">重置</NButton>
-            <NButton type="primary" attr-type="button" @click="handleSearch">搜索</NButton>
-          </div>
+        <div class="search-mode-switch" role="group" aria-label="搜索模式">
+          <button
+            type="button"
+            class="search-mode-switch__btn"
+            :class="{ 'is-active': !isAiMode }"
+            :aria-pressed="!isAiMode"
+            data-role="search-mode-normal"
+            @click="handleSelectSearchMode('normal')"
+          >
+            关键词搜索
+          </button>
+          <button
+            type="button"
+            class="search-mode-switch__btn"
+            :class="{ 'is-active': isAiMode }"
+            :aria-pressed="isAiMode"
+            data-role="search-mode-ai"
+            @click="handleSelectSearchMode('ai')"
+          >
+            AI 语义搜索
+          </button>
         </div>
       </div>
+
+      <form role="search" class="space-y-4" @submit.prevent="handleSearch">
+        <div class="search-bar">
+          <NInput
+            v-model:value="key"
+            class="search-field search-bar__input"
+            name="article-search"
+            autocomplete="off"
+            aria-label="搜索文章关键字"
+            clearable
+            :placeholder="searchPlaceholder"
+          />
+          <NButton type="primary" attr-type="submit" class="search-bar__submit">搜索</NButton>
+        </div>
+
+        <div
+          class="search-filters-track"
+          :class="{ 'is-collapsed': isAiMode }"
+          :inert="isAiMode ? true : undefined"
+        >
+          <div class="search-filters-clip">
+            <div class="search-filters-row">
+              <div class="flex items-center">
+                <!-- 标签菜单与"发布文章"里那个 chip 网格是同一个组件：
+                     竖向列表翻着找标签是发布流程里的老痛点，搜索页同理。 -->
+                <ChipSelect
+                  v-model="tagModel"
+                  :options="tagChipOptions"
+                  placeholder="全部标签"
+                  data-role="search-tag"
+                />
+              </div>
+
+              <label class="flex items-center">
+                <span class="sr-only">排序方式</span>
+                <select
+                  v-model="sort"
+                  name="sort"
+                  class="search-select"
+                  aria-label="排序方式"
+                  @change="handleSearch"
+                >
+                  <option v-for="option in sortOptions" :key="option.value" :value="option.value">
+                    {{ option.label }}
+                  </option>
+                </select>
+              </label>
+
+              <button
+                v-if="hasActiveFilters"
+                type="button"
+                class="search-reset-btn"
+                @click="handleReset"
+              >
+                重置筛选
+              </button>
+            </div>
+          </div>
+        </div>
+      </form>
     </section>
 
-    <section class="blueprint-panel">
-      <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div class="eyebrow">Results</div>
-          <h2 class="section-title mt-2">{{ resultTitle }}</h2>
-        </div>
-        <div class="text-sm text-ink-muted">
-          <template v-if="isAiMode">共 {{ totalResults }} 条结果。</template>
+    <section class="blueprint-panel" data-search-results>
+      <div class="mb-5 flex flex-wrap items-baseline justify-between gap-3">
+        <h2 class="section-title">{{ resultTitle }}</h2>
+        <div class="text-sm text-ink-muted tabular-nums" aria-live="polite">
+          <template v-if="isAiMode">共 {{ totalResults }} 条结果</template>
           <template v-else>
-            共 {{ totalResults }} 条结果，每页 9 篇，当前第 {{ currentSearchPage }} / {{ Math.max(totalPages, 1) }} 页
+            共 {{ totalResults }} 条结果 · 第 {{ currentSearchPage }} / {{ Math.max(totalPages, 1) }} 页
           </template>
         </div>
       </div>
@@ -473,7 +540,11 @@ useNoIndexPage();
       <div v-if="pending && !articles.length" class="space-y-4">
         <LoadingSkeleton :rows="3" variant="card" label="搜索结果正在加载" />
       </div>
-      <div v-else-if="articles.length" class="space-y-4">
+      <div
+        v-else-if="articles.length"
+        class="search-results-list space-y-4"
+        :class="{ 'is-updating': pending }"
+      >
         <ArticleFeedItem
           v-for="article in articles"
           :key="article.id"
@@ -491,10 +562,11 @@ useNoIndexPage();
         :hints="emptyState.hints"
       >
         <button
-          v-for="action in emptyActions"
+          v-for="(action, index) in emptyActions"
           :key="action"
           type="button"
-          class="blueprint-tab"
+          class="search-empty-action"
+          :class="{ 'search-empty-action--primary': isPrimaryEmptyAction(action, index) }"
           @click="handleEmptyAction(action)"
         >
           {{ SEARCH_ACTION_LABELS[action] }}
@@ -508,7 +580,7 @@ useNoIndexPage();
             v-for="tag in suggestionTags"
             :key="tag.value"
             type="button"
-            class="blueprint-tab"
+            class="search-suggestion-chip"
             @click="handleSuggestionTag(String(tag.value))"
           >
             {{ tag.label }}
@@ -518,13 +590,13 @@ useNoIndexPage();
 
       <div v-if="showPager" class="mt-6 flex flex-wrap items-center justify-end gap-3 border-t border-line-faint pt-5 text-sm text-ink-muted">
         <div class="flex items-center gap-3 blueprint-actions">
-          <NButton quaternary :disabled="!searchPager.hasPreviousPage" attr-type="button" @click="handlePageChange(currentSearchPage - 1)">
+          <NButton quaternary :disabled="!hasPreviousPage" attr-type="button" @click="handlePageChange(currentSearchPage - 1)">
             上一页
           </NButton>
           <NButton
             type="primary"
             ghost
-            :disabled="!searchPager.hasNextPage || currentSearchPage >= totalPages"
+            :disabled="!hasNextPage || currentSearchPage >= totalPages"
             :loading="pending"
             attr-type="button"
             @click="handlePageChange(currentSearchPage + 1)"
@@ -537,3 +609,235 @@ useNoIndexPage();
     </section>
   </div>
 </template>
+
+<style scoped>
+.search-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.search-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-pill);
+  background: var(--color-bg-subtle);
+}
+
+.search-mode-switch__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.25rem;
+  padding: 0 0.875rem;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-ink-muted);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
+}
+
+.search-mode-switch__btn.is-active {
+  background: var(--color-ink);
+  color: var(--color-on-strong);
+  font-weight: 600;
+}
+
+.search-mode-switch__btn:active {
+  transform: scale(0.97);
+}
+
+.search-mode-switch__btn:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.search-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 0.75rem;
+}
+
+.search-bar__input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.search-bar__submit {
+  flex: 0 0 auto;
+  min-width: 5.5rem;
+  min-height: 2.75rem;
+}
+
+/* 普通 ↔ AI 模式切换：筛选栏平滑收展，避免下方结果区零帧跳变。 */
+.search-filters-track {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows var(--motion-base) var(--motion-ease);
+}
+
+.search-filters-track.is-collapsed {
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--motion-fast) var(--motion-ease);
+}
+
+.search-filters-clip {
+  overflow: hidden;
+  min-height: 0;
+  opacity: 1;
+  transition: opacity var(--motion-fast) var(--motion-ease);
+}
+
+.search-filters-track.is-collapsed .search-filters-clip {
+  opacity: 0;
+}
+
+.search-filters-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 0.75rem 1rem;
+  align-items: center;
+  padding-top: 0.25rem;
+}
+
+.search-reset-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-ink-muted);
+  font-size: 0.8125rem;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease),
+    background-color var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
+}
+
+.search-reset-btn:active {
+  transform: scale(0.97);
+}
+
+.search-reset-btn:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.search-results-list {
+  opacity: 1;
+  transition: opacity var(--motion-fast) var(--motion-ease);
+}
+
+.search-results-list.is-updating {
+  opacity: 0.35;
+}
+
+.search-empty-action,
+.search-suggestion-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  padding: 0 1rem;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    border-color var(--motion-fast) var(--motion-ease),
+    background-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
+}
+
+.search-empty-action--primary {
+  border-color: var(--color-ink);
+  background: var(--color-ink);
+  color: var(--color-on-strong);
+  font-weight: 600;
+}
+
+.search-empty-action:active,
+.search-suggestion-chip:active {
+  transform: scale(0.97);
+}
+
+.search-empty-action:focus-visible,
+.search-suggestion-chip:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .search-mode-switch__btn:not(.is-active):hover {
+    color: var(--color-ink);
+  }
+
+  .search-reset-btn:hover {
+    border-color: var(--color-line-strong);
+    background: var(--color-hover-surface);
+    color: var(--color-ink);
+  }
+
+  .search-empty-action:not(.search-empty-action--primary):hover,
+  .search-suggestion-chip:hover {
+    border-color: var(--color-line-strong);
+    background: var(--color-hover-surface);
+  }
+
+  .search-empty-action--primary:hover {
+    opacity: 0.9;
+  }
+}
+
+@media (max-width: 768px) {
+  .search-bar {
+    flex-direction: column;
+  }
+
+  .search-filters-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .search-mode-switch__btn,
+  .search-filters-track,
+  .search-filters-track.is-collapsed,
+  .search-filters-clip,
+  .search-reset-btn,
+  .search-results-list,
+  .search-empty-action,
+  .search-suggestion-chip {
+    transition: none;
+  }
+
+  .search-mode-switch__btn:active,
+  .search-reset-btn:active,
+  .search-empty-action:active,
+  .search-suggestion-chip:active {
+    transform: none;
+  }
+}
+</style>

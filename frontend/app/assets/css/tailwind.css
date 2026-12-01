@@ -422,11 +422,13 @@
   }
 
   .search-result-tab {
-    @apply inline-flex items-center gap-2 rounded-pill border border-line px-3 py-1.5 text-sm text-ink-muted;
+    @apply inline-flex min-h-11 items-center gap-2 rounded-pill border border-line px-3.5 py-1.5 text-sm text-ink-muted;
   }
 
-  .search-result-tab:hover {
-    @apply border-line-strong text-ink;
+  @media (hover: hover) and (pointer: fine) {
+    .search-result-tab:hover {
+      @apply border-line-strong text-ink;
+    }
   }
 
   .search-result-tab--active {
@@ -447,8 +449,15 @@
     @apply flex items-center gap-3 rounded-field border border-line-faint px-3 py-2.5;
   }
 
-  .search-user-card:hover {
-    @apply border-line bg-subtle;
+  @media (hover: hover) and (pointer: fine) {
+    .search-user-card:hover {
+      @apply border-line bg-subtle;
+    }
+  }
+
+  .search-user-card:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
   }
 
   .search-user-card__avatar {
@@ -825,6 +834,12 @@
 
   .search-select {
     @apply h-12 w-full rounded-field border border-line bg-surface px-3 text-sm text-ink;
+    transition: border-color var(--motion-fast) var(--motion-ease);
+  }
+
+  .search-select:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
   }
 
   /* 空态：结构固定占位（尺寸档位由组件给 min-height 工具类），不会塌成一行字。 */
@@ -4318,6 +4333,7 @@ html {
   .blueprint-tab,
   .soft-tab,
   .search-result-tab,
+  .search-user-card,
   .settings-tabs__tab,
   .message-center-tab,
   .article-action,

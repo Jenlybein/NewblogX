@@ -101,13 +101,88 @@ describe('ReviewBodyPreview：按需拉取 + Markdown 渲染', () => {
     expect(query('[data-role="review-body-empty"]')?.textContent).toContain('正文不可用')
   })
 
-  it('请求失败时给出错误提示，不把弹窗留空', async () => {
-    getReviewTaskContent.mockRejectedValue(new Error('网络断了'))
+  it('请求失败时给出错误提示，不把弹窗留空，且可点击重试恢复正文', async () => {
+    getReviewTaskContent
+      .mockRejectedValueOnce(new Error('网络断了'))
+      .mockResolvedValueOnce({ content: '重试后的正文' })
     const wrapper = mountBody({ taskId: 't1' })
 
     await wrapper.get('[data-role="review-body-open"]').trigger('click')
     await flushPromises()
 
     expect(query('[data-role="review-body-error"]')?.textContent).toContain('正文加载失败')
+    const retryBtn = query('[data-role="review-body-retry"]') as HTMLButtonElement | null
+    expect(retryBtn).not.toBeNull()
+
+    retryBtn!.click()
+    await flushPromises()
+
+    expect(getReviewTaskContent).toHaveBeenCalledTimes(2)
+    expect(query('[data-role="review-body-content"]')?.textContent).toContain('重试后的正文')
+  })
+
+  it('受控抽屉模式展示评分与风险明细，并在底部直达通过 / 驳回 / 退回草稿动作', async () => {
+    getReviewTaskContent.mockResolvedValue({ content: '## 章节一\n\n正文内容' })
+    const task = {
+      id: 't-drawer-1',
+      article_id: 'art-1',
+      article_title: '测试审核文章',
+      author_name: '作者甲',
+      source: 'create',
+      status: 'pending',
+      created_at: '2026-11-28T10:00:00Z',
+      quality_score: 48,
+      quality_pass_score: 52,
+      risk_level: 'medium',
+      risk_labels: ['low_score'],
+      compliance: {
+        verdict: 'suspect' as const,
+        reasons: ['疑似营销引流'],
+        categories: ['spam'],
+        checked_at: '',
+        model_name: 'qwen',
+        prompt_version: 'v1',
+        risk_level: 2,
+      },
+      approve_note: '',
+      author_id: 'u1',
+      publish_status: 2 as const,
+      reason: '',
+      reason_code: 'other' as const,
+      reviewed_at: '',
+      reviewed_by: '',
+    }
+
+    const wrapper = mount(ReviewBodyPreview, {
+      props: {
+        show: true,
+        showTrigger: false,
+        task,
+        scoreEnabled: true,
+        aiComplianceEnabled: true,
+      },
+      attachTo: document.body,
+    })
+    await flushPromises()
+
+    expect(getReviewTaskContent).toHaveBeenCalledWith('t-drawer-1')
+    expect(query('[data-role="review-drawer-summary"]')?.textContent).toContain('48')
+    expect(query('[data-role="review-drawer-summary"]')?.textContent).toContain('52')
+    expect(query('[data-role="review-drawer-summary"]')?.textContent).toContain('疑似营销引流')
+
+    const approveBtn = query('[data-role="review-drawer-approve"]') as HTMLButtonElement | null
+    const rejectBtn = query('[data-role="review-drawer-reject"]') as HTMLButtonElement | null
+    const demoteBtn = query('[data-role="review-drawer-demote"]') as HTMLButtonElement | null
+    expect(approveBtn).not.toBeNull()
+    expect(rejectBtn).not.toBeNull()
+    expect(demoteBtn).not.toBeNull()
+
+    approveBtn!.click()
+    rejectBtn!.click()
+    demoteBtn!.click()
+
+    expect(wrapper.emitted('approve')?.[0]).toEqual([task])
+    expect(wrapper.emitted('reject')?.[0]).toEqual([task])
+    expect(wrapper.emitted('demote')?.[0]).toEqual([task])
   })
 })

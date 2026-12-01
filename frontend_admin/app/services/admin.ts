@@ -175,8 +175,8 @@ export function getArticleReviewReasons() {
     .then(res => res.list ?? [])
 }
 
-export function getAdminUsers() {
-  return api().request<UserListResponseData>('/users/admin/list')
+export function getAdminUsers(query?: { page?: number; limit?: number; key?: string }) {
+  return api().request<UserListResponseData>('/users/admin/list', { query })
 }
 
 export function createAdminUser(payload: { username: string; password: string; nickname?: string | null; email?: string | null }) {
@@ -513,7 +513,7 @@ export function probeImageStyles(object_key?: string) {
   })
 }
 
-export function getGlobalNotifications(query: { type: 1 | 2; page?: number; limit?: number }) {
+export function getGlobalNotifications(query: { type: 1 | 2; page?: number; limit?: number; key?: string }) {
   return api().request<HasMoreList<GlobalNotifListItem>>('/global_notif', { query })
 }
 

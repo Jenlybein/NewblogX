@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 
@@ -17,7 +16,6 @@ import (
 	"myblogx/internal/platform/config"
 	"myblogx/internal/platform/llm"
 
-	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
@@ -47,9 +45,7 @@ const (
 )
 
 // ModelFactory 抽象获取并发安全 ToolCallingChatModel 的窄端口（生产接 llm.SharedFactory()）。
-type ModelFactory interface {
-	ToolCallingChatModel(ctx context.Context, spec llm.ProviderSpec) (model.ToolCallingChatModel, error)
-}
+type ModelFactory = llm.ToolModelSource
 
 // CompanionPromptBuilder 是阅读页伴读提示词装配扩展点（供 T3 伴读 PromptBuilder 零改动接入；
 // 为 nil 时使用内置的严格 KV Cache 前缀与防注入伴读装配）。
@@ -196,7 +192,8 @@ func (r *GraphRunner) routeIntent(ctx context.Context, st *graphState) (*graphSt
 
 	hasArticle := hasArticleContext(st.req.PageContext)
 	canCompanion := agentCfg.CompanionEnabled && hasArticle && r.toolkit != nil
-	canExplore := agentCfg.ExploreEnabled && ((r.toolkit != nil && len(agentCfg.EnabledTools) > 0) || agentCfg.ClientActionsEnabled)
+	hasActions := agentCfg.ClientActionsEnabled && len(agentCfg.EnabledClientActions) > 0
+	canExplore := agentCfg.ExploreEnabled && ((r.toolkit != nil && len(agentCfg.EnabledTools) > 0) || hasActions)
 	canHelp := agentCfg.FAQEnabled
 
 	// 第 1 层：零成本规则短路（快捷芯片 intent_hint / 阅读页划词或强指代）
@@ -275,7 +272,7 @@ func (r *GraphRunner) classifyIntentWithRouter(
 		schema.UserMessage(pageInfo + "\n用户问题：" + truncateRunes(userQuery, 600)),
 	}
 
-	resp, usage, genErr := r.generateWithFallback(routerCtx, route, nil, msgs)
+	resp, usage, genErr := llm.GenerateWithToolsAndFallback(routerCtx, r.models, route.Primary, route.Fallback, nil, msgs)
 	ai.ReportCall(routerCtx, usage, genErr, false)
 	if genErr != nil || resp == nil {
 		return IntentDirect
@@ -311,9 +308,9 @@ func (r *GraphRunner) runCompanionBranch(ctx context.Context, st *graphState) (*
 		msgs = buildKVOrderedMessages(systemPrompt, articleBlock, st.req.Messages, st.req.PageContext.SelectedText, st.aiConf.MaxInputChars)
 	}
 
-	// 开启前端动作时，仅挂载白名单前端动作工具（滚章节/切主题/写操作确认卡等），绝不泄露站内探索只读工具。
-	if st.aiConf.Agent.ClientActionsEnabled {
-		actionTools, actionInfos, buildErr := BuildClientActionTools(st.emit, nil)
+	// 开启前端动作时，仅挂载管理员白名单内允许的前端动作工具（滚章节/切主题/写操作确认卡等），绝不泄露站内探索只读工具。
+	if st.aiConf.Agent.ClientActionsEnabled && len(st.aiConf.Agent.EnabledClientActions) > 0 {
+		actionTools, actionInfos, buildErr := BuildClientActionToolsSubset(st.emit, nil, st.aiConf.Agent.EnabledClientActions)
 		if buildErr != nil {
 			return st, buildErr
 		}
@@ -340,9 +337,9 @@ func (r *GraphRunner) runExploreBranch(ctx context.Context, st *graphState) (*gr
 
 	var actionTools []tool.BaseTool
 	var actionInfos []*schema.ToolInfo
-	if st.aiConf.Agent.ClientActionsEnabled {
+	if st.aiConf.Agent.ClientActionsEnabled && len(st.aiConf.Agent.EnabledClientActions) > 0 {
 		var err error
-		actionTools, actionInfos, err = BuildClientActionTools(st.emit, nil)
+		actionTools, actionInfos, err = BuildClientActionToolsSubset(st.emit, nil, st.aiConf.Agent.EnabledClientActions)
 		if err != nil {
 			return st, err
 		}
@@ -355,7 +352,7 @@ func (r *GraphRunner) runExploreBranch(ctx context.Context, st *graphState) (*gr
 
 	exploreSystem := st.systemBase + "\n\n你处于站内导览模式，可以调用已挂载的只读工具查询本站公开文章、大纲、作者、合集/项目、标签与热门内容。" +
 		"请基于工具返回的真实数据作答并附带站内链接，切勿编造不存在的文章 ID 或作者；若某次查询无结果，可根据工具提示换用更宽泛的关键词重试。"
-	if st.aiConf.Agent.ClientActionsEnabled {
+	if len(actionTools) > 0 {
 		exploreSystem += "当用户明确要求跳转站内页面、切换主题、打开登录弹窗，或希望点赞/收藏/关注/按大纲新建草稿时，可调用对应的白名单前端动作工具；写操作只会生成确认卡片等待用户点击确认。"
 	}
 
@@ -388,23 +385,31 @@ func (r *GraphRunner) runToolLoop(
 		if ctxErr := callCtx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		resp, usage, genErr := r.generateWithFallback(callCtx, route, toolInfos, messages)
-		ai.ReportCall(callCtx, usage, genErr, false)
-		if genErr != nil {
-			return genErr
+		// 通过平台层流式网关增量吐字：若本轮未触发工具调用，文本分片已实时送达前端（真流式）；
+		// 若触发了工具调用，自动拼装完整 ToolCalls 并进入有界 ToolsNode 执行循环。
+		resp, usage, streamErr := llm.StreamWithToolsAndFallback(
+			callCtx,
+			r.models,
+			route.Primary,
+			route.Fallback,
+			toolInfos,
+			messages,
+			func(chunk string) error {
+				return st.emit.EmitDelta(callCtx, chunk)
+			},
+		)
+		ai.ReportCall(callCtx, usage, streamErr, true)
+		if streamErr != nil {
+			return streamErr
 		}
 		if resp == nil {
 			return apperr.New(apperr.CodeAIEmptyResponse)
 		}
 
-		// 模型已给出最终回答（无需继续调用工具）
+		// 模型已给出最终回答（无需继续调用工具；文本分片已在上方流式回调中实时发射）
 		if len(resp.ToolCalls) == 0 {
-			content := strings.TrimSpace(resp.Content)
-			if content == "" {
+			if strings.TrimSpace(resp.Content) == "" {
 				return apperr.New(apperr.CodeAIEmptyResponse)
-			}
-			if emitErr := st.emit.EmitDelta(callCtx, resp.Content); emitErr != nil {
-				return emitErr
 			}
 			return nil
 		}
@@ -521,12 +526,15 @@ func (r *GraphRunner) runHelpBranch(ctx context.Context, st *graphState) (*graph
 	}
 	msgs := buildKVOrderedMessages(helpSystem, faqBlock, st.req.Messages, "", st.aiConf.MaxInputChars)
 	if st.aiConf.Agent.ClientActionsEnabled {
-		actionTools, actionInfos, err := BuildClientActionToolsSubset(st.emit, nil, HelpClientActionNames())
-		if err != nil {
-			return st, err
-		}
-		if len(actionTools) > 0 {
-			return st, r.runToolLoop(ctx, st, ai.SceneAgentChat, msgs, actionTools, actionInfos)
+		allowed := IntersectClientActions(HelpClientActionNames(), st.aiConf.Agent.EnabledClientActions)
+		if len(allowed) > 0 {
+			actionTools, actionInfos, err := BuildClientActionToolsSubset(st.emit, nil, allowed)
+			if err != nil {
+				return st, err
+			}
+			if len(actionTools) > 0 {
+				return st, r.runToolLoop(ctx, st, ai.SceneAgentChat, msgs, actionTools, actionInfos)
+			}
 		}
 	}
 	return st, r.streamAnswer(ctx, st, msgs)
@@ -539,7 +547,7 @@ func (r *GraphRunner) runDirectBranch(ctx context.Context, st *graphState) (*gra
 	return st, r.streamAnswer(ctx, st, msgs)
 }
 
-// ── 底层模型调用（支持主/备降级 + 用量上报 + 不重复扣额度） ───────────────
+// ── 底层模型调用（统一走 platform/llm 重试与主/备降级网关 + 用量上报） ────
 
 func (r *GraphRunner) streamAnswer(ctx context.Context, st *graphState, messages []*schema.Message) error {
 	scene := ai.SceneAgentChat
@@ -551,127 +559,22 @@ func (r *GraphRunner) streamAnswer(ctx context.Context, st *graphState, messages
 		return err
 	}
 	callCtx := ai.WithCallMeta(withPromptVersion(ctx, st.promptVersion), ai.CallMeta{Scene: scene})
-	usage, streamErr := r.streamWithFallback(callCtx, route, messages, st.emit)
+	resp, usage, streamErr := llm.StreamWithToolsAndFallback(
+		callCtx,
+		r.models,
+		route.Primary,
+		route.Fallback,
+		nil,
+		messages,
+		func(chunk string) error {
+			return st.emit.EmitDelta(callCtx, chunk)
+		},
+	)
+	if streamErr == nil && (resp == nil || strings.TrimSpace(resp.Content) == "") {
+		streamErr = apperr.New(apperr.CodeAIEmptyResponse)
+	}
 	ai.ReportCall(callCtx, usage, streamErr, true)
 	return streamErr
-}
-
-func (r *GraphRunner) generateWithFallback(
-	ctx context.Context,
-	route ai.RouteSpec,
-	toolInfos []*schema.ToolInfo,
-	messages []*schema.Message,
-) (*schema.Message, llm.CallUsage, error) {
-	started := time.Now()
-	resp, usage, err := r.generateOnce(ctx, route.Primary, toolInfos, messages)
-	if err == nil || route.Fallback == nil || ctx.Err() != nil {
-		usage.Duration = time.Since(started)
-		return resp, usage, err
-	}
-
-	fbResp, fbUsage, fbErr := r.generateOnce(ctx, *route.Fallback, toolInfos, messages)
-	fbUsage.Attempts += usage.Attempts
-	fbUsage.Duration = time.Since(started)
-	return fbResp, fbUsage, fbErr
-}
-
-func (r *GraphRunner) generateOnce(
-	ctx context.Context,
-	spec llm.ProviderSpec,
-	toolInfos []*schema.ToolInfo,
-	messages []*schema.Message,
-) (*schema.Message, llm.CallUsage, error) {
-	usage := llm.CallUsage{Model: spec.Model, Vendor: spec.Vendor}
-	cm, err := r.models.ToolCallingChatModel(ctx, spec)
-	if err != nil {
-		return nil, usage, err
-	}
-	if len(toolInfos) > 0 {
-		cm, err = cm.WithTools(toolInfos)
-		if err != nil {
-			return nil, usage, err
-		}
-	}
-	usage.Attempts = 1
-	resp, err := cm.Generate(ctx, messages)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, usage, ctx.Err()
-		}
-		return nil, usage, err
-	}
-	usage.MergeMessage(resp)
-	return resp, usage, nil
-}
-
-func (r *GraphRunner) streamWithFallback(
-	ctx context.Context,
-	route ai.RouteSpec,
-	messages []*schema.Message,
-	emit Emitter,
-) (llm.CallUsage, error) {
-	started := time.Now()
-	emittedAny, usage, err := r.streamOnce(ctx, route.Primary, messages, emit)
-	if err == nil || emittedAny || route.Fallback == nil || ctx.Err() != nil {
-		usage.Duration = time.Since(started)
-		return usage, err
-	}
-
-	prevAttempts := usage.Attempts
-	_, fbUsage, fbErr := r.streamOnce(ctx, *route.Fallback, messages, emit)
-	fbUsage.Attempts += prevAttempts
-	fbUsage.Duration = time.Since(started)
-	return fbUsage, fbErr
-}
-
-func (r *GraphRunner) streamOnce(
-	ctx context.Context,
-	spec llm.ProviderSpec,
-	messages []*schema.Message,
-	emit Emitter,
-) (bool, llm.CallUsage, error) {
-	usage := llm.CallUsage{Model: spec.Model, Vendor: spec.Vendor}
-	cm, err := r.models.ToolCallingChatModel(ctx, spec)
-	if err != nil {
-		return false, usage, err
-	}
-	usage.Attempts = 1
-	sr, err := cm.Stream(ctx, messages)
-	if err != nil {
-		if ctx.Err() != nil {
-			return false, usage, ctx.Err()
-		}
-		return false, usage, err
-	}
-	defer sr.Close()
-
-	var emittedAny bool
-	for {
-		chunk, recvErr := sr.Recv()
-		if errors.Is(recvErr, io.EOF) {
-			if !emittedAny {
-				return false, usage, apperr.New(apperr.CodeAIEmptyResponse)
-			}
-			return true, usage, nil
-		}
-		if recvErr != nil {
-			if ctx.Err() != nil {
-				return emittedAny, usage, ctx.Err()
-			}
-			return emittedAny, usage, recvErr
-		}
-		if chunk == nil {
-			continue
-		}
-		usage.MergeMessage(chunk)
-		if chunk.Content == "" {
-			continue
-		}
-		emittedAny = true
-		if emitErr := emit.EmitDelta(ctx, chunk.Content); emitErr != nil {
-			return emittedAny, usage, emitErr
-		}
-	}
 }
 
 // ── 辅助函数：规则短路 / JSON 解析 / KV Cache 严格前缀装配 ────────────────
@@ -691,7 +594,7 @@ func hasArticleContext(pc PageContext) bool {
 func parseIntentHint(raw string) (Intent, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "article_companion", "companion", "summarize_article", "article_summary",
-		"explain_selection", "article_outline", "article_qa", "article_key_points":
+		"explain_selection", "article_outline", "article_qa", "article_key_points", "article_quiz":
 		return IntentArticleCompanion, true
 	case "site_explore", "explore":
 		return IntentSiteExplore, true
@@ -792,43 +695,22 @@ func latestUserMessage(msgs []Message) string {
 }
 
 func formatArticleContextBlock(art *tools.PublicArticle) string {
-	var b strings.Builder
-	b.WriteString("<article_context>\n")
-	b.WriteString("标题：")
-	b.WriteString(art.Title)
-	b.WriteByte('\n')
-	if art.AuthorName != "" {
-		b.WriteString("作者：")
-		b.WriteString(art.AuthorName)
-		b.WriteByte('\n')
+	if art == nil {
+		return ""
 	}
-	if art.URL != "" {
-		b.WriteString("站内链接：")
-		b.WriteString(art.URL)
-		b.WriteByte('\n')
-	}
-	if art.Abstract != "" {
-		b.WriteString("摘要：")
-		b.WriteString(art.Abstract)
-		b.WriteByte('\n')
-	}
-	if headings := tools.ExtractMarkdownHeadings(art.Content); len(headings) > 0 {
-		b.WriteString("章节大纲：\n")
-		for _, h := range headings {
-			b.WriteString(fmt.Sprintf("- H%d %s (id=%s)\n", h.Level, h.Title, h.ID))
-		}
-	}
-	b.WriteString("正文：\n")
-	b.WriteString(truncateRunes(art.Content, maxCompanionArticleLen))
-	b.WriteString("\n</article_context>")
-	return b.String()
+	return FormatArticleContextBlock(&PublicArticle{
+		ID:        art.ID,
+		Title:     art.Title,
+		Abstract:  art.Abstract,
+		Content:   art.Content,
+		Author:    art.AuthorName,
+		Tags:      art.Tags,
+		ViewCount: art.ViewCount,
+	}, maxCompanionArticleLen)
 }
 
-// buildKVOrderedMessages 严格遵守 KV Cache 字节级稳定前缀顺序：
-//  1. 静态 System prompt（不含时间戳/UUID）
-//  2. 稳定资料区（<article_context> 或 <site_faq>，合并进 System 尾段保持前面字节稳定）
-//  3. 历史对话（只增不改，超预算时从头部丢弃整轮）
-//  4. 本轮最新用户提问（可选划词片段仅追加在此处，绝不破坏前面缓存前缀）
+// buildKVOrderedMessages 复用 PromptBuilder 的单一 KV Cache 装配实现：
+// 严格按「静态 System → 稳定资料区 → 整对问答滑窗历史 → 本轮最新提问（含可选划词）」排列。
 func buildKVOrderedMessages(
 	systemPrompt string,
 	referenceBlock string,
@@ -836,53 +718,26 @@ func buildKVOrderedMessages(
 	selectedText string,
 	maxInputChars int,
 ) []*schema.Message {
-	budget := maxInputChars
-	if budget <= 0 || budget > defaultMaxInputChars {
-		budget = defaultMaxInputChars
-	}
-
-	fullSystem := strings.TrimSpace(systemPrompt)
-	if ref := strings.TrimSpace(referenceBlock); ref != "" {
-		fullSystem = fullSystem + "\n\n" + ref
-	}
-
-	trimmed := history
-	if len(trimmed) > maxHistoryMessages {
-		trimmed = trimmed[len(trimmed)-maxHistoryMessages:]
-	}
-
-	kept := make([]*schema.Message, 0, len(trimmed))
-	used := 0
-	for i := len(trimmed) - 1; i >= 0; i-- {
-		msg := trimmed[i]
-		content := msg.Content
-		if i == len(trimmed)-1 && strings.TrimSpace(selectedText) != "" && strings.EqualFold(msg.Role, "user") {
-			content = content + "\n\n<selected_text>\n" + truncateRunes(strings.TrimSpace(selectedText), 2000) + "\n</selected_text>"
+	built := NewPromptBuilder().Build(PromptInput{
+		SystemPrompt:       systemPrompt,
+		ReferenceBlock:     referenceBlock,
+		Messages:           history,
+		SelectedText:       selectedText,
+		HistoryMaxRunes:    maxInputChars,
+		MaxHistoryMessages: maxHistoryMessages,
+	})
+	out := make([]*schema.Message, 0, len(built.Messages))
+	for _, msg := range built.Messages {
+		switch strings.ToLower(strings.TrimSpace(msg.Role)) {
+		case "system":
+			out = append(out, schema.SystemMessage(msg.Content))
+		case "assistant":
+			out = append(out, schema.AssistantMessage(msg.Content, nil))
+		default:
+			out = append(out, schema.UserMessage(msg.Content))
 		}
-		runes := []rune(content)
-		if used+len(runes) > budget {
-			if len(kept) == 0 {
-				kept = append(kept, toEinoMessage(msg.Role, string(runes[:budget])))
-			}
-			break
-		}
-		used += len(runes)
-		kept = append(kept, toEinoMessage(msg.Role, content))
-	}
-
-	out := make([]*schema.Message, 0, len(kept)+1)
-	out = append(out, schema.SystemMessage(fullSystem))
-	for i := len(kept) - 1; i >= 0; i-- {
-		out = append(out, kept[i])
 	}
 	return out
-}
-
-func toEinoMessage(role, content string) *schema.Message {
-	if strings.EqualFold(strings.TrimSpace(role), "assistant") {
-		return schema.AssistantMessage(content, nil)
-	}
-	return schema.UserMessage(content)
 }
 
 func truncateRunes(s string, max int) string {

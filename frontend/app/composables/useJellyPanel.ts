@@ -15,13 +15,14 @@ import {
   type AiConversationMessage,
   type StreamAgentRunOptions,
 } from "~/services/ai";
-import { errorMessage } from "~/utils/errorMessage";
+import { ApiBusinessError, ApiTimeoutError } from "~/services/http/errors";
 import {
   JELLY_PERSIST_THROTTLE_MS,
   JELLY_TAB_HEARTBEAT_INTERVAL_MS,
   JELLY_TAB_HEARTBEAT_TTL_MS,
   cloneJellyActionCard,
   cloneJellyPersistedMessage,
+  compareJellyStreamCursor,
   createBrowserJellySyncTransport,
   generateJellyTabId,
   isRemoteRunLockFresh,
@@ -89,32 +90,119 @@ export interface JellySendOptions {
   selectedText?: string;
 }
 
-const TIMEOUT_HINTS = ["超时", "timeout", "timed out", "504", "deadline"] as const;
-const QUOTA_HINTS = ["配额", "quota", "次数", "限流", "429", "rate limit", "rate_limit", "exceeded"] as const;
-const DISABLED_HINTS = ["未启用", "未开启", "关闭了 ai", "ai 已关闭", "ai已关闭", "浮窗已关闭", "disabled", "not enabled"] as const;
-const AUTH_HINTS = ["请先登录", "未登录", "登录过期", "401", "403", "unauthorized", "session expired"] as const;
-const EXPIRED_HINTS = ["已过期", "不存在", "expired", "404"] as const;
-const ARTICLE_UNAVAILABLE_HINTS = ["未公开发布", "暂不支持伴读", "article_unavailable"] as const;
+function extractStructuredErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  if (error instanceof AgentRunStreamError) {
+    return error.errorCode?.trim() || undefined;
+  }
+  if (error instanceof ApiBusinessError) {
+    if (error.errorCode?.trim()) {
+      return error.errorCode.trim();
+    }
+    const data = error.data;
+    if (data && typeof data === "object" && !Array.isArray(data)) {
+      const code = (data as Record<string, unknown>).error_code;
+      if (typeof code === "string" && code.trim()) {
+        return code.trim();
+      }
+    }
+    return undefined;
+  }
+  const candidate = error as Record<string, unknown>;
+  for (const key of ["errorCode", "error_code", "code"] as const) {
+    const val = candidate[key];
+    if (typeof val === "string" && val.trim()) {
+      return val.trim();
+    }
+  }
+  return undefined;
+}
 
-/** 把后端/网络错误归到可行动文案之一（纯函数，便于单测独立验证）。 */
+function extractNumericStatus(error: unknown): { code?: number; status?: number } {
+  if (!error || typeof error !== "object") return {};
+  const candidate = error as Record<string, unknown>;
+  const code = typeof candidate.code === "number" ? candidate.code : undefined;
+  const status =
+    typeof candidate.statusCode === "number"
+      ? candidate.statusCode
+      : typeof candidate.status === "number"
+        ? candidate.status
+        : undefined;
+  return { code, status };
+}
+
+/**
+ * 把后端/网络错误按结构化错误码（apperr code / 协议码 1003 / HTTP 状态码）归到可行动文案之一。
+ *
+ * 绝不按中文文案子串分支，避免后端措辞调整导致前端状态机悄悄失灵。
+ */
 export function classifyJellyPanelError(error: unknown): { kind: JellyPanelErrorKind; text: string } {
+  const errorCode = extractStructuredErrorCode(error);
+  if (errorCode) {
+    if (errorCode === "ai.article_unavailable") {
+      return { kind: "generic", text: "当前文章未公开发布或不可见，暂不支持伴读。" };
+    }
+    if (
+      errorCode === "ai.disabled" ||
+      errorCode === "ai.service_off" ||
+      errorCode === "ai.agent_disabled"
+    ) {
+      return { kind: "disabled", text: JELLY_PANEL_ERROR_TEXTS.disabled };
+    }
+    if (errorCode === "ai.daily_limit_exceeded") {
+      return { kind: "quota", text: JELLY_PANEL_ERROR_TEXTS.quota };
+    }
+    if (errorCode === "ai.timeout") {
+      return { kind: "timeout", text: JELLY_PANEL_ERROR_TEXTS.timeout };
+    }
+    if (errorCode === "ai.run_not_found" || errorCode === "ai.run_expired") {
+      return { kind: "expired", text: JELLY_PANEL_ERROR_TEXTS.expired };
+    }
+    if (errorCode === "ai.run_busy" || errorCode === "ai.run_in_progress") {
+      return { kind: "generic", text: "您已有一个回答正在生成中，请稍候或先停止当前回答。" };
+    }
+    if (errorCode === "ai.run_capacity_full" || errorCode === "ai.server_busy") {
+      return { kind: "generic", text: "当前使用人数较多，请稍后再试。" };
+    }
+    if (errorCode === "ai.run_forbidden") {
+      return { kind: "generic", text: "无权访问该对话运行记录。" };
+    }
+    if (errorCode.startsWith("auth.")) {
+      return { kind: "auth", text: JELLY_PANEL_ERROR_TEXTS.auth };
+    }
+  }
+
   if (error instanceof AgentRunStreamError) {
     if (error.kind === "expired") return { kind: "expired", text: JELLY_PANEL_ERROR_TEXTS.expired };
     if (error.kind === "auth") return { kind: "auth", text: JELLY_PANEL_ERROR_TEXTS.auth };
+    if (error.kind === "quota") return { kind: "quota", text: JELLY_PANEL_ERROR_TEXTS.quota };
+    if (error.kind === "timeout") return { kind: "timeout", text: JELLY_PANEL_ERROR_TEXTS.timeout };
+    if (error.kind === "disabled") return { kind: "disabled", text: JELLY_PANEL_ERROR_TEXTS.disabled };
+    if (error.kind === "forbidden") return { kind: "generic", text: "无权访问该对话运行记录。" };
   }
 
-  const raw = errorMessage(error, typeof error === "string" ? error : "");
-  const normalized = raw.toLowerCase();
-  const has = (hints: readonly string[]) => hints.some((hint) => normalized.includes(hint));
-
-  if (has(ARTICLE_UNAVAILABLE_HINTS)) {
-    return { kind: "generic", text: "当前文章未公开发布或不可见，暂不支持伴读。" };
+  if (error instanceof ApiTimeoutError) {
+    return { kind: "timeout", text: JELLY_PANEL_ERROR_TEXTS.timeout };
   }
-  if (has(DISABLED_HINTS)) return { kind: "disabled", text: JELLY_PANEL_ERROR_TEXTS.disabled };
-  if (has(AUTH_HINTS)) return { kind: "auth", text: JELLY_PANEL_ERROR_TEXTS.auth };
-  if (has(EXPIRED_HINTS)) return { kind: "expired", text: JELLY_PANEL_ERROR_TEXTS.expired };
-  if (has(TIMEOUT_HINTS)) return { kind: "timeout", text: JELLY_PANEL_ERROR_TEXTS.timeout };
-  if (has(QUOTA_HINTS)) return { kind: "quota", text: JELLY_PANEL_ERROR_TEXTS.quota };
+
+  if (error instanceof Error && error.name === "TimeoutError") {
+    return { kind: "timeout", text: JELLY_PANEL_ERROR_TEXTS.timeout };
+  }
+
+  const { code, status } = extractNumericStatus(error);
+  if (code === 1003 || status === 401) {
+    return { kind: "auth", text: JELLY_PANEL_ERROR_TEXTS.auth };
+  }
+  if (status === 404 || status === 410) {
+    return { kind: "expired", text: JELLY_PANEL_ERROR_TEXTS.expired };
+  }
+  if (status === 429) {
+    return { kind: "quota", text: JELLY_PANEL_ERROR_TEXTS.quota };
+  }
+  if (status === 504) {
+    return { kind: "timeout", text: JELLY_PANEL_ERROR_TEXTS.timeout };
+  }
+
   return { kind: "generic", text: JELLY_PANEL_ERROR_TEXTS.generic };
 }
 
@@ -146,6 +234,10 @@ export interface JellyPanelDeps {
   syncTransport?: JellySyncTransport | null;
   /** 当前登录用户 ID（用于账号隔离分桶；空串表示未登录）。 */
   getUserId?: () => string;
+  /** 收到同源其它标签页退出登录或切号广播时的同步钩子（缺省通知 authStore）。 */
+  onRemoteAuthChanged?: (userId: string) => void;
+  /** 后台可配置的全局空态快捷问句；为空时自动回落 JELLY_QUICK_QUESTIONS。 */
+  getQuickPrompts?: () => readonly string[];
   /** 当前页面作用域（global 或 article:<id>）。 */
   getScope?: () => JellyScopeInfo;
   /** 当前标签页 ID（单测注入固定值）。 */
@@ -220,6 +312,8 @@ export function useJellyPanel(deps: JellyPanelDeps) {
         : null;
   const resolveUserId = deps.getUserId ?? defaultGetUserId;
   const resolveScope = deps.getScope ?? defaultGetScope;
+  const resolveQuickPrompts = deps.getQuickPrompts;
+  const handleRemoteAuthChanged = deps.onRemoteAuthChanged;
   const ensureLoggedIn = deps.ensureLoggedIn ?? defaultEnsureLoggedIn;
   const requestLogin = deps.requestLogin ?? defaultRequestLogin;
   const makeId = deps.makeId ?? defaultMakeId;
@@ -245,6 +339,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
   let lastPersistAt = 0;
   let stopRequested = false;
   let sendInFlight = false;
+  let suppressNextAuthBroadcast = false;
   // 切换账号/作用域时递增，丢弃旧作用域尚未退出的异步回调。
   let bucketEpoch = 0;
 
@@ -295,6 +390,13 @@ export function useJellyPanel(deps: JellyPanelDeps) {
 
   const canSend = computed(() => Boolean(draft.value.trim()) && !pending.value && !remoteGenerating.value);
   const showEmptyState = computed(() => messages.value.length === 0);
+  const quickQuestions = computed<readonly string[]>(() => {
+    const custom = (resolveQuickPrompts?.() ?? [])
+      .map((item) => String(item ?? "").trim())
+      .filter(Boolean)
+      .slice(0, 6);
+    return custom.length > 0 ? custom : JELLY_QUICK_QUESTIONS;
+  });
 
   function createMessage(
     role: JellyChatMessage["role"],
@@ -645,8 +747,15 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       }
 
       if (event.type === "ui_action") {
+        // 仅跳过历史补发帧（后端显式标记 replay 或游标 <= 断点游标），重连后新到达的实时 ui_action 必须正常执行！
+        const isEventReplay =
+          Boolean(event.replay) ||
+          (isResume &&
+            Boolean(afterCursor) &&
+            Boolean(event.id) &&
+            compareJellyStreamCursor(event.id, afterCursor) <= 0);
         void actionsApi
-          .handleUiAction(event, { isReplay: isResume })
+          .handleUiAction(event, { isReplay: isEventReplay })
           .then((result) => {
             if (epoch !== bucketEpoch) return;
             if (result.kind === "card") {
@@ -684,8 +793,9 @@ export function useJellyPanel(deps: JellyPanelDeps) {
 
       if (event.type === "error") {
         terminalStatus = "error";
+        const errCode = typeof event.data?.code === "string" ? event.data.code : undefined;
         const errMsg = typeof event.data?.message === "string" ? event.data.message : "";
-        const classified = classifyJellyPanelError(errMsg);
+        const classified = classifyJellyPanelError({ code: errCode, message: errMsg });
         if (msg) {
           msg.streaming = false;
           msg.errorKind = classified.kind;
@@ -1079,6 +1189,16 @@ export function useJellyPanel(deps: JellyPanelDeps) {
   function handleSyncMessage(message: JellySyncMessage) {
     if (message.type === "collapsed_change") return;
     if (message.tabId === tabId) return;
+    if (message.type === "auth_changed") {
+      const nextUid = String(message.userId ?? "").trim();
+      if (nextUid !== loadedUserId) {
+        suppressNextAuthBroadcast = true;
+        handleRemoteAuthChanged?.(nextUid);
+        loadBucket(nextUid, currentScopeInfo.value.scope);
+        suppressNextAuthBroadcast = false;
+      }
+      return;
+    }
     if (!loadedUserId) return;
     if (message.userId !== normalizeJellyUserId(loadedUserId)) return;
     if (normalizeJellyScope(message.scope) !== loadedScope) return;
@@ -1180,12 +1300,19 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     window.addEventListener("pagehide", handlePageHide);
   }
 
-  // 监听账号与页面作用域变化：立即切换隔离分桶、清空跨篇残留划词，并自动检测 5 分钟内断点续传。
+  // 监听账号与页面作用域变化：立即切换隔离分桶、向其它标签页广播切号/登出信号、清空跨篇残留划词，并自动检测 5 分钟内断点续传。
   watch(
     [currentUserId, () => currentScopeInfo.value.scope],
     ([uid, scope], prev) => {
       if (prev && prev[1] !== scope) {
         selectedText.value = "";
+      }
+      if (prev && prev[0] !== uid && !suppressNextAuthBroadcast) {
+        syncTransport?.postMessage({
+          type: "auth_changed",
+          tabId,
+          userId: uid,
+        });
       }
       loadBucket(uid, scope);
     },
@@ -1236,7 +1363,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     activeRun,
     canSend,
     showEmptyState,
-    quickQuestions: JELLY_QUICK_QUESTIONS,
+    quickQuestions,
     articleQuickActions: JELLY_ARTICLE_QUICK_ACTIONS,
     // 动作
     send,

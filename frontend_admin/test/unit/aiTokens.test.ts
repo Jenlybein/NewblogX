@@ -115,9 +115,13 @@ describe('shortTokens', () => {
 })
 
 describe('sceneLabel', () => {
-  it('已知场景转中文', () => {
+  it('已知场景转中文（含新增智能体与伴读场景）', () => {
     expect(sceneLabel('scoring')).toBe('文章评分')
     expect(sceneLabel('search_answer')).toBe('搜索问答')
+    expect(sceneLabel('moderation')).toBe('合规判定')
+    expect(sceneLabel('agent_chat')).toBe('智能体对话')
+    expect(sceneLabel('article_companion')).toBe('阅读伴读')
+    expect(sceneLabel('agent_router')).toBe('意图分流')
   })
 
   it('空值显示 -', () => {

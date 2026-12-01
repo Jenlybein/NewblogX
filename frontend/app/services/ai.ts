@@ -1,4 +1,8 @@
 import type {
+  AgentMessage,
+  AgentPageContext,
+  AgentRunCreateInput,
+  AgentRunCreateResult,
   AiArticleMetainfo,
   AiArticleScoringRequest,
   AiArticleScoringResponseData,
@@ -9,27 +13,9 @@ import type {
 } from "~/types/api";
 import { brandFullName } from "~/utils/brand";
 
-export interface AiConversationMessage {
-  role: "user" | "assistant";
-  content: string;
-}
+export type { AgentPageContext, AgentRunCreateInput, AgentRunCreateResult };
 
-export interface AgentPageContext {
-  kind?: string;
-  article_id?: string;
-  selected_text?: string;
-}
-
-export interface AgentRunCreateInput {
-  scope?: string;
-  messages: AiConversationMessage[];
-  page_context?: AgentPageContext;
-  intent_hint?: string;
-}
-
-export interface AgentRunCreateResult {
-  run_id: string;
-}
+export type AiConversationMessage = AgentMessage;
 
 export type AgentRunEventType = "delta" | "status" | "ui_action" | "done" | "error" | "canceled";
 
@@ -37,19 +23,30 @@ export interface AgentRunEvent {
   id: string;
   type: AgentRunEventType;
   data?: Record<string, unknown>;
+  /** 来自后端 XRANGE 断线补发的历史回放帧标记，用于区分历史回放与重连后的实时事件。 */
+  replay?: boolean;
 }
 
-export type AgentRunStreamErrorKind = "expired" | "forbidden" | "auth" | "generic";
+export type AgentRunStreamErrorKind =
+  | "expired"
+  | "forbidden"
+  | "auth"
+  | "quota"
+  | "timeout"
+  | "disabled"
+  | "generic";
 
 export class AgentRunStreamError extends Error {
   readonly kind: AgentRunStreamErrorKind;
   readonly code?: number;
+  readonly errorCode?: string;
 
-  constructor(kind: AgentRunStreamErrorKind, message: string, code?: number) {
+  constructor(kind: AgentRunStreamErrorKind, message: string, code?: number, errorCode?: string) {
     super(message);
     this.name = "AgentRunStreamError";
     this.kind = kind;
     this.code = code;
+    this.errorCode = errorCode;
   }
 }
 
@@ -137,9 +134,10 @@ export function parseAiSseDataBlock<TData>(block: string): ApiEnvelope<TData> | 
   return JSON.parse(dataLines.join("\n")) as ApiEnvelope<TData>;
 }
 
-async function consumeAiSseStream<TData>(
+async function consumeSseBlocks<TEvent>(
   stream: ReadableStream<Uint8Array>,
-  onEvent: (payload: ApiEnvelope<TData>) => void,
+  parseBlock: (block: string) => TEvent | null,
+  onEvent: (event: TEvent) => void,
 ) {
   const reader = stream.getReader();
   const decoder = new TextDecoder("utf-8");
@@ -161,9 +159,9 @@ async function consumeAiSseStream<TData>(
         const eventBlock = buffer.slice(0, delimiterIndex);
         buffer = buffer.slice(delimiterIndex + delimiterLength);
 
-        const payload = parseAiSseDataBlock<TData>(eventBlock);
-        if (payload) {
-          onEvent(payload);
+        const parsed = parseBlock(eventBlock);
+        if (parsed) {
+          onEvent(parsed);
         }
 
         delimiterMatch = buffer.match(/\r?\n\r?\n/);
@@ -171,13 +169,20 @@ async function consumeAiSseStream<TData>(
     }
 
     buffer += decoder.decode();
-    const finalPayload = parseAiSseDataBlock<TData>(buffer);
-    if (finalPayload) {
-      onEvent(finalPayload);
+    const finalEvent = parseBlock(buffer);
+    if (finalEvent) {
+      onEvent(finalEvent);
     }
   } finally {
     reader.releaseLock();
   }
+}
+
+async function consumeAiSseStream<TData>(
+  stream: ReadableStream<Uint8Array>,
+  onEvent: (payload: ApiEnvelope<TData>) => void,
+) {
+  await consumeSseBlocks(stream, (block) => parseAiSseDataBlock<TData>(block), onEvent);
 }
 
 interface StreamAiSseRequestOptions<TData> {
@@ -445,6 +450,7 @@ export function parseAgentSseBlock(block: string): AgentRunEvent | null {
     id: typeof parsed.id === "string" && parsed.id ? parsed.id : frameId,
     type,
     data: parsed.data && typeof parsed.data === "object" ? parsed.data : undefined,
+    ...(parsed.replay ? { replay: true } : {}),
   };
 }
 
@@ -466,18 +472,50 @@ export function cancelAgentRun(runId: string) {
   );
 }
 
-function classifyAgentStreamEnvelopeError(payload: ApiEnvelope<unknown>): AgentRunStreamError {
+function extractEnvelopeErrorCode(data: unknown): string | undefined {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return undefined;
+  }
+  const raw = (data as Record<string, unknown>).error_code;
+  return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
+}
+
+export function classifyAgentStreamEnvelopeError(
+  payload: ApiEnvelope<unknown>,
+  httpStatus?: number,
+  headerErrorCode?: string,
+): AgentRunStreamError {
   const msg = String(payload.msg || "AI 对话连接失败");
-  if (payload.code === 1003 || msg.includes("登录")) {
-    return new AgentRunStreamError("auth", msg, payload.code);
+  const errorCode = headerErrorCode?.trim() || extractEnvelopeErrorCode(payload.data);
+
+  if (payload.code === 1003 || httpStatus === 401 || errorCode?.startsWith("auth.")) {
+    return new AgentRunStreamError("auth", msg, payload.code, errorCode);
   }
-  if (msg.includes("不存在") || msg.includes("已过期")) {
-    return new AgentRunStreamError("expired", msg, payload.code);
+  if (
+    httpStatus === 404 ||
+    httpStatus === 410 ||
+    errorCode === "ai.run_not_found" ||
+    errorCode === "ai.run_expired"
+  ) {
+    return new AgentRunStreamError("expired", msg, payload.code, errorCode);
   }
-  if (msg.includes("无权")) {
-    return new AgentRunStreamError("forbidden", msg, payload.code);
+  if (httpStatus === 403 || errorCode === "ai.run_forbidden") {
+    return new AgentRunStreamError("forbidden", msg, payload.code, errorCode);
   }
-  return new AgentRunStreamError("generic", msg, payload.code);
+  if (httpStatus === 429 || errorCode === "ai.daily_limit_exceeded") {
+    return new AgentRunStreamError("quota", msg, payload.code, errorCode);
+  }
+  if (httpStatus === 504 || errorCode === "ai.timeout") {
+    return new AgentRunStreamError("timeout", msg, payload.code, errorCode);
+  }
+  if (
+    errorCode === "ai.disabled" ||
+    errorCode === "ai.service_off" ||
+    errorCode === "ai.agent_disabled"
+  ) {
+    return new AgentRunStreamError("disabled", msg, payload.code, errorCode);
+  }
+  return new AgentRunStreamError("generic", msg, payload.code, errorCode);
 }
 
 export async function streamAgentRun(runId: string, options: StreamAgentRunOptions = {}) {
@@ -488,7 +526,7 @@ export async function streamAgentRun(runId: string, options: StreamAgentRunOptio
   const authStore = useAuthStore();
   await authStore.initializeSession();
   if (!authStore.accessToken) {
-    throw new AgentRunStreamError("auth", "请先登录后再使用 AI 助手。", 1003);
+    throw new AgentRunStreamError("auth", "请先登录后再使用 AI 助手。", 1003, "auth.required");
   }
 
   const runtimeConfig = useRuntimeConfig();
@@ -522,65 +560,45 @@ export async function streamAgentRun(runId: string, options: StreamAgentRunOptio
 
   const contentType = response.headers.get("content-type") || "";
   if (contentType.includes("application/json")) {
+    const headerErrorCode = response.headers.get("x-error-code") || undefined;
     const payload = (await response.json()) as ApiEnvelope<unknown>;
     if (payload.code === 1003 && (await authStore.refreshSession()) && authStore.accessToken) {
       response = await execute();
       const retryType = response.headers.get("content-type") || "";
       if (retryType.includes("application/json")) {
+        const retryErrorCode = response.headers.get("x-error-code") || undefined;
         const retryPayload = (await response.json()) as ApiEnvelope<unknown>;
-        throw classifyAgentStreamEnvelopeError(retryPayload);
+        throw classifyAgentStreamEnvelopeError(retryPayload, response.status, retryErrorCode);
       }
     } else {
-      throw classifyAgentStreamEnvelopeError(payload);
+      throw classifyAgentStreamEnvelopeError(payload, response.status, headerErrorCode);
     }
   }
 
-  if (response.status === 404) {
-    throw new AgentRunStreamError("expired", "该次对话运行记录不存在或已过期");
+  if (response.status === 401) {
+    throw new AgentRunStreamError("auth", "登录状态已过期，请重新登录", 1003, "auth.required");
+  }
+  if (response.status === 404 || response.status === 410) {
+    throw new AgentRunStreamError("expired", "该次对话运行记录不存在或已过期", response.status, "ai.run_not_found");
   }
   if (response.status === 403) {
-    throw new AgentRunStreamError("forbidden", "无权访问该对话运行记录");
+    throw new AgentRunStreamError("forbidden", "无权访问该对话运行记录", response.status, "ai.run_forbidden");
+  }
+  if (response.status === 429) {
+    throw new AgentRunStreamError("quota", "今天的 AI 使用次数已用完，明天恢复", response.status, "ai.daily_limit_exceeded");
+  }
+  if (response.status === 504) {
+    throw new AgentRunStreamError("timeout", "AI 生成超时，请稍后再试", response.status, "ai.timeout");
   }
   if (!response.ok) {
     const errorText = (await response.text()).trim();
-    throw new AgentRunStreamError("generic", errorText || `AI 流式订阅失败（${response.status}）`);
+    throw new AgentRunStreamError("generic", errorText || `AI 流式订阅失败（${response.status}）`, response.status);
   }
   if (!response.body) {
     throw new AgentRunStreamError("generic", "AI 流式响应为空。");
   }
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder("utf-8");
-  let buffer = "";
-
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      let delimiterMatch = buffer.match(/\r?\n\r?\n/);
-      while (delimiterMatch && delimiterMatch.index !== undefined) {
-        const delimiterLength = delimiterMatch[0].length;
-        const delimiterIndex = delimiterMatch.index;
-        const eventBlock = buffer.slice(0, delimiterIndex);
-        buffer = buffer.slice(delimiterIndex + delimiterLength);
-
-        const parsed = parseAgentSseBlock(eventBlock);
-        if (parsed) {
-          options.onEvent?.(parsed);
-        }
-
-        delimiterMatch = buffer.match(/\r?\n\r?\n/);
-      }
-    }
-
-    buffer += decoder.decode();
-    const finalEvent = parseAgentSseBlock(buffer);
-    if (finalEvent) {
-      options.onEvent?.(finalEvent);
-    }
-  } finally {
-    reader.releaseLock();
-  }
+  await consumeSseBlocks(response.body, parseAgentSseBlock, (parsed) => {
+    options.onEvent?.(parsed);
+  });
 }

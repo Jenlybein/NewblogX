@@ -149,6 +149,11 @@ export type JellySyncMessage =
       type: "collapsed_change";
       tabId: string;
       collapsed: boolean;
+    }
+  | {
+      type: "auth_changed";
+      tabId: string;
+      userId: string;
     };
 
 export interface JellySyncTransport {
@@ -432,6 +437,63 @@ export function isRemoteRunLockFresh(activeRun: JellyActiveRunState | null, curr
 export function isRunWindowExpired(activeRun: JellyActiveRunState | null, nowMs = Date.now()): boolean {
   if (!activeRun || !activeRun.startedAt) return false;
   return nowMs - activeRun.startedAt > JELLY_RUN_TTL_MS;
+}
+
+/** 按 Redis Stream ID (`<ms>-<seq>`) 数值序比较两条游标，与后端 CompareStreamCursor 同口径。 */
+export function compareJellyStreamCursor(a: string, b: string): number {
+  const left = a.trim();
+  const right = b.trim();
+  if (left === right) return 0;
+  if (!left) return -1;
+  if (!right) return 1;
+
+  const leftMatch = left.match(/^(\d+)-(\d+)$/u);
+  const rightMatch = right.match(/^(\d+)-(\d+)$/u);
+  if (leftMatch && rightMatch) {
+    const leftMs = Number(leftMatch[1]);
+    const rightMs = Number(rightMatch[1]);
+    if (leftMs !== rightMs) return leftMs < rightMs ? -1 : 1;
+    const leftSeq = Number(leftMatch[2]);
+    const rightSeq = Number(rightMatch[2]);
+    if (leftSeq !== rightSeq) return leftSeq < rightSeq ? -1 : 1;
+    return 0;
+  }
+
+  return left < right ? -1 : 1;
+}
+
+/**
+ * 广播登录态变更（退出登录或切换账号）到同源其它标签页。
+ *
+ * 优先走 BroadcastChannel，同时写入 localStorage 兜底信号键，确保不同传输路径的同源标签页
+ * 都能立刻清空上一账号的内存对话并切到新账号分桶。
+ */
+export function broadcastJellyAuthChanged(userId: string, tabId = generateJellyTabId()) {
+  if (typeof window === "undefined") return;
+  const payload: JellySyncMessage = {
+    type: "auth_changed",
+    tabId,
+    userId: String(userId ?? "").trim(),
+  };
+
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      const channel = new BroadcastChannel(JELLY_CHAT_CHANNEL_NAME);
+      channel.postMessage(payload);
+      channel.close();
+    } catch {
+      // 忽略 BroadcastChannel 不可用异常
+    }
+  }
+
+  try {
+    window.localStorage.setItem(
+      STORAGE_FALLBACK_KEY,
+      JSON.stringify({ nonce: `${Date.now()}-${Math.random()}`, payload }),
+    );
+  } catch {
+    // 忽略隐私模式或存储受限异常
+  }
 }
 
 let tabCounter = 0;

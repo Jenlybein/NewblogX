@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { buildAiConversationPrompt, parseAiSseDataBlock, resolveAiRequestUrl } from "~/services/ai";
+import {
+  buildAiConversationPrompt,
+  classifyAgentStreamEnvelopeError,
+  parseAgentSseBlock,
+  parseAiSseDataBlock,
+  resolveAiRequestUrl,
+} from "~/services/ai";
 
 describe("ai service helpers", () => {
   it("returns the latest input directly when there is no history", () => {
@@ -42,5 +48,38 @@ describe("ai service helpers", () => {
     expect(resolveAiRequestUrl("/api", "/api/ai/search/llm")).toBe("/api/ai/search/llm");
     expect(resolveAiRequestUrl("/edge", "/api/ai/search/llm")).toBe("/edge/api/ai/search/llm");
     expect(resolveAiRequestUrl("/edge/api", "/api/ai/search/llm")).toBe("/edge/api/ai/search/llm");
+  });
+
+  it("classifies agent stream envelope errors strictly by structured code/status, not Chinese substrings", () => {
+    expect(
+      classifyAgentStreamEnvelopeError({ code: 1003, msg: "custom text", data: {} }).kind,
+    ).toBe("auth");
+    expect(
+      classifyAgentStreamEnvelopeError({ code: 1001, msg: "anything", data: {} }, 200, "ai.run_not_found").kind,
+    ).toBe("expired");
+    expect(
+      classifyAgentStreamEnvelopeError({ code: 1001, msg: "anything", data: {} }, 200, "ai.run_forbidden").kind,
+    ).toBe("forbidden");
+    expect(
+      classifyAgentStreamEnvelopeError({ code: 1002, msg: "anything", data: {} }, 200, "ai.daily_limit_exceeded").kind,
+    ).toBe("quota");
+    expect(
+      classifyAgentStreamEnvelopeError({ code: 1002, msg: "anything", data: {} }, 200, "ai.timeout").kind,
+    ).toBe("timeout");
+    expect(
+      classifyAgentStreamEnvelopeError({ code: 1001, msg: "请先登录已过期无权", data: {} }).kind,
+    ).toBe("generic");
+  });
+
+  it("parses replay flag on agent SSE frames", () => {
+    const ev = parseAgentSseBlock(
+      'id: 100-2\nevent: ui_action\ndata: {"id":"100-2","type":"ui_action","replay":true,"data":{"action":"set_theme"}}',
+    );
+    expect(ev).toEqual({
+      id: "100-2",
+      type: "ui_action",
+      replay: true,
+      data: { action: "set_theme" },
+    });
   });
 });

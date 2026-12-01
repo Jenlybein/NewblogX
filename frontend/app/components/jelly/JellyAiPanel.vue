@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, unref, watch } from "vue";
 import { AnimatePresence, Motion } from "motion-v";
 import katexCssUrl from "katex/dist/katex.min.css?url";
 
@@ -8,6 +8,7 @@ import {
   JELLY_ARTICLE_QUICK_ACTIONS,
   JELLY_PANEL_ERROR_TEXTS,
   JELLY_PANEL_REMOTE_LOCK_TEXT,
+  JELLY_QUICK_QUESTIONS,
   useJellyPanel,
   type JellyArticleQuickAction,
 } from "~/composables/useJellyPanel";
@@ -42,6 +43,14 @@ const props = defineProps<{
 const panel = useJellyPanel({
   assistant: props.assistant,
   readerContext: props.readerContext,
+  getQuickPrompts: () => props.aiInfo?.quick_prompts ?? [],
+  onRemoteAuthChanged: (userId) => {
+    try {
+      useAuthStore().syncFromRemoteAuth(userId);
+    } catch {
+      // 单测隔离环境未注册 Pinia 时忽略 store 同步。
+    }
+  },
 });
 // 面板是厚玻璃浮层：指针镜面高光走统一 composable（移动端 / 减少动态自动关闭）。
 const { handlePointerMove } = usePointerSpecular();
@@ -54,7 +63,6 @@ const {
   remoteGenerating,
   canSend,
   showEmptyState,
-  quickQuestions,
   send,
   stop,
   clear,
@@ -63,6 +71,11 @@ const {
   closePanel,
   handleComposerKeydown,
 } = panel;
+
+const quickQuestions = computed<readonly string[]>(() => {
+  const fromPanel = unref(panel.quickQuestions);
+  return fromPanel && fromPanel.length > 0 ? fromPanel : JELLY_QUICK_QUESTIONS;
+});
 
 const isArticleScope = computed(() => Boolean(panel.isArticleScope?.value));
 const selectedText = computed(() => panel.selectedText?.value ?? "");

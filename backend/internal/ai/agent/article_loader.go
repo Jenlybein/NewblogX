@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"myblogx/internal/ai/agent/tools"
 	"myblogx/internal/apperr"
 	"myblogx/internal/kernel/ctype"
 )
@@ -28,12 +29,13 @@ var articleContextTagPattern = regexp.MustCompile(`(?i)</?article_context>`)
 
 // PublicArticle 是阅读页伴读从文章读侧取得的「已发布且公开可见」文章快照。
 type PublicArticle struct {
-	ID       ctype.ID
-	Title    string
-	Abstract string
-	Content  string
-	Author   string
-	Tags     []string
+	ID        ctype.ID
+	Title     string
+	Abstract  string
+	Content   string
+	Author    string
+	Tags      []string
+	ViewCount int
 }
 
 // PublicArticleReader 是智能体读取公开文章的窄端口。
@@ -111,6 +113,10 @@ func (l *CachedArticleLoader) ReadPublicArticle(ctx context.Context, articleID c
 		return nil, apperr.New(apperr.CodeAIArticleUnavailable)
 	}
 
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
 	key := l.cacheKey(articleID)
 	now := l.now()
 
@@ -118,13 +124,17 @@ func (l *CachedArticleLoader) ReadPublicArticle(ctx context.Context, articleID c
 		return cached, nil
 	}
 
-	val, err, _ := l.group.Do(key, func() (any, error) {
+	ch := l.group.DoChan(key, func() (any, error) {
 		// double-check：排队等待的协程若恰好在写入后进入，可直接命中。
 		if hit := l.getCached(key, l.now()); hit != nil {
 			return hit, nil
 		}
 		// 脱离单个调用方的取消信号，避免一个读者提前断开拖垮同组 singleflight 的其余读者。
-		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultArticleFetchTimeout)
+		baseCtx := context.Background()
+		if ctx != nil {
+			baseCtx = context.WithoutCancel(ctx)
+		}
+		fetchCtx, cancel := context.WithTimeout(baseCtx, defaultArticleFetchTimeout)
 		defer cancel()
 
 		art, readErr := l.reader.ReadPublicArticle(fetchCtx, articleID)
@@ -144,10 +154,20 @@ func (l *CachedArticleLoader) ReadPublicArticle(ctx context.Context, articleID c
 		l.putCached(key, stored, l.now())
 		return stored, nil
 	})
-	if err != nil {
-		return nil, err
+	var res singleflight.Result
+	if ctx == nil {
+		res = <-ch
+	} else {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case res = <-ch:
+		}
 	}
-	art, ok := val.(*PublicArticle)
+	if res.Err != nil {
+		return nil, res.Err
+	}
+	art, ok := res.Val.(*PublicArticle)
 	if !ok || art == nil {
 		return nil, apperr.New(apperr.CodeAIArticleUnavailable)
 	}
@@ -280,6 +300,12 @@ func FormatArticleContextBlock(article *PublicArticle, maxRunes int) string {
 		b.WriteString("摘要: ")
 		b.WriteString(abstract)
 		b.WriteString("\n")
+	}
+	if headings := tools.ExtractMarkdownHeadings(article.Content); len(headings) > 0 {
+		b.WriteString("章节大纲:\n")
+		for _, h := range headings {
+			b.WriteString(fmt.Sprintf("- H%d %s (id=%s)\n", h.Level, escapeArticleContextTags(h.Title), escapeArticleContextTags(h.ID)))
+		}
 	}
 	b.WriteString("正文:\n")
 	b.WriteString(body)

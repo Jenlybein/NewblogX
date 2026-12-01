@@ -9,6 +9,13 @@
                     "companion_enabled": {
                         "type": "boolean"
                     },
+                    "enabled_client_actions": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
                     "enabled_tools": {
                         "items": {
                             "type": "string"
@@ -4266,6 +4273,13 @@
                     },
                     "nickname": {
                         "type": "string"
+                    },
+                    "quick_prompts": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
                     }
                 },
                 "type": "object"
@@ -4732,6 +4746,14 @@
                         "description": "Profiles 是三层模型路由的中间层「模型档位」（#535）。\n内置不可删除的 \"default\" 档位；管理员可按需新增 fast / strong 等自定义档位。",
                         "type": "object"
                     },
+                    "quick_prompts": {
+                        "description": "QuickPrompts 是读者站 AI 助手全局空态下的可配置快捷问句（最多 6 条，每条不超过 60 字；留空时前端回落默认问句）。",
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
                     "scene_routes": {
                         "additionalProperties": {
                             "type": "string"
@@ -4798,6 +4820,14 @@
                         },
                         "description": "Profiles 是三层模型路由的中间层「模型档位」（#535）。\n内置不可删除的 \"default\" 档位；管理员可按需新增 fast / strong 等自定义档位。",
                         "type": "object"
+                    },
+                    "quick_prompts": {
+                        "description": "QuickPrompts 是读者站 AI 助手全局空态下的可配置快捷问句（最多 6 条，每条不超过 60 字；留空时前端回落默认问句）。",
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
                     },
                     "scene_routes": {
                         "additionalProperties": {
@@ -6361,6 +6391,9 @@
                         "description": "Bucket 与 ClickHouse 的分桶键同构（2026-10-29 13:00:00），便于直接对账。",
                         "type": "string"
                     },
+                    "cached_tokens": {
+                        "type": "integer"
+                    },
                     "calls": {
                         "type": "integer"
                     },
@@ -6388,6 +6421,9 @@
                     "available": {
                         "description": "Available=false 表示日志库没启用，前端应显示空态而不是一条零线。",
                         "type": "boolean"
+                    },
+                    "cached_tokens": {
+                        "type": "integer"
                     },
                     "calls": {
                         "type": "integer"

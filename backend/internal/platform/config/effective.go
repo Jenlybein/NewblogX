@@ -1,6 +1,9 @@
 package config
 
 import (
+	"strings"
+	"unicode/utf8"
+
 	"myblogx/conf"
 	siteconf "myblogx/conf/site"
 )
@@ -121,7 +124,33 @@ const (
 	MinAIAgentMaxToolSteps     = 1
 	MaxAIAgentMaxToolSteps     = 5
 	MaxAIAgentSiteFAQLen       = 8000
+
+	// 读者站 AI 助手快捷问句数量与单条最大字符（rune）数上限。
+	MaxAIQuickPrompts   = 6
+	MaxAIQuickPromptLen = 60
 )
+
+// NormalizeAIQuickPrompts 把快捷问句列表收敛为安全可读值（去空、截断超长、最多保留 6 条，且永不为 nil）。
+func NormalizeAIQuickPrompts(in []string) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		item := strings.TrimSpace(raw)
+		if item == "" {
+			continue
+		}
+		if utf8.RuneCountInString(item) > MaxAIQuickPromptLen {
+			item = string([]rune(item)[:MaxAIQuickPromptLen])
+		}
+		out = append(out, item)
+		if len(out) >= MaxAIQuickPrompts {
+			break
+		}
+	}
+	return out
+}
 
 // NormalizeAIAgentMaxToolSteps 把越界或未配置的最大工具调用轮数收敛到 1–5（默认 3）。
 func NormalizeAIAgentMaxToolSteps(value int) int {
@@ -131,27 +160,47 @@ func NormalizeAIAgentMaxToolSteps(value int) int {
 	return value
 }
 
-// NormalizeAIAgentConfig 把智能体配置收敛为安全可读值（步数合法、工具去重过滤且非 nil）。
+// NormalizeAIAgentConfig 把智能体配置收敛为安全可读值（步数合法、工具与前端动作去重过滤且非 nil）。
 func NormalizeAIAgentConfig(in conf.AIAgentConfig) conf.AIAgentConfig {
 	out := in
 	out.MaxToolSteps = NormalizeAIAgentMaxToolSteps(in.MaxToolSteps)
 	if in.EnabledTools == nil {
 		out.EnabledTools = []string{}
-		return out
-	}
-	seen := make(map[string]struct{}, len(in.EnabledTools))
-	cleaned := make([]string, 0, len(in.EnabledTools))
-	for _, name := range in.EnabledTools {
-		if !conf.IsKnownAIAgentTool(name) {
-			continue
+	} else {
+		seen := make(map[string]struct{}, len(in.EnabledTools))
+		cleaned := make([]string, 0, len(in.EnabledTools))
+		for _, name := range in.EnabledTools {
+			if !conf.IsKnownAIAgentTool(name) {
+				continue
+			}
+			if _, dup := seen[name]; dup {
+				continue
+			}
+			seen[name] = struct{}{}
+			cleaned = append(cleaned, name)
 		}
-		if _, dup := seen[name]; dup {
-			continue
-		}
-		seen[name] = struct{}{}
-		cleaned = append(cleaned, name)
+		out.EnabledTools = cleaned
 	}
-	out.EnabledTools = cleaned
+
+	// 历史配置 JSON 缺省 enabled_client_actions（nil）时按全部白名单动作兜底，保持向后兼容；
+	// 显式传空切片（[]）时保留为空，允许管理员逐项关闭所有前端动作。
+	if in.EnabledClientActions == nil {
+		out.EnabledClientActions = conf.AllAIAgentClientActions()
+	} else {
+		seen := make(map[string]struct{}, len(in.EnabledClientActions))
+		cleaned := make([]string, 0, len(in.EnabledClientActions))
+		for _, name := range in.EnabledClientActions {
+			if !conf.IsKnownAIAgentClientAction(name) {
+				continue
+			}
+			if _, dup := seen[name]; dup {
+				continue
+			}
+			seen[name] = struct{}{}
+			cleaned = append(cleaned, name)
+		}
+		out.EnabledClientActions = cleaned
+	}
 	return out
 }
 
@@ -164,6 +213,7 @@ func (e *EffectiveConfig) AIAgent() conf.AIAgentConfig {
 			FAQEnabled:           true,
 			ClientActionsEnabled: true,
 			EnabledTools:         conf.AllAIAgentTools(),
+			EnabledClientActions: conf.AllAIAgentClientActions(),
 			MaxToolSteps:         DefaultAIAgentMaxToolSteps,
 		}
 	}

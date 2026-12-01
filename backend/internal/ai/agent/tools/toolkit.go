@@ -47,14 +47,23 @@ func (tk *Toolkit) GetPublicArticle(ctx context.Context, id ctype.ID) (*PublicAr
 	if tk == nil || tk.ports.GetPublicArticle == nil {
 		return nil, fmt.Errorf("public article reader unavailable")
 	}
-	key := tk.cacheKey("public_article", id.String())
-	raw, err := tk.cache.Do(ctx, key, func(loadCtx context.Context) (any, error) {
-		return tk.ports.GetPublicArticle(loadCtx, id)
-	})
-	if err != nil {
-		return nil, err
+	var art *PublicArticle
+	if tk.ports.SkipPublicArticleCache {
+		var err error
+		art, err = tk.ports.GetPublicArticle(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		key := tk.cacheKey("public_article", id.String())
+		raw, err := tk.cache.Do(ctx, key, func(loadCtx context.Context) (any, error) {
+			return tk.ports.GetPublicArticle(loadCtx, id)
+		})
+		if err != nil {
+			return nil, err
+		}
+		art, _ = raw.(*PublicArticle)
 	}
-	art, _ := raw.(*PublicArticle)
 	if art == nil {
 		return nil, nil
 	}
@@ -292,7 +301,7 @@ func (tk *Toolkit) runSearchAuthors(ctx context.Context, rawArgs string) (string
 	for _, a := range authors {
 		profileURL := a.ProfileURL
 		if profileURL == "" && !a.ID.IsZero() {
-			profileURL = "/user/" + a.ID.String()
+			profileURL = "/users/" + a.ID.String()
 		}
 		sanitized = append(sanitized, PublicAuthor{
 			ID:           a.ID,

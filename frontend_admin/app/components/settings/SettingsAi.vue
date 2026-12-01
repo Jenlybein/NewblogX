@@ -2,11 +2,32 @@
 import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NSwitch } from 'naive-ui'
 import { useRuntimeSectionEditor } from '~/composables/useRuntimeSectionEditor'
 
-// 归属切片 `ai.basics`：管理 AI 总闸与右下角助手浮窗外观，
+const quickPromptsText = ref('')
+
+// 归属切片 `ai.basics`：管理 AI 总闸与右下角助手浮窗外观（含全局快捷问句），
 // 读-改-写不会覆盖 `ai.routing`（模型档位/场景路由）、`ai.quotas`（额度/并发）与 `scene_skills`。
 const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor('ai.basics', {
   loadErrorMessage: 'AI 基础配置加载失败',
   saveSuccessMessage: 'AI 基础与外观配置已保存',
+  hydrate(raw) {
+    return {
+      ...raw,
+      quick_prompts: Array.isArray(raw.quick_prompts) ? [...raw.quick_prompts] : [],
+    }
+  },
+  onLoad(data) {
+    quickPromptsText.value = (data.quick_prompts ?? []).join('\n')
+  },
+  prepare(draft) {
+    const prompts = quickPromptsText.value
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(Boolean)
+    return {
+      ...draft,
+      quick_prompts: prompts,
+    }
+  },
 })
 </script>
 
@@ -51,6 +72,16 @@ const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor(
             class="admin-field--long"
             type="textarea"
             :autosize="{ minRows: 2, maxRows: 4 }"
+          />
+        </NFormItem>
+        <NFormItem label="全局空态快捷问句（每行 1 条，最多 6 条，每条 ≤ 60 字；留空使用默认问句）">
+          <NInput
+            v-model:value="quickPromptsText"
+            class="admin-field--long"
+            data-role="ai-quick-prompts"
+            type="textarea"
+            :autosize="{ minRows: 3, maxRows: 6 }"
+            placeholder="例如：&#10;帮我找几篇讲 Go 并发的文章&#10;站内有哪些高赞的 Nuxt 笔记？"
           />
         </NFormItem>
       </NCard>

@@ -72,6 +72,10 @@ export const SCENE_LABELS: Record<string, string> = {
   diagnose: '文本诊断',
   search_rewrite: '搜索改写',
   search_answer: '搜索问答',
+  moderation: '合规判定',
+  agent_chat: '智能体对话',
+  article_companion: '阅读伴读',
+  agent_router: '意图分流',
 }
 
 /**

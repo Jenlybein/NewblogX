@@ -19,10 +19,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// WireSite 装配站点模块并返回路由处理器。
-func WireSite(infra *Infra) *sitehttp.Handler {
+// WireSite 装配站点模块并返回用例服务与路由处理器（供 WireHTTP 显式注入跨模块校验闭包）。
+func WireSite(infra *Infra) (*siteapp.Service, *sitehttp.Handler) {
 	if infra == nil {
-		return nil
+		return nil, nil
 	}
 	var runtimePort siteapp.RuntimeConfig
 	if infra.RuntimeSite != nil {
@@ -64,8 +64,7 @@ func WireSite(infra *Infra) *sitehttp.Handler {
 	svc.SetContentFilterChangedHook(func(contentFilter conf.ContentFilter) {
 		rebuildContentFilter(infra, contentFilter)
 	})
-	svc.SetAIProviderChecker(aiProviderExistsFunc(infra))
-	return sitehttp.NewHandler(svc, func(ip, userAgent string) {
+	return svc, sitehttp.NewHandler(svc, func(ip, userAgent string) {
 		redis_site.SetFlow(redisOpts, ip, userAgent)
 	}, sitehttp.WithSidebar(sidebar), sitehttp.WithDisplay(ImageDisplay()))
 }
@@ -138,15 +137,5 @@ func aiReadyFunc(infra *Infra) func() bool {
 			return false
 		}
 		return aiService.Ready()
-	}
-}
-
-// aiProviderExistsFunc 返回「模型配置池中是否存在该 ID」的现读校验闭包（#535）。
-func aiProviderExistsFunc(infra *Infra) func(string) bool {
-	return func(id string) bool {
-		if infra == nil || aiProviders == nil {
-			return false
-		}
-		return aiProviders.ByID(id) != nil
 	}
 }

@@ -8553,6 +8553,7 @@ export interface components {
         "conf.AIAgentConfig": {
             client_actions_enabled?: boolean;
             companion_enabled?: boolean;
+            enabled_client_actions?: string[];
             enabled_tools?: string[];
             explore_enabled?: boolean;
             faq_enabled?: boolean;
@@ -10036,6 +10037,7 @@ export interface components {
             /** @description Enable 是 AI 总闸（服务端能不能调模型），2026-11-28 起与浮窗解耦。 */
             enable?: boolean;
             nickname?: string;
+            quick_prompts?: string[];
         };
         "internal_site_adapter_http.AdminSidebarCardItem": {
             /** @description Content 是富文本卡的正文（后台编辑器回填用；其它种类为空串）。 */
@@ -10240,6 +10242,8 @@ export interface components {
             profiles?: {
                 [key: string]: components["schemas"]["conf.AIProfile"];
             };
+            /** @description QuickPrompts 是读者站 AI 助手全局空态下的可配置快捷问句（最多 6 条，每条不超过 60 字；留空时前端回落默认问句）。 */
+            quick_prompts?: string[];
             /**
              * @description SceneRoutes 是「业务场景 → 模型档位」路由表（#535）。
              *     未配置或指向不存在档位的场景自动回落到 "default"。
@@ -10308,6 +10312,8 @@ export interface components {
             profiles?: {
                 [key: string]: components["schemas"]["conf.AIProfile"];
             };
+            /** @description QuickPrompts 是读者站 AI 助手全局空态下的可配置快捷问句（最多 6 条，每条不超过 60 字；留空时前端回落默认问句）。 */
+            quick_prompts?: string[];
             /**
              * @description SceneRoutes 是「业务场景 → 模型档位」路由表（#535）。
              *     未配置或指向不存在档位的场景自动回落到 "default"。
@@ -11380,6 +11386,7 @@ export interface components {
         "myblogx_internal_analytics_adapter_clickhouse.AIUsagePoint": {
             /** @description Bucket 与 ClickHouse 的分桶键同构（2026-10-29 13:00:00），便于直接对账。 */
             bucket?: string;
+            cached_tokens?: number;
             calls?: number;
             completion_tokens?: number;
             failures?: number;
@@ -11391,6 +11398,7 @@ export interface components {
         "myblogx_internal_analytics_adapter_clickhouse.AIUsageSummary": {
             /** @description Available=false 表示日志库没启用，前端应显示空态而不是一条零线。 */
             available?: boolean;
+            cached_tokens?: number;
             calls?: number;
             completion_tokens?: number;
             failures?: number;

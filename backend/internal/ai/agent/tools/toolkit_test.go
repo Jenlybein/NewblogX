@@ -100,7 +100,7 @@ func TestToolkit_AllReadOnlyToolsSanitizedAndAlphabetical(t *testing.T) {
 					Nickname:     "博主小明",
 					Abstract:     "写 Go 和 Vue 的开发者",
 					ArticleCount: 12,
-					ProfileURL:   "/user/" + authorID.String(),
+					ProfileURL:   "/users/" + authorID.String(),
 				},
 			}, nil
 		},
@@ -221,7 +221,7 @@ func TestToolkit_AllReadOnlyToolsSanitizedAndAlphabetical(t *testing.T) {
 
 	// 3. search_authors 严格脱敏（严禁出现 email/phone/ip/password 等键）
 	authorOut, err := byName[conf.AIAgentToolSearchAuthors].InvokableRun(ctx, `{"keyword":"小明"}`)
-	if err != nil || !strings.Contains(authorOut, "博主小明") || !strings.Contains(authorOut, "/user/"+authorID.String()) {
+	if err != nil || !strings.Contains(authorOut, "博主小明") || !strings.Contains(authorOut, "/users/"+authorID.String()) {
 		t.Fatalf("search_authors 异常: out=%q err=%v", authorOut, err)
 	}
 	var authorPayload map[string]any

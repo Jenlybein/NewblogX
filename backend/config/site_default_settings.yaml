@@ -154,6 +154,8 @@ ai:
   # 读者站右下角的 AI 助手浮窗是否显示（默认 true，与总闸解耦）。
   # 关掉它不影响任何后端 AI 能力：评分、合规判定照旧跑。
   assistant_enabled: true
+  # 读者站 AI 助手全局空态下的快捷问句（最多 6 条，每条不超过 60 字；留空走前端内置默认问句）
+  quick_prompts: []
   # 请求超时时间，单位：秒；<=0 按 60 秒处理
   timeout_sec: 60
   # 单次送入 AI 的最大输入字符数；过长内容会先截断或归一化
@@ -236,6 +238,15 @@ ai:
       - get_collection_outline
       - list_tags
       - get_hot_articles
+    enabled_client_actions:
+      - bookmark_article
+      - create_draft_with_outline
+      - follow_author
+      - like_article
+      - navigate_page
+      - open_modal
+      - scroll_to_heading
+      - set_theme
     max_tool_steps: 3
     site_faq: ""
 

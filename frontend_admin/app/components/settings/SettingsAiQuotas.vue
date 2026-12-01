@@ -19,7 +19,7 @@ const skillEntries = computed(() => {
   <div class="admin-settings-panel">
     <NAlert type="info" :bordered="false" class="mb-4">
       每人每自然日的调用上限，<strong>0 表示不限</strong>；管理员不受每日上限约束。
-      计量口径为「一次模型调用算一次」，唯一例外是评分：一次评分动作只扣 1 次（长文分块内部多次调用不重复扣）。
+      计量口径为「一次模型调用算一次」，其中「文章评分」与「智能体对话（agent_chat）」均按动作级预扣：一次评分或一次提问全链路（含意图分流、长文分块与多轮工具调用）只扣 1 次，系统性失败自动返还。
     </NAlert>
 
     <NForm v-if="loaded" label-placement="top" :disabled="loading">

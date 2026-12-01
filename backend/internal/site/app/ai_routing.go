@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"myblogx/conf"
 	"myblogx/internal/apperr"
@@ -37,15 +38,21 @@ func normalizeAdminAI(ai conf.AI) conf.AI {
 	}
 	ai.MaxConcurrentRuns = config.NormalizeAIMaxConcurrentRuns(ai.MaxConcurrentRuns)
 	ai.Agent = config.NormalizeAIAgentConfig(ai.Agent)
+	ai.QuickPrompts = config.NormalizeAIQuickPrompts(ai.QuickPrompts)
 	return ai
 }
 
-// normalizeAndValidateAI 校验并归一化 AI 配置段（每日额度、并发上限、模型档位、场景路由与智能体配置）。
+// normalizeAndValidateAI 校验并归一化 AI 配置段（每日额度、并发上限、快捷问句、模型档位、场景路由与智能体配置）。
 func normalizeAndValidateAI(current, incoming conf.AI, providerExists func(string) bool) (conf.AI, error) {
 	if err := validateAIDailyLimits(incoming.DailyLimits); err != nil {
 		return conf.AI{}, err
 	}
 	maxRuns, err := normalizeAIMaxConcurrentRuns(current.MaxConcurrentRuns, incoming.MaxConcurrentRuns)
+	if err != nil {
+		return conf.AI{}, err
+	}
+
+	quickPrompts, err := normalizeAIQuickPrompts(current.QuickPrompts, incoming.QuickPrompts)
 	if err != nil {
 		return conf.AI{}, err
 	}
@@ -67,10 +74,38 @@ func normalizeAndValidateAI(current, incoming conf.AI, providerExists func(strin
 
 	out := incoming
 	out.MaxConcurrentRuns = maxRuns
+	out.QuickPrompts = quickPrompts
 	out.Profiles = profiles
 	out.SceneRoutes = routes
 	out.Agent = agentCfg
 	return out, nil
+}
+
+func normalizeAIQuickPrompts(current, incoming []string) ([]string, error) {
+	if incoming == nil {
+		return config.NormalizeAIQuickPrompts(current), nil
+	}
+	cleaned := make([]string, 0, len(incoming))
+	for _, raw := range incoming {
+		item := strings.TrimSpace(raw)
+		if item == "" {
+			continue
+		}
+		if utf8.RuneCountInString(item) > config.MaxAIQuickPromptLen {
+			return nil, apperr.NewWithMessage(
+				apperr.CodeSiteAIAgentInvalid,
+				fmt.Sprintf("单条快捷问句不能超过 %d 字", config.MaxAIQuickPromptLen),
+			)
+		}
+		cleaned = append(cleaned, item)
+	}
+	if len(cleaned) > config.MaxAIQuickPrompts {
+		return nil, apperr.NewWithMessage(
+			apperr.CodeSiteAIAgentInvalid,
+			fmt.Sprintf("快捷问句最多配置 %d 条，收到 %d 条", config.MaxAIQuickPrompts, len(cleaned)),
+		)
+	}
+	return cleaned, nil
 }
 
 func isZeroAIAgent(cfg conf.AIAgentConfig) bool {
@@ -79,6 +114,7 @@ func isZeroAIAgent(cfg conf.AIAgentConfig) bool {
 		!cfg.FAQEnabled &&
 		!cfg.ClientActionsEnabled &&
 		cfg.EnabledTools == nil &&
+		cfg.EnabledClientActions == nil &&
 		cfg.MaxToolSteps == 0 &&
 		cfg.SiteFAQ == ""
 }
@@ -122,12 +158,35 @@ func normalizeAIAgent(current, incoming conf.AIAgentConfig) (conf.AIAgentConfig,
 		tools = append(tools, name)
 	}
 
+	var actions []string
+	if incoming.EnabledClientActions == nil {
+		actions = config.NormalizeAIAgentConfig(current).EnabledClientActions
+	} else {
+		seenActions := make(map[string]struct{}, len(incoming.EnabledClientActions))
+		actions = make([]string, 0, len(incoming.EnabledClientActions))
+		for _, raw := range incoming.EnabledClientActions {
+			name := strings.TrimSpace(raw)
+			if !conf.IsKnownAIAgentClientAction(name) {
+				return conf.AIAgentConfig{}, apperr.NewWithMessage(
+					apperr.CodeSiteAIAgentInvalid,
+					fmt.Sprintf("未知的前端动作 %q，仅允许启用内置白名单动作", raw),
+				)
+			}
+			if _, dup := seenActions[name]; dup {
+				continue
+			}
+			seenActions[name] = struct{}{}
+			actions = append(actions, name)
+		}
+	}
+
 	return conf.AIAgentConfig{
 		ExploreEnabled:       incoming.ExploreEnabled,
 		CompanionEnabled:     incoming.CompanionEnabled,
 		FAQEnabled:           incoming.FAQEnabled,
 		ClientActionsEnabled: incoming.ClientActionsEnabled,
 		EnabledTools:         tools,
+		EnabledClientActions: actions,
 		MaxToolSteps:         incoming.MaxToolSteps,
 		SiteFAQ:              faq,
 	}, nil

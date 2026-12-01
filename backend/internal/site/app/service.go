@@ -41,6 +41,7 @@ type AIInfo struct {
 	Nickname         string
 	Avatar           string
 	Abstract         string
+	QuickPrompts     []string
 }
 
 // LoginCapabilities 是读者站「能用哪些登录方式 + 哪些入口要图形验证码」的公开快照。
@@ -163,6 +164,7 @@ func (s *Service) PublicAI() AIInfo {
 		Nickname:         ai.Nickname,
 		Avatar:           ai.Avatar,
 		Abstract:         ai.Abstract,
+		QuickPrompts:     config.NormalizeAIQuickPrompts(ai.QuickPrompts),
 	}
 }
 

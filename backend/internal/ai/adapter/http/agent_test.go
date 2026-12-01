@@ -110,8 +110,19 @@ func TestAgentHTTPCreateStreamResumeAndForbidden(t *testing.T) {
 	if ct := wOther.Header().Get("Content-Type"); strings.Contains(ct, "text/event-stream") {
 		t.Fatalf("unauthorized request must not switch to SSE, got Content-Type=%q", ct)
 	}
-	if !strings.Contains(wOther.Body.String(), "无权访问") {
-		t.Fatalf("expected forbidden message, got %s", wOther.Body.String())
+	var forbiddenEnv struct {
+		Code int               `json:"code"`
+		Data map[string]string `json:"data"`
+		Msg  string            `json:"msg"`
+	}
+	if err := json.Unmarshal(wOther.Body.Bytes(), &forbiddenEnv); err != nil {
+		t.Fatalf("decode forbidden response: %v body=%s", err, wOther.Body.String())
+	}
+	if got := wOther.Header().Get("X-Error-Code"); got != "ai.run_forbidden" {
+		t.Fatalf("expected X-Error-Code=ai.run_forbidden, got %q (body=%s)", got, wOther.Body.String())
+	}
+	if forbiddenEnv.Code == 0 {
+		t.Fatalf("expected non-zero business code, got %+v", forbiddenEnv)
 	}
 
 	// 3. Owner subscribes to SSE stream and receives headers + events.
@@ -178,9 +189,10 @@ func TestAgentHTTPCancelEndpoint(t *testing.T) {
 	h.AgentRunCancel(cCancel)
 
 	var cancelEnv struct {
-		Code int `json:"code"`
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
 	}
-	if err := json.Unmarshal(wCancel.Body.Bytes(), &cancelEnv); err != nil || cancelEnv.Code != 0 {
+	if err := json.Unmarshal(wCancel.Body.Bytes(), &cancelEnv); err != nil || cancelEnv.Code != 0 || cancelEnv.Msg != "已停止生成" {
 		t.Fatalf("cancel failed: err=%v body=%s", err, wCancel.Body.String())
 	}
 

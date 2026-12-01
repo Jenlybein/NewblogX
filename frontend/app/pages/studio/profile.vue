@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from "vue";
 import { NButton, NInput, NPagination, useMessage } from "naive-ui";
+import ChipSelect from "~/components/common/ChipSelect.vue";
+import LoadingSkeleton from "~/components/common/LoadingSkeleton.vue";
 import StudioArticleRow from "~/components/studio/StudioArticleRow.vue";
 import { deleteOwnArticle } from "~/services/article";
 import { getTagOptions } from "~/services/search";

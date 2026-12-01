@@ -250,6 +250,8 @@ function defaultActionLabel(action: JellyClientActionName): string {
       return "关注作者";
     case "create_draft_with_outline":
       return "创建草稿并前往写作页";
+    case "dom_click":
+      return "执行页面点击操作";
   }
 }
 

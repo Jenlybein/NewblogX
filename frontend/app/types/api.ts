@@ -114,6 +114,14 @@ export type AgentRunCreateInput = Schema<"internal_ai_adapter_http.AgentRunCreat
 
 export type AgentRunCreateResult = RequiredSchema<"internal_ai_adapter_http.AgentRunCreateResponse">;
 
+export type AgentCapabilities = RequiredSchema<"internal_ai_adapter_http.AgentCapabilitiesResponse">;
+
+export type AgentDOMElementMeta = Schema<"internal_ai_adapter_http.AgentDOMElementMeta">;
+
+export type AgentDOMSnapshot = Schema<"internal_ai_adapter_http.AgentDOMSnapshot">;
+
+export type AgentRunToolResultInput = Schema<"internal_ai_adapter_http.AgentRunToolResultRequest">;
+
 export type FavoriteFolderItem = RequiredSchema<"internal_article_adapter_http.FavoriteListItem">;
 
 

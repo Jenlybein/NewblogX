@@ -76,6 +76,8 @@ const (
 	SceneArticleCompanion = "article_companion"
 	// SceneAgentRouter 是全站智能体轻量意图分流（票 #538；未显式配置路由时默认优先走 fast 档位）。
 	SceneAgentRouter = "agent_router"
+	// SceneAgentDOM 是全站智能体页面 DOM 操控独立额度与审计场景（票 #550）。
+	SceneAgentDOM = "agent_dom"
 )
 
 // callMetaKey 是 ctx 里存取 CallMeta 的私有键类型（避免和其他包的键撞车）。

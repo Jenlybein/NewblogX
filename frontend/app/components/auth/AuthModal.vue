@@ -105,7 +105,7 @@ function closeModal() {
 
 <template>
     <NModal :show="uiStore.authModalOpen" :mask-closable="true" @update:show="handleModalVisibility">
-      <div class="mx-auto w-full max-w-[560px] px-4">
+      <div class="mx-auto w-full max-w-[560px] px-4" data-auth-modal="true" data-agent-ignore="true" data-page-agent-ignore="true">
         <NCard
           :title="authTitle"
         :bordered="false"

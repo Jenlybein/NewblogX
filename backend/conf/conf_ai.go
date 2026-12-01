@@ -173,7 +173,24 @@ func IsKnownAIAgentClientAction(name string) bool {
 	}
 }
 
-// AIAgentConfig 控制全站智能体的能力分支、只读工具白名单、前端动作白名单、最大工具轮数与站点客服 FAQ。
+// 全站智能体页面 DOM 操控权限范围枚举（#550，严禁匿名游客）。
+const (
+	DOMAgentScopeDisabled           = "disabled"
+	DOMAgentScopeAdminOnly          = "admin_only"
+	DOMAgentScopeAuthenticatedUsers = "authenticated_users"
+)
+
+// IsValidDOMAgentScope 判断 DOM 操控权限范围取值是否合法。
+func IsValidDOMAgentScope(scope string) bool {
+	switch scope {
+	case DOMAgentScopeDisabled, DOMAgentScopeAdminOnly, DOMAgentScopeAuthenticatedUsers:
+		return true
+	default:
+		return false
+	}
+}
+
+// AIAgentConfig 控制全站智能体的能力分支、只读工具白名单、前端动作白名单、最大工具轮数、站点客服 FAQ 与页面 DOM 操控风控参数。
 type AIAgentConfig struct {
 	ExploreEnabled       bool     `yaml:"explore_enabled" json:"explore_enabled"`
 	CompanionEnabled     bool     `yaml:"companion_enabled" json:"companion_enabled"`
@@ -183,6 +200,13 @@ type AIAgentConfig struct {
 	EnabledClientActions []string `yaml:"enabled_client_actions" json:"enabled_client_actions"`
 	MaxToolSteps         int      `yaml:"max_tool_steps" json:"max_tool_steps"`
 	SiteFAQ              string   `yaml:"site_faq" json:"site_faq"`
+
+	// 页面 DOM 操控分级风控与独立资源配额（#550，零 DDL 落 runtime_config.ai JSON）。
+	DOMAgentScope        string `yaml:"dom_agent_scope" json:"dom_agent_scope" enums:"disabled,admin_only,authenticated_users"`
+	DOMMaxConcurrentRuns int    `yaml:"dom_max_concurrent_runs" json:"dom_max_concurrent_runs"`
+	DOMAdminMaxSteps     int    `yaml:"dom_admin_max_steps" json:"dom_admin_max_steps"`
+	DOMUserMaxSteps      int    `yaml:"dom_user_max_steps" json:"dom_user_max_steps"`
+	DOMDailyUserLimit    int    `yaml:"dom_daily_user_limit" json:"dom_daily_user_limit"`
 }
 
 // 模型思考深度（reasoning effort）的合法取值。

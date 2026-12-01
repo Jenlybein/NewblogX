@@ -320,6 +320,8 @@ onBeforeUnmount(() => {
   <div
     v-if="shouldRender"
     class="jelly-launcher"
+    data-agent-ignore="true"
+    data-page-agent-ignore="true"
     :class="[
       `jelly-launcher--${state}`,
       {

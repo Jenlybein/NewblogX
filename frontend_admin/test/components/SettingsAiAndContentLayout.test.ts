@@ -569,6 +569,47 @@ describe('Slice 3: SettingsAiAgent 减负与双视图白名单', () => {
     const faq = host.querySelector('textarea[data-role="agent-site-faq"]')
     expect(faq?.className).toContain('ai-agent-faq-full')
   })
+
+  it('页面 DOM 操控权限范围与 4 项风控配额可读写往返并带圆圈 i 风险说明', async () => {
+    const store = createMemoryRuntimeConfigTransport()
+    const host = await mountWithStore(SettingsAiAgent, store)
+
+    const scopeSelect = host.querySelector('select[data-role="agent-dom-scope"]') as HTMLSelectElement
+    const concInput = host.querySelector('input[data-role="agent-dom-max-concurrent"]') as HTMLInputElement
+    const adminSteps = host.querySelector('input[data-role="agent-dom-admin-max-steps"]') as HTMLInputElement
+    const userSteps = host.querySelector('input[data-role="agent-dom-user-max-steps"]') as HTMLInputElement
+    const dailyLimit = host.querySelector('input[data-role="agent-dom-daily-user-limit"]') as HTMLInputElement
+
+    expect(scopeSelect.value).toBe('admin_only')
+    expect(concInput.value).toBe('5')
+    expect(adminSteps.value).toBe('8')
+    expect(userSteps.value).toBe('4')
+    expect(dailyLimit.value).toBe('5')
+
+    scopeSelect.value = 'authenticated_users'
+    scopeSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    concInput.value = '12'
+    concInput.dispatchEvent(new Event('input', { bubbles: true }))
+    adminSteps.value = '10'
+    adminSteps.dispatchEvent(new Event('input', { bubbles: true }))
+    userSteps.value = '5'
+    userSteps.dispatchEvent(new Event('input', { bubbles: true }))
+    dailyLimit.value = '0'
+    dailyLimit.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+
+    const saveBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('保存智能体与工具配置'))!
+    saveBtn.click()
+    await vi.waitFor(() => {
+      expect(store.snapshot('ai').agent.dom_agent_scope).toBe('authenticated_users')
+    })
+
+    const persisted = store.snapshot('ai')
+    expect(persisted.agent.dom_max_concurrent_runs).toBe(12)
+    expect(persisted.agent.dom_admin_max_steps).toBe(10)
+    expect(persisted.agent.dom_user_max_steps).toBe(5)
+    expect(persisted.agent.dom_daily_user_limit).toBe(0)
+  })
 })
 
 describe('Slice 4: SettingsAiQuotas 四列网格与可折叠 Skill 绑定', () => {

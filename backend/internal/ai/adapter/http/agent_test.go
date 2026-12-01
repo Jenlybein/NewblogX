@@ -268,6 +268,123 @@ func TestAgentHTTPStreamUIActionFrame(t *testing.T) {
 	}
 }
 
+func authedGinContextWithRole(method, target string, userID ctype.ID, role enum.RoleType) (*gin.Context, *httptest.ResponseRecorder) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(method, target, nil)
+	c.Set("claims", &jwts.MyClaims{
+		Claims: jwts.Claims{
+			UserID: userID,
+			Role:   role,
+		},
+	})
+	return c, w
+}
+
+func TestAgentHTTPCapabilitiesAndToolResult(t *testing.T) {
+	var seq atomic.Uint64
+	aiConf := conf.AI{
+		Enable:            true,
+		AssistantEnabled:  true,
+		MaxConcurrentRuns: 10,
+		Active: &conf.AIProvider{
+			ID:     "1001",
+			Vendor: "openai",
+			Model:  "gpt-4o-mini",
+			Fields: map[string]string{"api_key": "k"},
+		},
+		Agent: conf.AIAgentConfig{
+			ExploreEnabled:       true,
+			ClientActionsEnabled: true,
+			MaxToolSteps:         3,
+			DOMAgentScope:        conf.DOMAgentScopeAdminOnly,
+			DOMMaxConcurrentRuns: 5,
+			DOMAdminMaxSteps:     8,
+			DOMUserMaxSteps:      4,
+			DOMDailyUserLimit:    5,
+		},
+	}
+
+	mgr := agent.NewRunManager(agent.ManagerOptions{
+		Store: agent.NewMemoryRunStore(),
+		Runner: httpStubRunner(func(ctx context.Context, _ conf.AI, req agent.RunRequest, emit agent.Emitter) error {
+			if !req.DOMMode {
+				return emit.EmitDelta(ctx, "normal")
+			}
+			// 发出一次 dom_tool_call 并通过 /tool-result 唤醒
+			return emit.EmitEvent(ctx, agent.EventDOMToolCall, agent.DOMToolCallPayload{
+				CallID: "call_http_1",
+				Tool:   agent.DOMToolObserve,
+				Label:  "观察当前页面元素",
+			})
+		}),
+		AIConfig:       func() conf.AI { return aiConf },
+		MaxConcurrent:  func() int { return 10 },
+		NextID:         func() (ctype.ID, error) { return ctype.NewID(600000 + seq.Add(1)), nil },
+		RunTimeout:     5 * time.Second,
+		BatchWindow:    5 * time.Millisecond,
+		DOMAutoTimeout: 2 * time.Second,
+	})
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = mgr.Shutdown(ctx)
+	})
+	svc := aiapp.New(nil, nil, nil, nil, func() conf.AI { return aiConf }, nil)
+	h := NewHandler(svc, nil, nil).WithRunManager(mgr)
+
+	adminID := ctype.NewID(1)
+	userID := ctype.NewID(2)
+
+	// 1. admin_only 下：站长 allowed=true, mode=full；普通用户 allowed=false, mode=none
+	cAdminCap, wAdminCap := authedGinContextWithRole(http.MethodGet, "/api/ai/agent/capabilities", adminID, enum.RoleAdmin)
+	h.AgentCapabilities(cAdminCap)
+	var capEnv struct {
+		Code int                       `json:"code"`
+		Data AgentCapabilitiesResponse `json:"data"`
+	}
+	if err := json.Unmarshal(wAdminCap.Body.Bytes(), &capEnv); err != nil || !capEnv.Data.DOMAgentAllowed || capEnv.Data.DOMAgentMode != "full" {
+		t.Fatalf("admin capabilities = %s (err=%v)", wAdminCap.Body.String(), err)
+	}
+
+	cUserCap, wUserCap := authedGinContextWithRole(http.MethodGet, "/api/ai/agent/capabilities", userID, enum.RoleUser)
+	h.AgentCapabilities(cUserCap)
+	var userCapEnv struct {
+		Code int                       `json:"code"`
+		Data AgentCapabilitiesResponse `json:"data"`
+	}
+	if err := json.Unmarshal(wUserCap.Body.Bytes(), &userCapEnv); err != nil || userCapEnv.Data.DOMAgentAllowed || userCapEnv.Data.DOMAgentMode != "none" {
+		t.Fatalf("user capabilities in admin_only = %s (err=%v)", wUserCap.Body.String(), err)
+	}
+
+	// 2. 禁区快照在 POST /runs 时被拒绝
+	cBadSnap, wBadSnap := authedGinContextWithRole(http.MethodPost, "/api/ai/agent/runs", adminID, enum.RoleAdmin)
+	cBadSnap.Set("requestJson", AgentRunCreateRequest{
+		Scope:    "global",
+		Messages: []AgentMessage{{Role: "user", Content: "帮我点开设置"}},
+		DOMMode:  true,
+		DOMSnapshot: &AgentDOMSnapshot{
+			SnapshotID: "snap_forbidden",
+			URL:        "/studio/settings",
+			Summary:    "settings",
+		},
+	})
+	h.AgentRunCreate(cBadSnap)
+	if got := wBadSnap.Header().Get("X-Error-Code"); got != "ai.dom_forbidden_route" {
+		t.Fatalf("forbidden route expected ai.dom_forbidden_route, got %q (body=%s)", got, wBadSnap.Body.String())
+	}
+
+	// 3. 普通用户在 admin_only 调 /tool-result 被硬拒绝
+	cToolDenied, wToolDenied := authedGinContextWithRole(http.MethodPost, "/api/ai/agent/runs/123/tool-result", userID, enum.RoleUser)
+	cToolDenied.Set("requestUri", AgentRunIDRequest{ID: ctype.NewID(123)})
+	cToolDenied.Set("requestJson", AgentRunToolResultRequest{CallID: "call_1", OK: true})
+	h.AgentRunToolResult(cToolDenied)
+	if wToolDenied.Header().Get("X-Error-Code") == "" {
+		t.Fatalf("expected error header for unauthorized tool-result, body=%s", wToolDenied.Body.String())
+	}
+}
+
 func parseAgentSSEFrame(t *testing.T, frame string) agent.Event {
 	t.Helper()
 	idx := strings.Index(frame, "data:")

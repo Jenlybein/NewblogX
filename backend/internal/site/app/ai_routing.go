@@ -116,7 +116,20 @@ func isZeroAIAgent(cfg conf.AIAgentConfig) bool {
 		cfg.EnabledTools == nil &&
 		cfg.EnabledClientActions == nil &&
 		cfg.MaxToolSteps == 0 &&
-		cfg.SiteFAQ == ""
+		cfg.SiteFAQ == "" &&
+		strings.TrimSpace(cfg.DOMAgentScope) == "" &&
+		cfg.DOMMaxConcurrentRuns == 0 &&
+		cfg.DOMAdminMaxSteps == 0 &&
+		cfg.DOMUserMaxSteps == 0 &&
+		cfg.DOMDailyUserLimit == 0
+}
+
+func isZeroDOMAgentFields(cfg conf.AIAgentConfig) bool {
+	return strings.TrimSpace(cfg.DOMAgentScope) == "" &&
+		cfg.DOMMaxConcurrentRuns == 0 &&
+		cfg.DOMAdminMaxSteps == 0 &&
+		cfg.DOMUserMaxSteps == 0 &&
+		cfg.DOMDailyUserLimit == 0
 }
 
 func normalizeAIAgent(current, incoming conf.AIAgentConfig) (conf.AIAgentConfig, error) {
@@ -158,9 +171,10 @@ func normalizeAIAgent(current, incoming conf.AIAgentConfig) (conf.AIAgentConfig,
 		tools = append(tools, name)
 	}
 
+	curNorm := config.NormalizeAIAgentConfig(current)
 	var actions []string
 	if incoming.EnabledClientActions == nil {
-		actions = config.NormalizeAIAgentConfig(current).EnabledClientActions
+		actions = curNorm.EnabledClientActions
 	} else {
 		seenActions := make(map[string]struct{}, len(incoming.EnabledClientActions))
 		actions = make([]string, 0, len(incoming.EnabledClientActions))
@@ -180,6 +194,62 @@ func normalizeAIAgent(current, incoming conf.AIAgentConfig) (conf.AIAgentConfig,
 		}
 	}
 
+	domScope := curNorm.DOMAgentScope
+	domMaxConc := curNorm.DOMMaxConcurrentRuns
+	domAdminSteps := curNorm.DOMAdminMaxSteps
+	domUserSteps := curNorm.DOMUserMaxSteps
+	domDailyLimit := curNorm.DOMDailyUserLimit
+
+	if !isZeroDOMAgentFields(incoming) {
+		if rawScope := strings.ToLower(strings.TrimSpace(incoming.DOMAgentScope)); rawScope != "" {
+			if !conf.IsValidDOMAgentScope(rawScope) {
+				return conf.AIAgentConfig{}, apperr.NewWithMessage(
+					apperr.CodeSiteAIAgentInvalid,
+					fmt.Sprintf("非法的页面操作权限范围 %q（仅允许 disabled / admin_only / authenticated_users）", incoming.DOMAgentScope),
+				)
+			}
+			domScope = rawScope
+		}
+		if incoming.DOMMaxConcurrentRuns != 0 {
+			if incoming.DOMMaxConcurrentRuns < config.MinDOMMaxConcurrentRuns || incoming.DOMMaxConcurrentRuns > config.MaxDOMMaxConcurrentRuns {
+				return conf.AIAgentConfig{}, apperr.NewWithMessage(
+					apperr.CodeSiteAIAgentInvalid,
+					fmt.Sprintf("页面操作独立并发上限必须在 %d–%d 之间，收到 %d",
+						config.MinDOMMaxConcurrentRuns, config.MaxDOMMaxConcurrentRuns, incoming.DOMMaxConcurrentRuns),
+				)
+			}
+			domMaxConc = incoming.DOMMaxConcurrentRuns
+		}
+		if incoming.DOMAdminMaxSteps != 0 {
+			if incoming.DOMAdminMaxSteps < config.MinDOMAdminMaxSteps || incoming.DOMAdminMaxSteps > config.MaxDOMAdminMaxSteps {
+				return conf.AIAgentConfig{}, apperr.NewWithMessage(
+					apperr.CodeSiteAIAgentInvalid,
+					fmt.Sprintf("站长页面操作最大步数必须在 %d–%d 之间，收到 %d",
+						config.MinDOMAdminMaxSteps, config.MaxDOMAdminMaxSteps, incoming.DOMAdminMaxSteps),
+				)
+			}
+			domAdminSteps = incoming.DOMAdminMaxSteps
+		}
+		if incoming.DOMUserMaxSteps != 0 {
+			if incoming.DOMUserMaxSteps < config.MinDOMUserMaxSteps || incoming.DOMUserMaxSteps > config.MaxDOMUserMaxSteps {
+				return conf.AIAgentConfig{}, apperr.NewWithMessage(
+					apperr.CodeSiteAIAgentInvalid,
+					fmt.Sprintf("普通用户页面操作最大步数必须在 %d–%d 之间，收到 %d",
+						config.MinDOMUserMaxSteps, config.MaxDOMUserMaxSteps, incoming.DOMUserMaxSteps),
+				)
+			}
+			domUserSteps = incoming.DOMUserMaxSteps
+		}
+		if incoming.DOMDailyUserLimit < 0 || incoming.DOMDailyUserLimit > config.MaxDOMDailyUserLimit {
+			return conf.AIAgentConfig{}, apperr.NewWithMessage(
+				apperr.CodeSiteAIAgentInvalid,
+				fmt.Sprintf("普通用户每日页面操作次数上限必须在 0–%d 之间，收到 %d",
+					config.MaxDOMDailyUserLimit, incoming.DOMDailyUserLimit),
+			)
+		}
+		domDailyLimit = incoming.DOMDailyUserLimit
+	}
+
 	return conf.AIAgentConfig{
 		ExploreEnabled:       incoming.ExploreEnabled,
 		CompanionEnabled:     incoming.CompanionEnabled,
@@ -189,6 +259,11 @@ func normalizeAIAgent(current, incoming conf.AIAgentConfig) (conf.AIAgentConfig,
 		EnabledClientActions: actions,
 		MaxToolSteps:         incoming.MaxToolSteps,
 		SiteFAQ:              faq,
+		DOMAgentScope:        domScope,
+		DOMMaxConcurrentRuns: domMaxConc,
+		DOMAdminMaxSteps:     domAdminSteps,
+		DOMUserMaxSteps:      domUserSteps,
+		DOMDailyUserLimit:    domDailyLimit,
 	}, nil
 }
 

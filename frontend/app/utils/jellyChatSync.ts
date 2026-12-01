@@ -28,7 +28,8 @@ export type JellyClientActionName =
   | "like_article"
   | "bookmark_article"
   | "follow_author"
-  | "create_draft_with_outline";
+  | "create_draft_with_outline"
+  | "dom_click";
 
 export type JellyActionCardStatus = "pending" | "running" | "confirmed" | "dismissed" | "failed";
 
@@ -63,6 +64,8 @@ export interface JellyActiveRunState {
   assistantMessageId: string;
   ownerTabId: string;
   heartbeatAt: number;
+  /** 若页面刷新/重连时仍有未回执的 DOM 工具调用，重连后立即上报 aborted: true 释放后端锁。 */
+  pendingDomCallId?: string;
 }
 
 export interface JellyChatBucket {
@@ -346,6 +349,9 @@ export function readJellyChatBucket(
             assistantMessageId: typeof rawRun.assistantMessageId === "string" ? rawRun.assistantMessageId : "",
             ownerTabId: typeof rawRun.ownerTabId === "string" ? rawRun.ownerTabId : "",
             heartbeatAt: typeof rawRun.heartbeatAt === "number" ? rawRun.heartbeatAt : 0,
+            ...(typeof rawRun.pendingDomCallId === "string" && rawRun.pendingDomCallId.trim()
+              ? { pendingDomCallId: rawRun.pendingDomCallId.trim() }
+              : {}),
           }
         : null;
 

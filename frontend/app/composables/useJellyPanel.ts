@@ -8,7 +8,9 @@ import {
   AgentRunStreamError,
   cancelAgentRun,
   createAgentRun,
+  getAgentCapabilities,
   streamAgentRun,
+  submitAgentToolResult,
   type AgentRunCreateInput,
   type AgentRunCreateResult,
   type AgentRunEvent,
@@ -16,6 +18,13 @@ import {
   type StreamAgentRunOptions,
 } from "~/services/ai";
 import { ApiBusinessError, ApiTimeoutError } from "~/services/http/errors";
+import type { AgentCapabilities, AgentRunToolResultInput } from "~/types/api";
+import {
+  loadPageAgentDomController,
+  type JellyDomActionResult,
+  type JellyDomController,
+} from "~/utils/jellyDomController";
+import { isForbiddenDomRoute, type DomAgentMode } from "~/utils/jellyDomGuard";
 import {
   JELLY_PERSIST_THROTTLE_MS,
   JELLY_TAB_HEARTBEAT_INTERVAL_MS,
@@ -167,6 +176,15 @@ export function classifyJellyPanelError(error: unknown): { kind: JellyPanelError
     if (errorCode === "ai.run_forbidden") {
       return { kind: "generic", text: "无权访问该对话运行记录。" };
     }
+    if (errorCode === "ai.dom_forbidden") {
+      return { kind: "generic", text: "当前账号或站点策略未开启页面操控权限。" };
+    }
+    if (errorCode === "ai.dom_forbidden_route") {
+      return { kind: "generic", text: "当前页面属于安全隔离禁区，禁止页面操作。" };
+    }
+    if (errorCode === "ai.dom_snapshot_invalid") {
+      return { kind: "generic", text: "页面快照无效或体积超出限制，请重试。" };
+    }
     if (errorCode.startsWith("auth.")) {
       return { kind: "auth", text: JELLY_PANEL_ERROR_TEXTS.auth };
     }
@@ -212,6 +230,8 @@ export interface JellyAgentRunApi {
   createRun: (input: AgentRunCreateInput) => Promise<AgentRunCreateResult>;
   streamRun: (runId: string, options: StreamAgentRunOptions) => Promise<void>;
   cancelRun: (runId: string) => Promise<unknown>;
+  submitToolResult?: (runId: string, input: AgentRunToolResultInput) => Promise<unknown>;
+  getCapabilities?: () => Promise<AgentCapabilities>;
 }
 
 export interface JellyScopeInfo {
@@ -226,8 +246,12 @@ export interface JellyPanelDeps {
   readerContext?: JellyReaderContextApi | null;
   /** 前端动作宿主回调覆写（单测注入替身；缺省走真实 router/uiStore/业务接口）。 */
   actionHost?: Partial<Omit<JellyActionsDeps, "getExecutedActionIds" | "markActionExecuted">>;
-  /** 智能体运行态三接口；缺省走 services/ai.ts。 */
+  /** 智能体运行态接口；缺省走 services/ai.ts。 */
   agentApi?: JellyAgentRunApi;
+  /** 按需懒加载页面 DOM 控制器（仅开启「页面操作」开关后才触发；单测可注入替身）。 */
+  loadDomController?: () => Promise<JellyDomController>;
+  /** 当前页面路由路径（用于禁区路由判定；缺省读当前路由或 window.location.pathname）。 */
+  getCurrentPath?: () => string;
   /** 本地分桶存储；缺省走 window.localStorage。 */
   storage?: JellyStorageLike | null;
   /** 跨标签页同步传输层；缺省走 BroadcastChannel + storage 兜底。 */
@@ -277,6 +301,28 @@ function defaultGetScope(): JellyScopeInfo {
   return resolveJellyScopeFromPath(useRoute().path);
 }
 
+function defaultGetCurrentPath(): string {
+  try {
+    const route = useRoute();
+    if (route && typeof route.path === "string" && route.path) {
+      return route.path;
+    }
+  } catch {
+    // 非 Nuxt 路由上下文（如单测）回落浏览器地址栏路径。
+  }
+  if (typeof window !== "undefined" && window.location?.pathname) {
+    return window.location.pathname;
+  }
+  return "/";
+}
+
+function normalizeDomAgentMode(raw: unknown): DomAgentMode {
+  if (raw === "full" || raw === "readonly") {
+    return raw;
+  }
+  return "none";
+}
+
 function readBrowserLocalStorage(): JellyStorageLike | null {
   if (typeof window === "undefined") return null;
   try {
@@ -296,11 +342,17 @@ export function useJellyPanel(deps: JellyPanelDeps) {
   const { assistant } = deps;
   const readerContext: JellyReaderContextApi | null =
     deps.readerContext !== undefined ? deps.readerContext : useJellyReaderContext();
-  const agentApi: JellyAgentRunApi = deps.agentApi ?? {
-    createRun: createAgentRun,
-    streamRun: streamAgentRun,
-    cancelRun: cancelAgentRun,
-  };
+  const agentApi: JellyAgentRunApi = deps.agentApi
+    ? deps.agentApi
+    : {
+        createRun: createAgentRun,
+        streamRun: streamAgentRun,
+        cancelRun: cancelAgentRun,
+        submitToolResult: submitAgentToolResult,
+        getCapabilities: getAgentCapabilities,
+      };
+  const loadDomController = deps.loadDomController ?? loadPageAgentDomController;
+  const resolveCurrentPath = deps.getCurrentPath ?? defaultGetCurrentPath;
   const storage: JellyStorageLike | null =
     deps.storage === undefined ? readBrowserLocalStorage() : deps.storage;
   const ownsSyncTransport = deps.syncTransport === undefined;
@@ -330,8 +382,15 @@ export function useJellyPanel(deps: JellyPanelDeps) {
   const activeRun = ref<JellyActiveRunState | null>(null);
   const bucketRev = ref(0);
   const executedActionIds = ref<string[]>([]);
+  const domAgentAllowed = ref(false);
+  const domAgentMode = ref<DomAgentMode>("none");
+  const domModeEnabled = ref(false);
+  const domControllerLoading = ref(false);
 
   const activeController = ref<AbortController | null>(null);
+  let domController: JellyDomController | null = null;
+  let domControllerPromise: Promise<JellyDomController> | null = null;
+  let domCapabilityEpoch = 0;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   let remoteWatchdogTimer: ReturnType<typeof setInterval> | null = null;
   let persistThrottleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -387,6 +446,171 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     };
   });
   const isArticleScope = computed(() => Boolean(currentScopeInfo.value.articleId));
+  const currentPath = computed(() => resolveCurrentPath());
+  const isForbiddenDomPage = computed(() => isForbiddenDomRoute(currentPath.value));
+  const canToggleDomMode = computed(
+    () =>
+      domAgentAllowed.value &&
+      domAgentMode.value !== "none" &&
+      !isForbiddenDomPage.value &&
+      !pending.value &&
+      !remoteGenerating.value,
+  );
+  const isDomModeActive = computed(
+    () =>
+      domModeEnabled.value &&
+      domAgentAllowed.value &&
+      domAgentMode.value !== "none" &&
+      !isForbiddenDomPage.value,
+  );
+
+  function disposeDomController() {
+    const ctrl = domController;
+    domController = null;
+    domControllerPromise = null;
+    domControllerLoading.value = false;
+    try {
+      ctrl?.dispose();
+    } catch {
+      // 销毁失败不影响主流程。
+    }
+  }
+
+  async function ensureDomController(): Promise<JellyDomController> {
+    if (domController) return domController;
+    if (!domControllerPromise) {
+      domControllerLoading.value = true;
+      domControllerPromise = loadDomController()
+        .then((ctrl) => {
+          domController = ctrl;
+          return ctrl;
+        })
+        .catch((err) => {
+          domControllerPromise = null;
+          throw err;
+        })
+        .finally(() => {
+          domControllerLoading.value = false;
+        });
+    }
+    return domControllerPromise;
+  }
+
+  async function refreshDomCapabilities(uid: string) {
+    domCapabilityEpoch += 1;
+    const capEpoch = domCapabilityEpoch;
+    if (!uid || !agentApi.getCapabilities) {
+      domAgentAllowed.value = false;
+      domAgentMode.value = "none";
+      domModeEnabled.value = false;
+      disposeDomController();
+      return;
+    }
+    try {
+      const cap = await agentApi.getCapabilities();
+      if (capEpoch !== domCapabilityEpoch) return;
+      const mode = normalizeDomAgentMode(cap?.dom_agent_mode);
+      const allowed = Boolean(cap?.dom_agent_allowed) && mode !== "none";
+      domAgentAllowed.value = allowed;
+      domAgentMode.value = allowed ? mode : "none";
+      if (!allowed) {
+        domModeEnabled.value = false;
+        disposeDomController();
+      }
+    } catch {
+      if (capEpoch !== domCapabilityEpoch) return;
+      domAgentAllowed.value = false;
+      domAgentMode.value = "none";
+      domModeEnabled.value = false;
+      disposeDomController();
+    }
+  }
+
+  function setDomModeEnabled(enabled: boolean) {
+    if (!enabled) {
+      domModeEnabled.value = false;
+      void domController?.cleanup().catch(() => {});
+      return;
+    }
+    if (!domAgentAllowed.value || domAgentMode.value === "none" || isForbiddenDomPage.value) {
+      domModeEnabled.value = false;
+      return;
+    }
+    domModeEnabled.value = true;
+  }
+
+  function toggleDomMode() {
+    setDomModeEnabled(!domModeEnabled.value);
+  }
+
+  async function submitDomToolResultSafe(runId: string, payload: AgentRunToolResultInput) {
+    if (!agentApi.submitToolResult || !runId || !payload.call_id) return;
+    try {
+      await agentApi.submitToolResult(runId, payload);
+    } catch {
+      // 回执上报失败时不抛未捕获异常；后端挂起超时兜底释放。
+    }
+  }
+
+  function clearPendingDomCallId(runId: string, callId: string) {
+    if (
+      activeRun.value &&
+      activeRun.value.runId === runId &&
+      activeRun.value.pendingDomCallId === callId
+    ) {
+      activeRun.value.pendingDomCallId = undefined;
+      persistNow(false);
+    }
+  }
+
+  async function abortPendingDomCall(runId: string, callId: string, reason: string) {
+    if (!runId || !callId) return;
+    clearPendingDomCallId(runId, callId);
+    await submitDomToolResultSafe(runId, {
+      call_id: callId,
+      ok: false,
+      aborted: true,
+      message: reason,
+    });
+  }
+
+  async function runDomToolCommand(
+    tool: string,
+    params: Record<string, unknown>,
+    mode: DomAgentMode,
+  ): Promise<JellyDomActionResult> {
+    if (mode === "none" || isForbiddenDomPage.value) {
+      return { ok: false, message: "当前页面属于安全隔离禁区或未授权页面操作。" };
+    }
+    const ctrl = await ensureDomController();
+    if (tool === "dom_observe") {
+      const snapshot = await ctrl.observe(mode);
+      return { ok: true, message: "已获取最新页面快照", snapshot };
+    }
+    if (tool === "dom_scroll") {
+      const rawDir = typeof params.direction === "string" ? params.direction.toLowerCase() : "down";
+      const direction = rawDir === "up" ? "up" : "down";
+      const pages = typeof params.pages === "number" && Number.isFinite(params.pages) ? params.pages : 1;
+      const index = typeof params.index === "number" && Number.isInteger(params.index) ? params.index : undefined;
+      return ctrl.scroll({ direction, pages, ...(index !== undefined ? { index } : {}) }, mode);
+    }
+    if (tool === "dom_input") {
+      const index = typeof params.index === "number" && Number.isInteger(params.index) ? params.index : -1;
+      const text = typeof params.text === "string" ? params.text : "";
+      if (index < 0) {
+        return { ok: false, message: "缺少有效的输入框编号。" };
+      }
+      return ctrl.input(index, text, mode);
+    }
+    if (tool === "dom_click") {
+      const index = typeof params.index === "number" && Number.isInteger(params.index) ? params.index : -1;
+      if (index < 0) {
+        return { ok: false, message: "缺少有效的页面元素编号。" };
+      }
+      return ctrl.click(index, mode);
+    }
+    return { ok: false, message: `不支持的页面 DOM 工具：${tool}` };
+  }
 
   const canSend = computed(() => Boolean(draft.value.trim()) && !pending.value && !remoteGenerating.value);
   const showEmptyState = computed(() => messages.value.length === 0);
@@ -631,6 +855,54 @@ export function useJellyPanel(deps: JellyPanelDeps) {
 
     card.status = "running";
     card.errorMessage = undefined;
+
+    if (card.action === "dom_click") {
+      const runId = typeof card.params.run_id === "string" ? card.params.run_id : activeRun.value?.runId || "";
+      const callId = typeof card.params.call_id === "string" ? card.params.call_id : card.actionId;
+      const snapshotId = typeof card.params.snapshot_id === "string" ? card.params.snapshot_id : undefined;
+      const index = typeof card.params.index === "number" && Number.isInteger(card.params.index) ? card.params.index : -1;
+      let outcome: JellyDomActionResult;
+      try {
+        if (index < 0) {
+          outcome = { ok: false, message: "目标元素编号无效，无法执行点击。" };
+        } else {
+          outcome = await runDomToolCommand("dom_click", { index }, domAgentMode.value);
+        }
+      } catch (err) {
+        outcome = {
+          ok: false,
+          message: err instanceof Error && err.message ? err.message : "页面点击执行失败",
+        };
+      }
+
+      clearPendingDomCallId(runId, callId);
+      await submitDomToolResultSafe(runId, {
+        call_id: callId,
+        snapshot_id: outcome.snapshot?.snapshot_id || snapshotId,
+        ok: outcome.ok,
+        message: outcome.message,
+        ...(outcome.snapshot ? { snapshot: outcome.snapshot } : {}),
+      });
+
+      card.status = outcome.ok ? "confirmed" : "failed";
+      card.resultText = outcome.ok ? outcome.message || "已完成页面点击操作" : undefined;
+      card.errorMessage = outcome.ok ? undefined : outcome.message || "页面点击执行失败";
+      persistNow(true);
+
+      if (loadedUserId) {
+        syncTransport?.postMessage({
+          type: "action_card_update",
+          tabId,
+          userId: normalizeJellyUserId(loadedUserId),
+          scope: loadedScope,
+          rev: bucketRev.value,
+          messageId: msg.id,
+          card: cloneJellyActionCard(card),
+        });
+      }
+      return;
+    }
+
     const result = await actionsApi.executeConfirmationCard(card);
     card.status = result.status;
     card.resultText = result.resultText;
@@ -661,6 +933,19 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     card.status = "dismissed";
     card.errorMessage = undefined;
     persistNow(true);
+
+    if (card.action === "dom_click") {
+      const runId = typeof card.params.run_id === "string" ? card.params.run_id : activeRun.value?.runId || "";
+      const callId = typeof card.params.call_id === "string" ? card.params.call_id : card.actionId;
+      const snapshotId = typeof card.params.snapshot_id === "string" ? card.params.snapshot_id : undefined;
+      clearPendingDomCallId(runId, callId);
+      void submitDomToolResultSafe(runId, {
+        call_id: callId,
+        snapshot_id: snapshotId,
+        ok: false,
+        message: "用户取消了该页面操作",
+      });
+    }
 
     if (loadedUserId) {
       syncTransport?.postMessage({
@@ -768,8 +1053,82 @@ export function useJellyPanel(deps: JellyPanelDeps) {
         return;
       }
 
+      if (event.type === "dom_tool_call") {
+        const data = event.data && typeof event.data === "object" ? event.data : {};
+        const callId = typeof data.call_id === "string" ? data.call_id.trim() : "";
+        const tool = typeof data.tool === "string" ? data.tool.trim() : "";
+        const snapshotId = typeof data.snapshot_id === "string" ? data.snapshot_id.trim() : "";
+        const label = typeof data.label === "string" ? data.label.trim() : "";
+        const confirm = Boolean(data.confirm);
+        const rawParams =
+          data.params && typeof data.params === "object" && !Array.isArray(data.params)
+            ? { ...(data.params as Record<string, unknown>) }
+            : {};
+        if (!callId || !tool) return;
+
+        const isEventReplay =
+          Boolean(event.replay) ||
+          (isResume &&
+            Boolean(afterCursor) &&
+            Boolean(event.id) &&
+            compareJellyStreamCursor(event.id, afterCursor) <= 0);
+        if (isEventReplay) {
+          // 刷新重连回放的挂起 DOM 工具帧绝不重放执行，立即上报 aborted=true 释放后端锁。
+          void abortPendingDomCall(runId, callId, "页面已刷新或重连，中断未完成的页面操作");
+          return;
+        }
+
+        if (activeRun.value && activeRun.value.runId === runId) {
+          activeRun.value.pendingDomCallId = callId;
+          persistNow(false);
+        }
+
+        if (confirm) {
+          upsertMessageActionCard(
+            assistantMessageId,
+            {
+              actionId: callId,
+              action: "dom_click",
+              label: label || "执行页面点击操作",
+              params: {
+                ...rawParams,
+                run_id: runId,
+                call_id: callId,
+                tool,
+                ...(snapshotId ? { snapshot_id: snapshotId } : {}),
+              },
+              status: "pending",
+            },
+            true,
+          );
+          return;
+        }
+
+        void (async () => {
+          let outcome: JellyDomActionResult;
+          try {
+            outcome = await runDomToolCommand(tool, rawParams, domAgentMode.value);
+          } catch (err) {
+            outcome = {
+              ok: false,
+              message: err instanceof Error && err.message ? err.message : "页面操作执行失败",
+            };
+          }
+          clearPendingDomCallId(runId, callId);
+          await submitDomToolResultSafe(runId, {
+            call_id: callId,
+            snapshot_id: outcome.snapshot?.snapshot_id || snapshotId || undefined,
+            ok: outcome.ok,
+            message: outcome.message,
+            ...(outcome.snapshot ? { snapshot: outcome.snapshot } : {}),
+          });
+        })();
+        return;
+      }
+
       if (event.type === "done") {
         terminalStatus = "done";
+        void domController?.cleanup().catch(() => {});
         if (msg) {
           msg.streaming = false;
           if (!msg.content.trim() && !(msg.actions && msg.actions.length > 0)) {
@@ -781,6 +1140,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
 
       if (event.type === "canceled") {
         terminalStatus = "canceled";
+        void domController?.cleanup().catch(() => {});
         if (msg) {
           msg.streaming = false;
           msg.stopped = true;
@@ -793,6 +1153,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
 
       if (event.type === "error") {
         terminalStatus = "error";
+        void domController?.cleanup().catch(() => {});
         const errCode = typeof event.data?.code === "string" ? event.data.code : undefined;
         const errMsg = typeof event.data?.message === "string" ? event.data.message : "";
         const classified = classifyJellyPanelError({ code: errCode, message: errMsg });
@@ -922,6 +1283,19 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       return;
     }
 
+    // 若上次页面刷新/断开时存在挂起的 DOM 工具调用，立刻上报 aborted=true 释放后端锁。
+    if (run.pendingDomCallId) {
+      const staleCallId = run.pendingDomCallId;
+      run.pendingDomCallId = undefined;
+      persistNow(false);
+      void submitDomToolResultSafe(run.runId, {
+        call_id: staleCallId,
+        ok: false,
+        aborted: true,
+        message: "页面已刷新或重连，中断未完成的页面操作",
+      });
+    }
+
     // 刷新页面或关闭重开（5 分钟内）：自动凭 cursor 断点续传（标记 isResume=true 防自动动作重放）！
     void attachToRun(run.runId, run.cursor, run.assistantMessageId, epoch, true);
   }
@@ -1011,11 +1385,23 @@ export function useJellyPanel(deps: JellyPanelDeps) {
               ...(quotedSelection ? { selected_text: quotedSelection } : {}),
             }
           : { kind: "global" };
+        let initialDomSnapshot: AgentRunCreateInput["dom_snapshot"];
+        const enableDomRun = isDomModeActive.value;
+        if (enableDomRun) {
+          const ctrl = await ensureDomController();
+          initialDomSnapshot = await ctrl.observe(domAgentMode.value);
+        }
         const created = await agentApi.createRun({
           scope: loadedScope,
           messages: [...history, { role: "user", content }],
           page_context: pageContext,
           ...(intentHint ? { intent_hint: intentHint } : {}),
+          ...(enableDomRun
+            ? {
+                dom_mode: true,
+                ...(initialDomSnapshot ? { dom_snapshot: initialDomSnapshot } : {}),
+              }
+            : {}),
         });
         runId = created.run_id;
       } catch (error) {
@@ -1096,6 +1482,16 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     pending.value = false;
     remoteGenerating.value = false;
     persistNow(true);
+    void domController?.cleanup().catch(() => {});
+
+    if (current.pendingDomCallId) {
+      void submitDomToolResultSafe(current.runId, {
+        call_id: current.pendingDomCallId,
+        ok: false,
+        aborted: true,
+        message: "用户主动停止了本次回答",
+      });
+    }
 
     if (msg && loadedUserId) {
       syncTransport?.postMessage({
@@ -1128,6 +1524,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     pending.value = false;
     remoteGenerating.value = false;
     persistNow(true);
+    void domController?.cleanup().catch(() => {});
 
     if (loadedUserId) {
       syncTransport?.postMessage({
@@ -1292,6 +1689,17 @@ export function useJellyPanel(deps: JellyPanelDeps) {
   const unsubscribeSync = syncTransport?.subscribe(handleSyncMessage) ?? null;
 
   const handlePageHide = () => {
+    if (activeRun.value?.pendingDomCallId) {
+      const pendingRunId = activeRun.value.runId;
+      const pendingCallId = activeRun.value.pendingDomCallId;
+      activeRun.value.pendingDomCallId = undefined;
+      void submitDomToolResultSafe(pendingRunId, {
+        call_id: pendingCallId,
+        ok: false,
+        aborted: true,
+        message: "页面即将离开或刷新，已释放挂起操作",
+      });
+    }
     if (dirtyPersist || activeRun.value) {
       persistNow(false);
     }
@@ -1314,10 +1722,28 @@ export function useJellyPanel(deps: JellyPanelDeps) {
           userId: uid,
         });
       }
+      if (!prev || prev[0] !== uid) {
+        void refreshDomCapabilities(uid);
+      }
       loadBucket(uid, scope);
     },
     { immediate: true },
   );
+
+  // 面板展开且已登录时刷新一次 DOM 操控能力，确保后台实时开关生效。
+  watch(isOpen, (opened) => {
+    if (opened && currentUserId.value) {
+      void refreshDomCapabilities(currentUserId.value);
+    }
+  });
+
+  // 跳转到安全禁区路由时自动关闭「页面操作」开关并清理页面高亮。
+  watch(isForbiddenDomPage, (forbidden) => {
+    if (forbidden && domModeEnabled.value) {
+      domModeEnabled.value = false;
+      void domController?.cleanup().catch(() => {});
+    }
+  });
 
   // 接收来自阅读页 ShadowRoot 划词浮标「问捏捏」的引用文本，仅绑定当前文章作用域。
   if (readerContext) {
@@ -1340,6 +1766,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       handlePageHide();
       clearPersistThrottle();
       detachLocalStream();
+      disposeDomController();
       unsubscribeSync?.();
       if (ownsSyncTransport) {
         syncTransport?.close?.();
@@ -1365,12 +1792,22 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     showEmptyState,
     quickQuestions,
     articleQuickActions: JELLY_ARTICLE_QUICK_ACTIONS,
+    domAgentAllowed,
+    domAgentMode,
+    domModeEnabled,
+    domControllerLoading,
+    isForbiddenDomPage,
+    canToggleDomMode,
+    isDomModeActive,
     // 动作
     send,
     sendQuickAction,
     clearSelectedText,
     confirmActionCard,
     dismissActionCard,
+    setDomModeEnabled,
+    toggleDomMode,
+    refreshDomCapabilities: () => refreshDomCapabilities(currentUserId.value),
     stop,
     clear,
     retryExpired,

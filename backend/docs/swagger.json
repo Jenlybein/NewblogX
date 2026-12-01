@@ -9,6 +9,27 @@
                     "companion_enabled": {
                         "type": "boolean"
                     },
+                    "dom_admin_max_steps": {
+                        "type": "integer"
+                    },
+                    "dom_agent_scope": {
+                        "description": "页面 DOM 操控分级风控与独立资源配额（#550，零 DDL 落 runtime_config.ai JSON）。",
+                        "enum": [
+                            "disabled",
+                            "admin_only",
+                            "authenticated_users"
+                        ],
+                        "type": "string"
+                    },
+                    "dom_daily_user_limit": {
+                        "type": "integer"
+                    },
+                    "dom_max_concurrent_runs": {
+                        "type": "integer"
+                    },
+                    "dom_user_max_steps": {
+                        "type": "integer"
+                    },
                     "enabled_client_actions": {
                         "items": {
                             "type": "string"
@@ -288,6 +309,98 @@
                 },
                 "type": "object"
             },
+            "internal_ai_adapter_http.AgentCapabilitiesResponse": {
+                "properties": {
+                    "dom_agent_allowed": {
+                        "type": "boolean"
+                    },
+                    "dom_agent_mode": {
+                        "enum": [
+                            "none",
+                            "readonly",
+                            "full"
+                        ],
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "internal_ai_adapter_http.AgentDOMElementMeta": {
+                "properties": {
+                    "aria_label": {
+                        "maxLength": 200,
+                        "type": "string"
+                    },
+                    "href": {
+                        "maxLength": 512,
+                        "type": "string"
+                    },
+                    "index": {
+                        "type": "integer"
+                    },
+                    "placeholder": {
+                        "maxLength": 200,
+                        "type": "string"
+                    },
+                    "risk": {
+                        "enum": [
+                            "read",
+                            "write",
+                            "high"
+                        ],
+                        "maxLength": 16,
+                        "type": "string"
+                    },
+                    "role": {
+                        "maxLength": 32,
+                        "type": "string"
+                    },
+                    "tag": {
+                        "maxLength": 32,
+                        "type": "string"
+                    },
+                    "text": {
+                        "maxLength": 200,
+                        "type": "string"
+                    },
+                    "type": {
+                        "maxLength": 32,
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "internal_ai_adapter_http.AgentDOMSnapshot": {
+                "properties": {
+                    "elements": {
+                        "items": {
+                            "$ref": "#/components/schemas/internal_ai_adapter_http.AgentDOMElementMeta"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "snapshot_id": {
+                        "maxLength": 64,
+                        "type": "string"
+                    },
+                    "summary": {
+                        "type": "string"
+                    },
+                    "title": {
+                        "maxLength": 200,
+                        "type": "string"
+                    },
+                    "url": {
+                        "maxLength": 512,
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "snapshot_id",
+                    "url"
+                ],
+                "type": "object"
+            },
             "internal_ai_adapter_http.AgentMessage": {
                 "properties": {
                     "content": {
@@ -326,6 +439,12 @@
             },
             "internal_ai_adapter_http.AgentRunCreateRequest": {
                 "properties": {
+                    "dom_mode": {
+                        "type": "boolean"
+                    },
+                    "dom_snapshot": {
+                        "$ref": "#/components/schemas/internal_ai_adapter_http.AgentDOMSnapshot"
+                    },
                     "intent_hint": {
                         "maxLength": 64,
                         "type": "string"
@@ -358,6 +477,35 @@
                         "type": "string"
                     }
                 },
+                "type": "object"
+            },
+            "internal_ai_adapter_http.AgentRunToolResultRequest": {
+                "properties": {
+                    "aborted": {
+                        "type": "boolean"
+                    },
+                    "call_id": {
+                        "maxLength": 64,
+                        "type": "string"
+                    },
+                    "message": {
+                        "maxLength": 500,
+                        "type": "string"
+                    },
+                    "ok": {
+                        "type": "boolean"
+                    },
+                    "snapshot": {
+                        "$ref": "#/components/schemas/internal_ai_adapter_http.AgentDOMSnapshot"
+                    },
+                    "snapshot_id": {
+                        "maxLength": 64,
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "call_id"
+                ],
                 "type": "object"
             },
             "internal_ai_adapter_http.BaseRequest": {
@@ -7154,6 +7302,20 @@
             "myblogx_internal_kernel.EmptyData": {
                 "type": "object"
             },
+            "myblogx_internal_kernel.Envelope-internal_ai_adapter_http_AgentCapabilitiesResponse": {
+                "properties": {
+                    "code": {
+                        "type": "integer"
+                    },
+                    "data": {
+                        "$ref": "#/components/schemas/internal_ai_adapter_http.AgentCapabilitiesResponse"
+                    },
+                    "msg": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "myblogx_internal_kernel.Envelope-internal_ai_adapter_http_AgentRunCreateResponse": {
                 "properties": {
                     "code": {
@@ -9739,6 +9901,31 @@
         "url": ""
     },
     "paths": {
+        "/ai/agent/capabilities": {
+            "get": {
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/myblogx_internal_kernel.Envelope-internal_ai_adapter_http_AgentCapabilitiesResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "获取当前用户的智能体能力",
+                "tags": [
+                    "ai"
+                ]
+            }
+        },
         "/ai/agent/runs": {
             "post": {
                 "requestBody": {
@@ -9852,6 +10039,55 @@
                     }
                 ],
                 "summary": "订阅智能体运行态 SSE 事件流",
+                "tags": [
+                    "ai"
+                ]
+            }
+        },
+        "/ai/agent/runs/{id}/tool-result": {
+            "post": {
+                "parameters": [
+                    {
+                        "description": "运行态 ID",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/internal_ai_adapter_http.AgentRunToolResultRequest",
+                                "summary": "body",
+                                "description": "DOM 工具执行回执"
+                            }
+                        }
+                    },
+                    "description": "DOM 工具执行回执",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/myblogx_internal_kernel.Envelope-myblogx_internal_kernel_EmptyData"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "上报智能体页面 DOM 工具执行结果",
                 "tags": [
                     "ai"
                 ]

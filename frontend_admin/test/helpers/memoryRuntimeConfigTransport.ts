@@ -114,6 +114,11 @@ export function defaultAiFixture(): AIRuntimeConfig {
       ],
       max_tool_steps: 3,
       site_faq: '',
+      dom_agent_scope: 'admin_only',
+      dom_max_concurrent_runs: 5,
+      dom_admin_max_steps: 8,
+      dom_user_max_steps: 4,
+      dom_daily_user_limit: 5,
     },
     scene_skills: { scoring: ['scoring'], moderation: ['moderation'] },
     daily_limits: {

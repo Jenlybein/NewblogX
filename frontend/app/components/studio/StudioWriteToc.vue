@@ -20,12 +20,22 @@ defineProps<{
   items: TocItem[];
 }>();
 
-const emit = defineEmits<{ jump: [id: string] }>();
+const emit = defineEmits<{ jump: [id: string]; close: [] }>();
 </script>
 
 <template>
-  <aside v-show="visible" class="write-page__toc">
-    <div class="write-page__toc-header">目录</div>
+  <aside class="write-page__toc" :class="{ 'is-open': visible }" :aria-hidden="!visible">
+    <div class="write-page__toc-header">
+      <span>目录</span>
+      <button
+        type="button"
+        class="write-page__toc-close"
+        aria-label="收起目录"
+        @click="emit('close')"
+      >
+        ×
+      </button>
+    </div>
     <nav class="write-page__toc-list">
       <button
         v-for="item in items"

@@ -14,6 +14,7 @@
 
 .write-page {
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
 }
@@ -52,13 +53,48 @@
   background: var(--color-bg-subtle);
 }
 
+.write-page__toc:not(.is-open) {
+  display: none;
+}
+
 :deep(.write-page__toc-header) {
-  padding: 18px 16px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 16px 14px 10px 16px;
   font-size: 13px;
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--color-ink-muted);
+}
+
+:deep(.write-page__toc-close) {
+  display: none;
+  width: 2.75rem;
+  height: 2.75rem;
+  place-items: center;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-raised);
+  color: var(--color-ink-muted);
+  font-size: 1.125rem;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
+}
+
+:deep(.write-page__toc-close:active) {
+  transform: scale(0.95);
+}
+
+:deep(.write-page__toc-close:focus-visible) {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
 }
 
 :deep(.write-page__toc-list) {
@@ -79,17 +115,34 @@
   font-size: 13px;
   line-height: 1.35;
   transition:
-    background var(--motion-fast) var(--motion-ease),
+    background-color var(--motion-fast) var(--motion-ease),
     color var(--motion-fast) var(--motion-ease),
     border-color var(--motion-fast) var(--motion-ease),
     transform var(--motion-fast) var(--motion-ease);
 }
 
-:deep(.write-page__toc-item:hover) {
-  transform: translateX(1px);
-  background: var(--color-line-faint);
-  border-color: var(--color-line);
-  color: var(--color-ink);
+:deep(.write-page__toc-item:active) {
+  background: var(--color-bg-subtle);
+  transform: scale(0.98);
+}
+
+:deep(.write-page__toc-item:focus-visible) {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  :deep(.write-page__toc-item:hover) {
+    transform: translateX(1px);
+    background: var(--color-line-faint);
+    border-color: var(--color-line);
+    color: var(--color-ink);
+  }
+
+  :deep(.write-page__toc-close:hover) {
+    background: var(--color-hover-surface);
+    color: var(--color-ink);
+  }
 }
 
 :deep(.write-page__toc-item--level-2) {
@@ -121,6 +174,7 @@
   width: 100%;
   height: 100%;
   min-height: calc(100vh - 154px);
+  min-height: calc(100dvh - 154px);
   border: 0;
   resize: none;
   padding: 24px 32px 40px;
@@ -130,6 +184,13 @@
   color: var(--color-ink);
   background: transparent;
   outline: none;
+}
+
+/* 仅编辑区模式：大屏居中限制舒适行宽（78ch），避免长文写作超宽扫行疲劳。 */
+.write-page__body--editor-only .write-page__textarea {
+  display: block;
+  max-width: 78ch;
+  margin-inline: auto;
 }
 
 :deep(.write-page__preview-shell) {
@@ -161,14 +222,27 @@
 
 .write-page__statusbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
-  padding: 14px 24px;
+  gap: 8px 20px;
+  padding: 12px 24px;
   border-top: 1px solid var(--color-line);
   color: var(--color-ink-muted);
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
   background: var(--color-surface);
+}
+
+.write-page__status-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+}
+
+.write-page__status-view {
+  color: var(--color-ink-faint);
 }
 
 @media (max-width: 1120px) {
@@ -275,6 +349,17 @@
   transform: scale(0.97);
 }
 
+.write-toc-tab:focus-visible,
+.write-preview-tab:focus-visible,
+.write-preview-close:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.write-toc-scrim {
+  display: none;
+}
+
 @media (max-width: 1120px) {
   .write-toc-tab {
     display: flex;
@@ -282,17 +367,44 @@
     justify-content: center;
   }
 
-  .write-page__toc {
+  .write-toc-tab.is-hidden {
+    display: none;
+  }
+
+  .write-toc-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 88;
+    display: block;
+    background: color-mix(in srgb, var(--color-ink) 38%, transparent);
+    cursor: pointer;
+  }
+
+  .write-page__toc,
+  .write-page__toc:not(.is-open) {
     display: block;
     position: fixed;
     top: 0;
     bottom: 0;
     left: 0;
-    z-index: 80;
-    width: min(80vw, 260px);
+    z-index: 95;
+    width: min(82vw, 280px);
     overflow-y: auto;
     background: var(--color-bg-subtle);
+    border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
     box-shadow: var(--shadow-lg);
+    visibility: hidden;
+    translate: -100% 0;
+    transition: translate var(--motion-base) var(--motion-ease);
+  }
+
+  .write-page__toc.is-open {
+    visibility: visible;
+    translate: 0 0;
+  }
+
+  :deep(.write-page__toc-close) {
+    display: grid;
   }
 
   .write-page__body {
@@ -392,6 +504,21 @@
     color: var(--color-ink-muted);
     font-size: 1.125rem;
     cursor: pointer;
+    transition:
+      background-color var(--motion-fast) var(--motion-ease),
+      color var(--motion-fast) var(--motion-ease),
+      transform var(--motion-fast) var(--motion-ease);
+  }
+
+  #write-preview-toggle:checked ~ .write-preview-close:active {
+    transform: scale(0.95);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    #write-preview-toggle:checked ~ .write-preview-close:hover {
+      background: var(--color-hover-surface);
+      color: var(--color-ink);
+    }
   }
 
   #write-preview-toggle:checked ~ .write-preview-scrim {
@@ -423,5 +550,26 @@
   /* 「仅编辑区」模式下预览栏整体不显示：窄标也一起收掉，避免点开一个空抽屉。 */
   .write-page__body--editor-only .write-preview-tab {
     display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .write-toc-tab,
+  .write-preview-tab,
+  .write-page__toc,
+  .write-page__pane--preview,
+  .write-preview-close,
+  :deep(.write-page__toc-item),
+  :deep(.write-page__toc-close) {
+    transition: none;
+  }
+
+  .write-toc-tab:active,
+  .write-preview-tab:active,
+  .write-preview-close:active,
+  :deep(.write-page__toc-item:active),
+  :deep(.write-page__toc-item:hover),
+  :deep(.write-page__toc-close:active) {
+    transform: none;
   }
 }

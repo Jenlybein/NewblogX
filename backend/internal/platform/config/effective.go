@@ -115,7 +115,60 @@ const (
 	DefaultAIMaxConcurrentRuns = 20
 	MinAIMaxConcurrentRuns     = 1
 	MaxAIMaxConcurrentRuns     = 200
+
+	// 智能体导览分支的最大工具调用轮数（默认 3，硬区间 1–5）与站点客服 FAQ 最大字符数（8000）。
+	DefaultAIAgentMaxToolSteps = 3
+	MinAIAgentMaxToolSteps     = 1
+	MaxAIAgentMaxToolSteps     = 5
+	MaxAIAgentSiteFAQLen       = 8000
 )
+
+// NormalizeAIAgentMaxToolSteps 把越界或未配置的最大工具调用轮数收敛到 1–5（默认 3）。
+func NormalizeAIAgentMaxToolSteps(value int) int {
+	if value < MinAIAgentMaxToolSteps || value > MaxAIAgentMaxToolSteps {
+		return DefaultAIAgentMaxToolSteps
+	}
+	return value
+}
+
+// NormalizeAIAgentConfig 把智能体配置收敛为安全可读值（步数合法、工具去重过滤且非 nil）。
+func NormalizeAIAgentConfig(in conf.AIAgentConfig) conf.AIAgentConfig {
+	out := in
+	out.MaxToolSteps = NormalizeAIAgentMaxToolSteps(in.MaxToolSteps)
+	if in.EnabledTools == nil {
+		out.EnabledTools = []string{}
+		return out
+	}
+	seen := make(map[string]struct{}, len(in.EnabledTools))
+	cleaned := make([]string, 0, len(in.EnabledTools))
+	for _, name := range in.EnabledTools {
+		if !conf.IsKnownAIAgentTool(name) {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		cleaned = append(cleaned, name)
+	}
+	out.EnabledTools = cleaned
+	return out
+}
+
+// AIAgent 现读全站智能体配置（已归一化）。
+func (e *EffectiveConfig) AIAgent() conf.AIAgentConfig {
+	if e == nil || e.store == nil {
+		return conf.AIAgentConfig{
+			ExploreEnabled:       true,
+			CompanionEnabled:     true,
+			FAQEnabled:           true,
+			ClientActionsEnabled: true,
+			EnabledTools:         conf.AllAIAgentTools(),
+			MaxToolSteps:         DefaultAIAgentMaxToolSteps,
+		}
+	}
+	return NormalizeAIAgentConfig(e.store.GetRuntimeAI().Agent)
+}
 
 // NormalizeAIMaxConcurrentRuns 把越界或未配置的并发上限收敛到合法区间。
 func NormalizeAIMaxConcurrentRuns(value int) int {

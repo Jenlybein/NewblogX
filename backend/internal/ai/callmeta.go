@@ -72,6 +72,8 @@ const (
 	SceneModeration = "moderation"
 	// SceneAgentChat 是全站智能体对话（导览 / 伴读 / 客服，票 #536）。
 	SceneAgentChat = "agent_chat"
+	// SceneAgentRouter 是全站智能体轻量意图分流（票 #538；未显式配置路由时默认优先走 fast 档位）。
+	SceneAgentRouter = "agent_router"
 )
 
 // callMetaKey 是 ctx 里存取 CallMeta 的私有键类型（避免和其他包的键撞车）。

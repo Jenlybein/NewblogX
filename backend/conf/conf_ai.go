@@ -62,6 +62,10 @@ type AI struct {
 	// 未配置或指向不存在档位的场景自动回落到 "default"。
 	SceneRoutes map[string]string `yaml:"scene_routes" json:"scene_routes"`
 
+	// Agent 是全站智能体的能力开关、只读工具白名单、最大工具步数与站点客服 FAQ（#538）。
+	// 直接落进 runtime_config_models 的 ai 段 JSON，零 DDL、热更新立即可用。
+	Agent AIAgentConfig `yaml:"agent" json:"agent"`
+
 	// Active 是当前启用的模型配置（兼容单模型时代与 default 档位未显式绑定时的兜底）。
 	//
 	// 由装配层每次现填（读 ProviderService 的内存快照），**不落库、不接受
@@ -76,6 +80,64 @@ type AI struct {
 
 // AIProfileDefaultKey 是内置不可删除的默认模型档位键。
 const AIProfileDefaultKey = "default"
+
+// AIProfileFastKey 是轻量高速档位的约定键（agent_router 默认优先走它）。
+const AIProfileFastKey = "fast"
+
+// 全站智能体内置只读工具名称常量（#538）：全局单一事实源，
+// 供配置校验、eino Graph 工具白名单与管理后台共用。
+const (
+	AIAgentToolSearchArticles       = "search_articles"
+	AIAgentToolGetArticleOutline    = "get_article_outline"
+	AIAgentToolSearchAuthors        = "search_authors"
+	AIAgentToolGetAuthorArticles    = "get_author_articles"
+	AIAgentToolListCollections      = "list_collections"
+	AIAgentToolGetCollectionOutline = "get_collection_outline"
+	AIAgentToolListTags             = "list_tags"
+	AIAgentToolGetHotArticles       = "get_hot_articles"
+)
+
+// AllAIAgentTools 返回全部合法内置只读工具名称（固定顺序副本）。
+func AllAIAgentTools() []string {
+	return []string{
+		AIAgentToolSearchArticles,
+		AIAgentToolGetArticleOutline,
+		AIAgentToolSearchAuthors,
+		AIAgentToolGetAuthorArticles,
+		AIAgentToolListCollections,
+		AIAgentToolGetCollectionOutline,
+		AIAgentToolListTags,
+		AIAgentToolGetHotArticles,
+	}
+}
+
+// IsKnownAIAgentTool 判断工具名是否属于内置只读工具白名单。
+func IsKnownAIAgentTool(name string) bool {
+	switch name {
+	case AIAgentToolSearchArticles,
+		AIAgentToolGetArticleOutline,
+		AIAgentToolSearchAuthors,
+		AIAgentToolGetAuthorArticles,
+		AIAgentToolListCollections,
+		AIAgentToolGetCollectionOutline,
+		AIAgentToolListTags,
+		AIAgentToolGetHotArticles:
+		return true
+	default:
+		return false
+	}
+}
+
+// AIAgentConfig 控制全站智能体的能力分支、只读工具白名单、最大工具轮数与站点客服 FAQ。
+type AIAgentConfig struct {
+	ExploreEnabled       bool     `yaml:"explore_enabled" json:"explore_enabled"`
+	CompanionEnabled     bool     `yaml:"companion_enabled" json:"companion_enabled"`
+	FAQEnabled           bool     `yaml:"faq_enabled" json:"faq_enabled"`
+	ClientActionsEnabled bool     `yaml:"client_actions_enabled" json:"client_actions_enabled"`
+	EnabledTools         []string `yaml:"enabled_tools" json:"enabled_tools"`
+	MaxToolSteps         int      `yaml:"max_tool_steps" json:"max_tool_steps"`
+	SiteFAQ              string   `yaml:"site_faq" json:"site_faq"`
+}
 
 // 模型思考深度（reasoning effort）的合法取值。
 const (

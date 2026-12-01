@@ -94,7 +94,7 @@ describe('命中处置归一化（ADR-0037）', () => {
 })
 
 describe('跨页读-改-写与线上缺陷回归', () => {
-  it('回归 B1：ai 三片（basics / routing / quotas）跨页读-改-写互不覆盖，且保留只读 scene_skills', async () => {
+  it('回归 B1：ai 四片（basics / routing / agent / quotas）跨页读-改-写互不覆盖，且保留只读 scene_skills', async () => {
     const store = createMemoryRuntimeConfigTransport({
       ai: { ...defaultAiFixture(), enable: false, nickname: '旧名字' },
     })
@@ -116,6 +116,17 @@ describe('跨页读-改-写与线上缺陷回归', () => {
     routingDraft.scene_routes = { overwrite: 'fast' }
     await saveRuntimeSlice(store, 'ai.routing', routingDraft)
 
+    // 期间智能体与工具页关闭了伴读并维护了站点 FAQ
+    const agentDraft = await loadRuntimeSlice(store, 'ai.agent')
+    agentDraft.agent = {
+      ...agentDraft.agent,
+      companion_enabled: false,
+      enabled_tools: ['search_articles', 'list_tags'],
+      max_tool_steps: 4,
+      site_faq: '投稿审核一般 24 小时内完成。',
+    }
+    await saveRuntimeSlice(store, 'ai.agent', agentDraft)
+
     // 期间额度与策略页调高了全站最大并发
     const quotasDraft = await loadRuntimeSlice(store, 'ai.quotas')
     quotasDraft.max_concurrent_runs = 32
@@ -131,6 +142,10 @@ describe('跨页读-改-写与线上缺陷回归', () => {
     expect(persisted.nickname).toBe('新助手')
     expect(persisted.profiles.fast?.provider_id).toBe('1002')
     expect(persisted.scene_routes).toEqual({ overwrite: 'fast' })
+    expect(persisted.agent.companion_enabled).toBe(false)
+    expect(persisted.agent.enabled_tools).toEqual(['search_articles', 'list_tags'])
+    expect(persisted.agent.max_tool_steps).toBe(4)
+    expect(persisted.agent.site_faq).toBe('投稿审核一般 24 小时内完成。')
     expect(persisted.max_concurrent_runs).toBe(32)
     expect(persisted.scene_skills).toEqual({ scoring: ['scoring'], moderation: ['moderation'] })
   })

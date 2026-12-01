@@ -44,6 +44,7 @@ const SCENE_ITEMS = [
   { key: 'search_rewrite', label: '搜索改写', desc: '站内检索意图识别与关键词改写' },
   { key: 'search_answer', label: '搜索作答', desc: '基于站内检索结果的流式回答' },
   { key: 'agent_chat', label: '智能体对话', desc: '全站右下角捏捏的导览、伴读与客服对话' },
+  { key: 'agent_router', label: '智能体意图分流', desc: '将自由提问轻量分类为伴读/导览/客服/直答（未显式指定时默认优先走 fast 档位）' },
 ] as const
 
 const message = useMessage()

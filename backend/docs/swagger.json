@@ -1,6 +1,36 @@
 {
     "components": {
         "schemas": {
+            "conf.AIAgentConfig": {
+                "properties": {
+                    "client_actions_enabled": {
+                        "type": "boolean"
+                    },
+                    "companion_enabled": {
+                        "type": "boolean"
+                    },
+                    "enabled_tools": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "explore_enabled": {
+                        "type": "boolean"
+                    },
+                    "faq_enabled": {
+                        "type": "boolean"
+                    },
+                    "max_tool_steps": {
+                        "type": "integer"
+                    },
+                    "site_faq": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "conf.AIProfile": {
                 "properties": {
                     "effort": {
@@ -4666,6 +4696,10 @@
                     "abstract": {
                         "type": "string"
                     },
+                    "agent": {
+                        "$ref": "#/components/schemas/conf.AIAgentConfig",
+                        "description": "Agent 是全站智能体的能力开关、只读工具白名单、最大工具步数与站点客服 FAQ（#538）。\n直接落进 runtime_config_models 的 ai 段 JSON，零 DDL、热更新立即可用。"
+                    },
                     "assistant_enabled": {
                         "description": "AssistantEnabled 是「右下角 AI 助手浮窗」开关（默认 true）。\n\n只管读者站右下角那个浮窗要不要出现；关掉它不影响任何后端 AI 能力\n（评分、合规判定照旧跑）。读者站通过 GET /api/site/ai_info 读它。",
                         "type": "boolean"
@@ -4728,6 +4762,10 @@
                 "properties": {
                     "abstract": {
                         "type": "string"
+                    },
+                    "agent": {
+                        "$ref": "#/components/schemas/conf.AIAgentConfig",
+                        "description": "Agent 是全站智能体的能力开关、只读工具白名单、最大工具步数与站点客服 FAQ（#538）。\n直接落进 runtime_config_models 的 ai 段 JSON，零 DDL、热更新立即可用。"
                     },
                     "assistant_enabled": {
                         "description": "AssistantEnabled 是「右下角 AI 助手浮窗」开关（默认 true）。\n\n只管读者站右下角那个浮窗要不要出现；关掉它不影响任何后端 AI 能力\n（评分、合规判定照旧跑）。读者站通过 GET /api/site/ai_info 读它。",

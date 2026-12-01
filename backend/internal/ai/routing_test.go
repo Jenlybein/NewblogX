@@ -207,3 +207,75 @@ func TestChat_RouteFallbackAndCallLogReporting(t *testing.T) {
 		t.Fatalf("降级成功后日志 Err 应为 nil，得到 %v", reported[0].Err)
 	}
 }
+
+func TestResolveRoute_AgentRouterPrefersFastProfile(t *testing.T) {
+	pDefault := testProvider("1001", llm.VendorOpenAI, "gpt-4.1", "https://default.example/v1")
+	pFast := testProvider("1002", llm.VendorDeepSeek, "deepseek-fast", "https://fast.example/v1")
+	pStrong := testProvider("1003", llm.VendorClaude, "claude-sonnet", "https://strong.example/v1")
+
+	t.Run("未显式绑定 scene_routes 且配置了 fast 档位时默认走 fast", func(t *testing.T) {
+		cfg := conf.AI{
+			Enable: true,
+			Providers: map[string]*conf.AIProvider{
+				"1001": pDefault,
+				"1002": pFast,
+			},
+			Profiles: map[string]conf.AIProfile{
+				"default": {ProviderID: "1001", Temperature: 0.7},
+				"fast":    {ProviderID: "1002", Temperature: 0.1, Effort: conf.AIEffortOff},
+			},
+		}
+		route, err := ResolveRoute(cfg, SceneAgentRouter)
+		if err != nil {
+			t.Fatalf("ResolveRoute 失败: %v", err)
+		}
+		if route.Profile != "fast" || route.Primary.Model != "deepseek-fast" {
+			t.Fatalf("agent_router 应优先走 fast 档位，得到 %+v", route)
+		}
+	})
+
+	t.Run("显式配置 scene_routes[agent_router] 时以显式路由为准", func(t *testing.T) {
+		cfg := conf.AI{
+			Enable: true,
+			Providers: map[string]*conf.AIProvider{
+				"1001": pDefault,
+				"1002": pFast,
+				"1003": pStrong,
+			},
+			Profiles: map[string]conf.AIProfile{
+				"default": {ProviderID: "1001"},
+				"fast":    {ProviderID: "1002"},
+				"strong":  {ProviderID: "1003"},
+			},
+			SceneRoutes: map[string]string{
+				SceneAgentRouter: "strong",
+			},
+		}
+		route, err := ResolveRoute(cfg, SceneAgentRouter)
+		if err != nil {
+			t.Fatalf("ResolveRoute 失败: %v", err)
+		}
+		if route.Profile != "strong" || route.Primary.Model != "claude-sonnet" {
+			t.Fatalf("显式路由应生效，得到 %+v", route)
+		}
+	})
+
+	t.Run("未配置 fast 档位时安全回落 default", func(t *testing.T) {
+		cfg := conf.AI{
+			Enable: true,
+			Providers: map[string]*conf.AIProvider{
+				"1001": pDefault,
+			},
+			Profiles: map[string]conf.AIProfile{
+				"default": {ProviderID: "1001"},
+			},
+		}
+		route, err := ResolveRoute(cfg, SceneAgentRouter)
+		if err != nil {
+			t.Fatalf("ResolveRoute 失败: %v", err)
+		}
+		if route.Profile != conf.AIProfileDefaultKey || route.Primary.Model != "gpt-4.1" {
+			t.Fatalf("无 fast 时应回落 default，得到 %+v", route)
+		}
+	})
+}

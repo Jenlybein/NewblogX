@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   IconBookmarks,
   IconDashboard,
@@ -14,6 +15,34 @@ import { activateClickable } from "~/utils/activateClickable";
 
 const route = useRoute();
 const authStore = useAuthStore();
+const drawerToggleRef = ref<HTMLInputElement | null>(null);
+
+function closeDrawer() {
+  if (drawerToggleRef.value?.checked) {
+    drawerToggleRef.value.checked = false;
+  }
+}
+
+watch(
+  () => `${route.path}?${JSON.stringify(route.query ?? {})}`,
+  () => {
+    closeDrawer();
+  },
+);
+
+function handleKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape") {
+    closeDrawer();
+  }
+}
+
+onMounted(() => {
+  window.addEventListener("keydown", handleKeydown);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", handleKeydown);
+});
 
 // 消息中心 / 私信已迁出个人中心（第 239 票 起是顶级页 /messages，入口在顶栏）。
 // 侧栏不再保留任何消息入口，也不再消费未读 store。
@@ -75,7 +104,7 @@ function isChildActive(child: { to: string }) {
 </script>
 
 <template>
-  <input id="studio-sidebar-toggle" class="sidebar-drawer-toggle" type="checkbox" aria-label="打开个人中心导航">
+  <input id="studio-sidebar-toggle" ref="drawerToggleRef" class="sidebar-drawer-toggle" type="checkbox" aria-label="打开个人中心导航">
   <label class="sidebar-edge-tab" for="studio-sidebar-toggle" role="button" tabindex="0" @keydown="activateClickable">
     <span class="sidebar-edge-tab__label">个人中心</span>
   </label>
@@ -95,7 +124,6 @@ function isChildActive(child: { to: string }) {
           fallback="我" />
       </div>
       <div class="min-w-0">
-        <div class="eyebrow">Studio</div>
         <div class="studio-sidebar__name">{{ authStore.profileName }}</div>
         <div class="muted truncate">
           {{ authStore.currentUser?.abstract || "围绕创作、社交、消息与账号资料管理你的空间。" }}
@@ -111,6 +139,7 @@ function isChildActive(child: { to: string }) {
           :to="item.to"
           class="studio-sidebar__link"
           :class="{ 'is-active': isItemActive(item) }"
+          @click="closeDrawer"
         >
           <span class="studio-sidebar__link-main">
             <component :is="item.icon" :size="18" aria-hidden="true" />
@@ -118,18 +147,21 @@ function isChildActive(child: { to: string }) {
           </span>
         </NuxtLink>
 
-        <!-- 账号设置的子项（票 355）：只在设置页展开。 -->
-        <template v-if="showChildren(item)">
-          <NuxtLink
-            v-for="child in item.children ?? []"
-            :key="child.to"
-            :to="child.to"
-            class="studio-sidebar__link studio-sidebar__link--child"
-            :class="{ 'is-active': isChildActive(child) }"
-            :data-role="`settings-section-${child.label}`">
-            <span class="studio-sidebar__link-main">{{ child.label }}</span>
-          </NuxtLink>
-        </template>
+        <!-- 账号设置的子项（票 355）：只在设置页展开，附带轻量过渡。 -->
+        <Transition name="studio-subnav">
+          <div v-if="showChildren(item)" class="studio-sidebar__children">
+            <NuxtLink
+              v-for="child in item.children ?? []"
+              :key="child.to"
+              :to="child.to"
+              class="studio-sidebar__link studio-sidebar__link--child"
+              :class="{ 'is-active': isChildActive(child) }"
+              :data-role="`settings-section-${child.label}`"
+              @click="closeDrawer">
+              <span class="studio-sidebar__link-main">{{ child.label }}</span>
+            </NuxtLink>
+          </div>
+        </Transition>
       </template>
     </nav>
 
@@ -137,6 +169,7 @@ function isChildActive(child: { to: string }) {
       v-if="authStore.profileId"
       :to="`/users/${authStore.profileId}`"
       class="studio-sidebar__profile-link"
+      @click="closeDrawer"
     >
       <IconUserSquareRounded :size="16" aria-hidden="true" />
       <span>查看公开主页</span>

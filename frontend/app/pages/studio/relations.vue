@@ -242,8 +242,7 @@ const emptyDescription = computed(() => {
     <section class="studio-list-card">
       <div class="studio-toolbar studio-toolbar--stack">
         <div class="min-w-0">
-          <div class="eyebrow">Relations</div>
-          <h1 class="section-title mt-1">关注与粉丝</h1>
+          <h1 class="section-title">关注与粉丝</h1>
           <p class="muted mt-1 text-sm">{{ summaryText }}</p>
         </div>
       </div>

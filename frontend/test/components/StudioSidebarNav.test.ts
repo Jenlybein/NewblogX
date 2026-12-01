@@ -90,4 +90,19 @@ describe("个人中心侧栏：分类入口与关注粉丝合并", () => {
 
     expect(labels).toEqual(["数据概览", "我的文章", "收藏夹", "分类", "关注与粉丝", "登录设备", "账号设置"]);
   });
+
+  it("移动端抽屉在点击导航或按下 Escape 时自动收起", async () => {
+    const wrapper = mountNav();
+    const toggle = wrapper.get("#studio-sidebar-toggle").element as HTMLInputElement;
+
+    toggle.checked = true;
+    await wrapper.get(".studio-sidebar__link").trigger("click");
+    expect(toggle.checked).toBe(false);
+
+    toggle.checked = true;
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(toggle.checked).toBe(false);
+
+    wrapper.unmount();
+  });
 });

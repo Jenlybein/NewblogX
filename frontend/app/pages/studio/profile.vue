@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, shallowRef, watch } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 import { NButton, NInput, NPagination, useMessage } from "naive-ui";
+import ChipSelect from "~/components/common/ChipSelect.vue";
+import LoadingSkeleton from "~/components/common/LoadingSkeleton.vue";
 import StudioArticleRow from "~/components/studio/StudioArticleRow.vue";
 import { deleteOwnArticle } from "~/services/article";
 import { getTagOptions } from "~/services/search";
@@ -59,6 +61,21 @@ watch(
 );
 
 const { data: tagOptions } = await useAsyncData("studio-profile-tag-options", () => getTagOptions().catch(() => []));
+const articleListRef = ref<HTMLElement | null>(null);
+
+const tagChipOptions = computed(() =>
+  (tagOptions.value ?? []).map((option) => ({ label: option.label, value: String(option.value) })),
+);
+
+const tagModel = computed<string | null>({
+  get: () => tagId.value || null,
+  set: (value) => {
+    const next = typeof value === "string" ? value : "";
+    if (next === tagId.value) return;
+    tagId.value = next;
+    handleSearch();
+  },
+});
 
 const articleQuery = computed(() => ({
   type: 4 as const,
@@ -139,6 +156,13 @@ function handleSearch() {
 function handlePageChange(nextPage: number) {
   page.value = nextPage;
   applyFilters(nextPage);
+  if (import.meta.client) {
+    const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    articleListRef.value?.scrollIntoView({
+      behavior: prefersReducedMotion ? "auto" : "smooth",
+      block: "start",
+    });
+  }
 }
 
 function statusLabel(status: number) {
@@ -197,7 +221,7 @@ useNoIndexPage();
     <section class="surface-card p-5 md:p-6">
       <div class="mb-5 flex flex-wrap items-start justify-between gap-4">
         <div>
-          <div class="section-title">筛选我的文章</div>
+          <h1 class="section-title">我的文章</h1>
         </div>
         <div class="flex flex-wrap items-center gap-3">
           <NuxtLink
@@ -208,11 +232,11 @@ useNoIndexPage();
             class="glass-badge"
             @click.prevent="openWriteEntry()">创作文章</NuxtLink>
           <NButton quaternary @click="refresh()">刷新列表</NButton>
-          <div class="text-sm muted">共 {{ total }} 篇，当前第 {{ pagination.page }} / {{ totalPages }} 页</div>
+          <div class="text-sm muted tabular-nums">共 {{ total }} 篇，当前第 {{ pagination.page }} / {{ totalPages }} 页</div>
         </div>
       </div>
 
-      <div class="space-y-4">
+      <form class="space-y-4" role="search" @submit.prevent="handleSearch">
         <NInput
           v-model:value="key"
           name="my-article-keyword"
@@ -229,7 +253,8 @@ useNoIndexPage();
               v-model="statusFilter"
               name="status"
               aria-label="文章状态"
-              class="h-12 w-full rounded-field border border-line bg-surface px-4 text-sm text-ink"
+              class="h-12 w-full rounded-field border border-line bg-surface px-4 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
+              @change="handleSearch"
             >
               <option v-for="option in statusOptions" :key="option.value" :value="option.value">
                 {{ option.label }}
@@ -237,26 +262,22 @@ useNoIndexPage();
             </select>
           </label>
 
-          <label class="flex items-center">
-            <select
-              v-model="tagId"
-              name="tag_ids"
-              aria-label="标签筛选"
-              class="h-12 w-full rounded-field border border-line bg-surface px-4 text-sm text-ink"
-            >
-              <option value="">全部标签</option>
-              <option v-for="option in tagOptions || []" :key="option.value" :value="String(option.value)">
-                {{ option.label }}
-              </option>
-            </select>
-          </label>
+          <div class="flex items-center">
+            <ChipSelect
+              v-model="tagModel"
+              :options="tagChipOptions"
+              placeholder="全部标签"
+              data-role="studio-profile-tag"
+            />
+          </div>
 
           <label class="flex items-center">
             <select
               v-model="sort"
               name="sort"
               aria-label="排序方式"
-              class="h-12 w-full rounded-field border border-line bg-surface px-4 text-sm text-ink"
+              class="h-12 w-full rounded-field border border-line bg-surface px-4 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
+              @change="handleSearch"
             >
               <option v-for="option in sortOptions" :key="option.value" :value="option.value">
                 {{ option.label }}
@@ -266,16 +287,20 @@ useNoIndexPage();
 
           <div class="flex items-center justify-end gap-3">
             <NButton quaternary @click="handleReset">重置</NButton>
-            <NButton type="primary" @click="handleSearch">查询</NButton>
+            <NButton type="primary" attr-type="submit">查询</NButton>
           </div>
         </div>
-      </div>
+      </form>
     </section>
 
-    <section class="surface-card p-5 md:p-6">
+    <section ref="articleListRef" class="surface-card p-5 md:p-6">
       <!-- 票 351：列表项压成一层卡片。封面固定 160×90 在左，右侧一列是
            标题 / 摘要两行 / 标签 / 底部一行；底部左边状态与操作、右边四个计数。 -->
-      <div v-if="articles.length" class="studio-article-list">
+      <div v-if="pending && !articles.length" class="space-y-4">
+        <LoadingSkeleton :rows="3" variant="card" label="我的文章正在加载" />
+      </div>
+
+      <div v-else-if="articles.length" class="studio-article-list">
         <StudioArticleRow
           v-for="item in articles"
           :key="item.id"
@@ -291,11 +316,9 @@ useNoIndexPage();
         v-else
         title="当前筛选下没有文章"
         :description="
-          pending
-            ? '正在同步文章列表…'
-            : requestError
-              ? '文章列表加载失败，请检查登录态、搜索投影或本地 API 连接。'
-              : '可以调整关键词、标签、状态或排序方式后再试。'
+          requestError
+            ? '文章列表暂时加载失败，请刷新页面或稍后再试。'
+            : '可以调整关键词、标签、状态或排序方式后再试。'
         "
       />
 

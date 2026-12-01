@@ -19,6 +19,7 @@
  *   - **词级白名单**：整个词都不再打星（命中仍记录），等于放弃这个词的拦截力。
  */
 import { NButton, NInput, useMessage } from "naive-ui";
+import AdminInfoTip from "~/components/admin/AdminInfoTip.vue";
 import ContentFilterTabs from "~/components/settings/ContentFilterTabs.vue";
 import { useRuntimeSectionEditor } from "~/composables/useRuntimeSectionEditor";
 import type { ContentFilterRuntimeConfig } from "~/types/api";
@@ -171,19 +172,28 @@ const wordRows = computed<DiffRow[]>(() => {
   }
   return rows;
 });
+const WHITELIST_HEAD_TIP =
+  "命中先过白名单：短语级只放过被短语完整包住的那次命中，词本身照旧拦；词级整个词不再打星（命中仍记一条风险用于统计误伤）。保存只写白名单两项，词表与保留期不受影响。";
+
+const PHRASE_WHITELIST_TIP =
+  "只放过这一种连续说法，词本身照旧拦。例如加「安全套接层」时，正文里的安全套接层不打星，而单独写「安全套」仍会打星；新变体需另加一条，避免拿整句话当短语以免连带放过其它敏感词。";
+
+const WORD_WHITELIST_TIP =
+  "整个词都不再打星（命中仍记录）。仅建议用于正常用法远多于违规用法的词（如「独立」「证书」「验证码」）；加入等于放弃该词拦截力，想保留拦截力请使用左侧短语白名单。";
 </script>
 
 <template>
   <div class="cf-page">
     <div class="cf-head">
       <div class="cf-head__bar">
-        <div>
-          <h2 class="cf-head__title">关键词白名单</h2>
-          <p class="cf-head__note">
-            命中先过白名单：<strong>短语级</strong>只放过被短语完整包住的那次命中，词本身照旧拦；
-            <strong>词级</strong>整个词都不再打星（命中仍记一条风险，用于统计误伤）。
-            两页共写同一段配置 —— 保存只写白名单两项，词表与保留期不会被本页改动。
-          </p>
+        <div class="cf-head__left">
+          <ContentFilterTabs
+            active="whitelist"
+            :word-count="wordCount"
+            :whitelist-count="whitelistTotal"
+            cross-page
+          />
+          <AdminInfoTip :text="WHITELIST_HEAD_TIP" :max-width="340" />
         </div>
         <div class="cf-head__actions">
           <span v-if="dirtyCount > 0" class="cf-dirty" data-role="content-filter-whitelist-dirty">
@@ -200,13 +210,6 @@ const wordRows = computed<DiffRow[]>(() => {
           </NButton>
         </div>
       </div>
-
-      <ContentFilterTabs
-        active="whitelist"
-        :word-count="wordCount"
-        :whitelist-count="whitelistTotal"
-        cross-page
-      />
     </div>
 
     <div v-if="!loaded" class="cf-empty">
@@ -216,19 +219,23 @@ const wordRows = computed<DiffRow[]>(() => {
     <section v-else class="cf-pair" aria-label="白名单">
       <div class="cf-panel">
         <h2 class="cf-panel__title">
-          <span>短语白名单</span>
+          <span class="cf-panel__title-left">
+            <span>短语白名单</span>
+            <AdminInfoTip :text="PHRASE_WHITELIST_TIP" :max-width="320" />
+          </span>
           <span class="cf-scope">短语内豁免</span>
         </h2>
-        <p class="cf-note">
-          <strong>只放过这一种说法，词本身照旧拦。</strong>
-          被短语<strong>完整包住</strong>的那次命中不替换，但仍会记一条命中（用于统计误伤）：
-          加「安全套接层」，正文里的安全套接层不打星，而真写「安全套」仍然打星；
-          加「fork 炸弹」，「制作炸弹」照旧打星。
-        </p>
-        <p class="cf-note mt-2">
-          两点边界：① 只覆盖<strong>已知的连续写法</strong> —— 出现新变体（如「安全套接字层」）
-          要另加一条；② 短语越长豁免范围越大，会连带放过其中出现的其它敏感词，所以别拿整句话当短语。
-        </p>
+
+        <div class="cf-filter-row" data-role="cf-add-phrase-bar">
+          <NInput
+            v-model:value="phraseDraft"
+            size="small"
+            placeholder="输入短语，回车添加（如 安全套接层）"
+            class="cf-input admin-field--url"
+            @keyup.enter="addPhrase"
+          />
+          <NButton size="small" type="primary" @click="addPhrase">添加短语</NButton>
+        </div>
 
         <div class="cf-tagbox mt-3">
           <span
@@ -247,7 +254,7 @@ const wordRows = computed<DiffRow[]>(() => {
             </button>
           </span>
           <span v-if="whitelistPhrases.length === 0" class="cf-note">
-            还没有短语白名单：在下面加一条，右侧对照会立刻显示「输入 → 发布后」。
+            还没有短语白名单：在上方加一条，下方对照会立刻显示「输入 → 发布后」。
           </span>
         </div>
 
@@ -272,28 +279,27 @@ const wordRows = computed<DiffRow[]>(() => {
             </tr>
           </tbody>
         </table>
-
-        <div class="cf-filter-row mt-3">
-          <NInput
-            v-model:value="phraseDraft"
-            placeholder="加短语"
-            class="cf-input admin-field--url"
-            @keyup.enter="addPhrase"
-          />
-          <NButton size="small" type="primary" @click="addPhrase">添加短语</NButton>
-        </div>
       </div>
 
       <div class="cf-panel">
         <h2 class="cf-panel__title">
-          <span>词级白名单</span>
+          <span class="cf-panel__title-left">
+            <span>词级白名单</span>
+            <AdminInfoTip :text="WORD_WHITELIST_TIP" :max-width="320" />
+          </span>
           <span class="cf-scope">整词豁免</span>
         </h2>
-        <p class="cf-note">
-          <strong>整个词都不再打星</strong>（命中仍记录）。只给「正常用法远多于违规用法」的词用，
-          例如「独立」「证书」「验证码」—— 加进来等于<strong>放弃这个词的拦截力</strong>，
-          想保留拦截力请用左边的短语白名单。
-        </p>
+
+        <div class="cf-filter-row" data-role="cf-add-word-bar">
+          <NInput
+            v-model:value="wordDraft"
+            size="small"
+            placeholder="输入词条，回车添加（如 验证码）"
+            class="cf-input admin-field--url"
+            @keyup.enter="addWord"
+          />
+          <NButton size="small" type="primary" @click="addWord">添加词条</NButton>
+        </div>
 
         <div class="cf-tagbox mt-3">
           <span v-for="word in whitelist" :key="word" class="cf-tag">
@@ -308,7 +314,7 @@ const wordRows = computed<DiffRow[]>(() => {
             </button>
           </span>
           <span v-if="whitelist.length === 0" class="cf-note">
-            还没有词级白名单：在下面加一条，右侧对照会立刻显示「输入 → 发布后」。
+            还没有词级白名单：在上方加一条，下方对照会立刻显示「输入 → 发布后」。
           </span>
         </div>
 
@@ -333,16 +339,6 @@ const wordRows = computed<DiffRow[]>(() => {
             </tr>
           </tbody>
         </table>
-
-        <div class="cf-filter-row mt-3">
-          <NInput
-            v-model:value="wordDraft"
-            placeholder="加词"
-            class="cf-input admin-field--url"
-            @keyup.enter="addWord"
-          />
-          <NButton size="small" type="primary" @click="addWord">添加词条</NButton>
-        </div>
       </div>
     </section>
   </div>

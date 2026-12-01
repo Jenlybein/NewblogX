@@ -15,11 +15,11 @@ import {
   NButton,
   NInput,
   NSelect,
-  NSpace,
   NSwitch,
   NTag,
   useMessage,
 } from 'naive-ui'
+import AdminInfoTip from '~/components/admin/AdminInfoTip.vue'
 import { getAdminSidebarCards, updateAdminSidebarCards } from '~/services/admin'
 import SidebarRichTextEditor from '~/components/settings/SidebarRichTextEditor.vue'
 import SidebarCardsPreview from '~/components/settings/SidebarCardsPreview.vue'
@@ -44,17 +44,25 @@ const message = useMessage()
 const loading = ref(false)
 const saving = ref(false)
 const drafts = ref<SidebarCardDraft[]>([])
+const baselinePayload = ref('')
 const newKind = ref<SidebarCardKind>('hot_articles')
 // 拖拽源的下标：只在一次拖拽期间有效，放下后清空。
 const dragIndex = ref<number | null>(null)
 
 const errors = computed(() => sidebarCardDraftErrors(drafts.value))
+const hasUnsavedChanges = computed(
+  () =>
+    baselinePayload.value !== '' &&
+    JSON.stringify(toSidebarCardsSavePayload(drafts.value)) !== baselinePayload.value,
+)
 
 async function load() {
   loading.value = true
   try {
     const data = await getAdminSidebarCards()
-    drafts.value = sidebarCardDrafts(data.list)
+    const nextDrafts = sidebarCardDrafts(data.list)
+    drafts.value = nextDrafts
+    baselinePayload.value = JSON.stringify(toSidebarCardsSavePayload(nextDrafts))
   } catch {
     message.error('右栏卡片加载失败')
   } finally {
@@ -140,114 +148,305 @@ async function save() {
 </script>
 
 <template>
-  <div class="space-y-4" data-role="sidebar-cards-editor">
-    <NAlert type="info" :bordered="false">
-      右栏卡片按这里的顺序在读者站首页渲染；停用的卡保留配置但读者侧不展示。
-      调整顺序（拖动卡片，或用上移 / 下移）后点「保存右栏卡片」整表生效。
-    </NAlert>
+  <div class="sidebar-cards-layout" data-role="sidebar-cards-editor">
+    <div class="sidebar-cards-main">
+      <div class="admin-card sidebar-toolbar">
+        <div class="sidebar-toolbar__left">
+          <NSelect
+            v-model:value="newKind"
+            :options="SIDEBAR_CARD_KIND_OPTIONS"
+            class="sidebar-toolbar__select"
+            aria-label="新卡种类"
+            data-role="kind-select"
+          />
+          <NButton
+            secondary
+            :disabled="drafts.length >= SIDEBAR_CARD_MAX_COUNT"
+            data-role="add"
+            @click="addCard"
+          >
+            新增卡片
+          </NButton>
+          <span class="sidebar-toolbar__count">{{ drafts.length }} / {{ SIDEBAR_CARD_MAX_COUNT }} 张</span>
+          <AdminInfoTip
+            text="右栏卡片按此处顺序在读者站首页渲染；停用仅隐藏读者侧展示并保留配置。拖动卡片或点上移/下移调序后，点击「保存右栏卡片」整表生效。"
+          />
+        </div>
 
-    <NSpace align="center" :size="12">
-      <NSelect
-        v-model:value="newKind"
-        :options="SIDEBAR_CARD_KIND_OPTIONS"
-        class="w-44"
-        aria-label="新卡种类"
-        data-role="kind-select" />
-      <NButton
-        type="primary"
-        :disabled="drafts.length >= SIDEBAR_CARD_MAX_COUNT"
-        data-role="add"
-        @click="addCard">新增卡片</NButton>
-      <NButton
-        type="primary"
-        :loading="saving"
-        :disabled="loading"
-        data-role="save"
-        @click="save">保存右栏卡片</NButton>
-      <span class="admin-hint">{{ drafts.length }} / {{ SIDEBAR_CARD_MAX_COUNT }} 张</span>
-    </NSpace>
+        <div class="sidebar-toolbar__right">
+          <span v-if="hasUnsavedChanges" class="sidebar-toolbar__dirty" data-role="unsaved-indicator">
+            有未保存改动
+          </span>
+          <NButton
+            type="primary"
+            :loading="saving"
+            :disabled="loading"
+            data-role="save"
+            @click="save"
+          >
+            保存右栏卡片
+          </NButton>
+        </div>
+      </div>
 
-    <NAlert v-if="errors.length > 0" type="error" :bordered="false" data-role="errors">
-      <ul class="list-disc pl-4">
-        <li v-for="error in errors" :key="error">{{ error }}</li>
+      <NAlert v-if="errors.length > 0" type="error" :bordered="false" data-role="errors">
+        <ul class="list-disc pl-4">
+          <li v-for="error in errors" :key="error">{{ error }}</li>
+        </ul>
+      </NAlert>
+
+      <div v-if="drafts.length === 0" class="admin-card sidebar-empty" data-role="empty">
+        还没有卡片，先新增一张。
+      </div>
+
+      <ul v-else class="sidebar-card-list">
+        <li
+          v-for="(draft, index) in drafts"
+          :key="draft.key"
+          data-card-row
+          :data-key="draft.key"
+          :data-kind="draft.kind"
+          :data-enabled="draft.enabled ? 'true' : 'false'"
+          :data-index="index"
+          draggable="true"
+          class="admin-card sidebar-card-row"
+          :class="{ 'sidebar-card-row--disabled': !draft.enabled }"
+          @dragstart="onDragStart(index, $event)"
+          @dragover.prevent
+          @drop.prevent="onDrop(index)"
+          @dragend="onDragEnd"
+        >
+          <div class="sidebar-card-row__head" data-role="card-row-head">
+            <span class="sidebar-card-row__handle" aria-hidden="true" data-role="drag-handle">⠿</span>
+            <span class="sidebar-card-row__index" data-role="sort-order">{{ index + 1 }}</span>
+            <NTag size="small" :bordered="false" class="sidebar-card-row__kind">
+              {{ sidebarCardKindLabel(draft.kind) }}
+            </NTag>
+            <NInput
+              class="sidebar-card-row__title"
+              :value="draft.title"
+              :placeholder="placeholderOf(draft)"
+              aria-label="卡片标题"
+              data-role="title"
+              @update:value="value => renameCard(draft.key, value)"
+            />
+            <NTag
+              v-if="!draft.enabled"
+              size="small"
+              :bordered="false"
+              class="sidebar-card-disabled-tag"
+              data-role="disabled-hint"
+            >
+              已停用 · 读者侧不展示
+            </NTag>
+            <div class="sidebar-card-row__actions">
+              <NSwitch
+                :value="draft.enabled"
+                aria-label="启用这张卡"
+                data-role="enabled"
+                @update:value="value => toggleCard(draft.key, value)"
+              />
+              <NButton
+                size="small"
+                quaternary
+                :disabled="!canMoveUp(index)"
+                data-role="move-up"
+                @click="moveCard(index, index - 1)"
+              >
+                上移
+              </NButton>
+              <NButton
+                size="small"
+                quaternary
+                :disabled="!canMoveDown(index)"
+                data-role="move-down"
+                @click="moveCard(index, index + 1)"
+              >
+                下移
+              </NButton>
+              <NButton
+                size="small"
+                type="error"
+                quaternary
+                data-role="remove"
+                @click="removeCard(draft.key)"
+              >
+                删除
+              </NButton>
+            </div>
+          </div>
+
+          <!--
+            富文本卡：正文编辑区紧跟在顶部单行控件之后，开关与排序按钮不落到底部。
+          -->
+          <div v-if="draft.kind === 'rich_text'" class="sidebar-card-row__richtext" data-role="rich-text-field">
+            <SidebarRichTextEditor
+              :model-value="draft.content"
+              @update:model-value="value => changeContent(draft.key, value)"
+            />
+          </div>
+        </li>
       </ul>
-    </NAlert>
-
-    <div v-if="drafts.length === 0" class="admin-hint" data-role="empty">
-      还没有卡片，先新增一张。
     </div>
 
-    <ul class="space-y-2">
-      <li
-        v-for="(draft, index) in drafts"
-        :key="draft.key"
-        data-card-row
-        :data-key="draft.key"
-        :data-kind="draft.kind"
-        :data-enabled="draft.enabled ? 'true' : 'false'"
-        :data-index="index"
-        draggable="true"
-        class="admin-card flex flex-wrap items-center gap-3 px-3 py-2"
-        :class="{ 'opacity-60': !draft.enabled }"
-        @dragstart="onDragStart(index, $event)"
-        @dragover.prevent
-        @drop.prevent="onDrop(index)"
-        @dragend="onDragEnd">
-        <span class="cursor-grab select-none" aria-hidden="true" data-role="drag-handle">⠿</span>
-        <span class="w-6 text-center text-xs" data-role="sort-order">{{ index + 1 }}</span>
-        <NTag size="small" :bordered="false">{{ sidebarCardKindLabel(draft.kind) }}</NTag>
-        <NInput
-          class="min-w-48 flex-1"
-          :value="draft.title"
-          :placeholder="placeholderOf(draft)"
-          aria-label="卡片标题"
-          data-role="title"
-          @update:value="value => renameCard(draft.key, value)" />
-        <!--
-          富文本卡：标题之外再给一块正文编辑区。工具栏只提供基础排版，
-          没有脚本 / iframe / 内联事件入口；正文随整表保存一起提交。
-        -->
-        <div v-if="draft.kind === 'rich_text'" class="w-full" data-role="rich-text-field">
-          <SidebarRichTextEditor
-            :model-value="draft.content"
-            @update:model-value="value => changeContent(draft.key, value)" />
-        </div>
-        <span v-if="!draft.enabled" class="text-xs" data-role="disabled-hint">读者侧不展示</span>
-        <NSpace :size="8" align="center">
-          <NSwitch
-            :value="draft.enabled"
-            aria-label="启用这张卡"
-            data-role="enabled"
-            @update:value="value => toggleCard(draft.key, value)" />
-          <NButton
-            size="small"
-            :disabled="!canMoveUp(index)"
-            data-role="move-up"
-            @click="moveCard(index, index - 1)">上移</NButton>
-          <NButton
-            size="small"
-            :disabled="!canMoveDown(index)"
-            data-role="move-down"
-            @click="moveCard(index, index + 1)">下移</NButton>
-          <NButton
-            size="small"
-            type="error"
-            quaternary
-            data-role="remove"
-            @click="removeCard(draft.key)">删除</NButton>
-        </NSpace>
-      </li>
-    </ul>
-
     <aside class="sidebar-preview-column" data-role="sidebar-preview-column">
-      <div class="preview-caption">
-        <div class="eyebrow">预览</div>
-        <p class="admin-hint">
-          按首页右栏的固定宽度渲染当前草稿，未保存的改动也会立刻反映；
-          内容为示例数据，只用于判断密度与顺序。
-        </p>
+      <div class="sidebar-preview-head">
+        <span class="sidebar-preview-head__title">实时预览</span>
+        <AdminInfoTip
+          text="按读者站首页右栏固定 310px 宽度实时渲染当前草稿，未保存改动立即反映；示例内容仅用于判断密度与顺序。"
+        />
       </div>
       <SidebarCardsPreview :drafts="drafts" />
     </aside>
   </div>
 </template>
+
+<style scoped>
+.sidebar-cards-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+  align-items: start;
+}
+
+@media (min-width: 1120px) {
+  .sidebar-cards-layout {
+    grid-template-columns: minmax(0, 1fr) 310px;
+  }
+
+  .sidebar-preview-column {
+    position: sticky;
+    top: 1rem;
+    align-self: start;
+  }
+}
+
+.sidebar-cards-main {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.sidebar-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  padding: 0.75rem 1rem;
+}
+
+.sidebar-toolbar__left,
+.sidebar-toolbar__right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.625rem;
+}
+
+.sidebar-toolbar__select {
+  width: 11rem;
+}
+
+.sidebar-toolbar__count,
+.sidebar-toolbar__dirty {
+  color: var(--color-ink-muted);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.sidebar-empty {
+  padding: 1.5rem;
+  color: var(--color-ink-muted);
+  font-size: 0.875rem;
+  text-align: center;
+}
+
+.sidebar-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sidebar-card-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  padding: 0.625rem 0.875rem;
+}
+
+.sidebar-card-row--disabled {
+  border-style: dashed;
+  border-color: var(--color-line);
+  background: var(--color-bg-subtle);
+}
+
+.sidebar-card-row__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.625rem;
+}
+
+.sidebar-card-row__handle {
+  flex: none;
+  color: var(--color-ink-muted);
+  cursor: grab;
+  user-select: none;
+}
+
+.sidebar-card-row__index {
+  width: 1.25rem;
+  flex: none;
+  color: var(--color-ink-muted);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  text-align: center;
+}
+
+.sidebar-card-row__kind {
+  flex: none;
+}
+
+.sidebar-card-row__title {
+  min-width: 10rem;
+  flex: 1 1 10rem;
+}
+
+.sidebar-card-disabled-tag {
+  flex: none;
+  color: var(--color-ink-muted);
+}
+
+.sidebar-card-row__actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.25rem;
+  margin-left: auto;
+}
+
+.sidebar-card-row__richtext {
+  width: 100%;
+  border-top: 1px solid var(--color-line-faint);
+  padding-top: 0.625rem;
+}
+
+.sidebar-preview-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.sidebar-preview-head__title {
+  color: var(--color-ink-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+</style>

@@ -210,12 +210,20 @@ function enterDelay(id: string): string {
   text-align: left;
   text-decoration: none;
   transition:
-    background var(--motion-fast) var(--motion-ease),
-    color var(--motion-fast) var(--motion-ease);
+    background-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
 }
 
-.outline-tree__row:hover {
-  background: var(--color-bg-subtle);
+.outline-tree__row:active {
+  background-color: var(--color-bg-subtle);
+  transform: scale(0.99);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .outline-tree__row:hover {
+    background-color: var(--color-bg-subtle);
+  }
 }
 
 /* 展开箭头：只有文件夹有；空槽占位让文章与文件夹的图标列对齐。 */
@@ -255,8 +263,10 @@ function enterDelay(id: string): string {
   color: var(--color-ink-muted);
 }
 
-.outline-tree__toggle:hover .outline-tree__icon--folder {
-  color: var(--color-ink);
+@media (hover: hover) and (pointer: fine) {
+  .outline-tree__toggle:hover .outline-tree__icon--folder {
+    color: var(--color-ink);
+  }
 }
 
 /* 文件夹开合：两张图标叠在同一个格子里交叉淡入，不做尺寸动画。 */
@@ -316,10 +326,12 @@ function enterDelay(id: string): string {
   transition: color var(--motion-fast) var(--motion-ease);
 }
 
-.outline-tree__article:hover .outline-tree__label {
-  color: var(--color-ink);
-  text-decoration: underline;
-  text-underline-offset: 0.18em;
+@media (hover: hover) and (pointer: fine) {
+  .outline-tree__article:hover .outline-tree__label {
+    color: var(--color-ink);
+    text-decoration: underline;
+    text-underline-offset: 0.18em;
+  }
 }
 
 /* 当前文章：记号笔底铺在「行」而不是整条缩进上，缩进留白保持干净。 */
@@ -354,6 +366,10 @@ function enterDelay(id: string): string {
   .outline-tree__row,
   .outline-tree__article .outline-tree__label {
     transition: none;
+  }
+
+  .outline-tree__row:active {
+    transform: none;
   }
 }
 </style>

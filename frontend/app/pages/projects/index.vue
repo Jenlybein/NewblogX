@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import FolderCardSkeletonGrid from "~/components/common/FolderCardSkeletonGrid.vue";
 import GroupedReaderList from "~/components/common/GroupedReaderList.vue";
 import ProfileEmptyState from "~/components/profile/ProfileEmptyState.vue";
 import { getProjectGroups, getProjects } from "~/services/project";
@@ -50,18 +51,22 @@ const emptyDescription = computed(() =>
 <template>
   <section class="page-shell project-page">
     <header class="project-page__header">
-      <h1 class="project-page__title">项目</h1>
-      <span class="project-page__rule" aria-hidden="true" />
+      <h1 class="project-page__title">
+        <span class="project-page__title-zh">项目</span>
+        <span class="project-page__title-en" lang="en">Projects.</span>
+      </h1>
       <p v-if="cards.length" class="project-page__count">{{ cards.length }} 个项目</p>
     </header>
 
     <GroupedReaderList v-if="cards.length" :cards="cards" :groups="groups" label="项目" list-role="project" />
 
+    <FolderCardSkeletonGrid v-else-if="pending" :count="8" />
+
     <ProfileEmptyState
       v-else
       :title="emptyTitle"
       :description="emptyDescription"
-      :pending="pending"
+      :pending="false"
       size="lg"
     />
   </section>
@@ -75,33 +80,44 @@ const emptyDescription = computed(() =>
 
 .project-page__header {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 1rem;
-  margin-bottom: 2.25rem;
+  margin-bottom: 2.5rem;
 }
 
+/* 与合集页同源的独立杂志双衬线刊头（Option 01）。 */
 .project-page__title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.36em;
   margin: 0;
   color: var(--color-ink);
-  font-family: var(--font-title);
-  font-size: clamp(2.75rem, 7vw, 4.5rem);
-  font-weight: 700;
-  letter-spacing: var(--type-tracking-lg);
+  font-size: clamp(2.75rem, 6vw, 4.25rem);
   line-height: var(--type-leading-lg);
 }
 
-/* 标题右侧一道短色条：纯装饰，用墨色而不是首屏那三支色相。 */
-.project-page__rule {
-  display: block;
-  width: clamp(2rem, 6vw, 4.5rem);
-  height: 4px;
-  background: var(--color-ink);
-  transform: translateY(-0.75rem);
+.project-page__title-zh {
+  font-family: var(--font-editorial);
+  font-style: italic;
+  font-synthesis: style;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.project-page__title-en {
+  color: var(--color-ink-faint);
+  font-family: var(--font-wordmark);
+  font-style: italic;
+  font-weight: 400;
+  font-size: 0.8em;
+  letter-spacing: -0.01em;
 }
 
 .project-page__count {
   margin: 0 0 0 auto;
-  color: var(--color-ink-faint);
+  color: var(--color-ink-muted);
   font-family: var(--font-mono);
   font-size: 0.75rem;
   letter-spacing: 0.12em;

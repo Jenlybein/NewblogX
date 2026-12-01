@@ -253,6 +253,11 @@ const showTrailingDivider = computed(() => sections.value.grouped.length > 0)
   border-radius: var(--radius-sm);
   background: transparent;
   cursor: pointer;
+  transition: background-color var(--motion-fast) var(--motion-ease);
+}
+
+.grouped-reader-list__toggle:active {
+  background-color: var(--color-bg-subtle);
 }
 
 .grouped-reader-list__toggle:focus-visible {
@@ -287,14 +292,14 @@ const showTrailingDivider = computed(() => sections.value.grouped.length > 0)
 
 .grouped-reader-list__count {
   flex: 0 0 auto;
-  color: var(--color-ink-faint);
+  color: var(--color-ink-muted);
   font-family: var(--font-mono);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   letter-spacing: 0.1em;
   white-space: nowrap;
 }
 
-/* 箭头：折叠时转 90°，颜色随悬停加深（行本身可点，但别让"能点"只靠箭头暗示）。 */
+/* 箭头：折叠时转 90°，颜色随悬停加深（仅限精细指针设备，避免触屏残留）。 */
 .grouped-reader-list__chevron {
   flex: 0 0 auto;
   width: 1rem;
@@ -303,9 +308,11 @@ const showTrailingDivider = computed(() => sections.value.grouped.length > 0)
   transition: transform var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease);
 }
 
-.grouped-reader-list__head:hover .grouped-reader-list__chevron,
-.grouped-reader-list__divider-toggle:hover .grouped-reader-list__chevron {
-  color: var(--color-ink);
+@media (hover: hover) and (pointer: fine) {
+  .grouped-reader-list__head:hover .grouped-reader-list__chevron,
+  .grouped-reader-list__divider-toggle:hover .grouped-reader-list__chevron {
+    color: var(--color-ink);
+  }
 }
 
 .grouped-reader-list__head.is-collapsed .grouped-reader-list__chevron,
@@ -331,17 +338,35 @@ const showTrailingDivider = computed(() => sections.value.grouped.length > 0)
   flex: 0 0 auto;
   align-items: center;
   gap: 0.375rem;
-  padding: 0.25rem 0.5rem;
+  min-height: 2.75rem;
+  padding: 0.25rem 0.75rem;
   border: 0;
   border-radius: var(--radius-pill);
   background: transparent;
-  color: var(--color-ink-faint);
+  color: var(--color-ink-muted);
   cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
 }
 
-.grouped-reader-list__divider-toggle:hover {
+@media (hover: hover) and (pointer: fine) {
+  .grouped-reader-list__divider-toggle:hover {
+    background: var(--color-bg-subtle);
+    color: var(--color-ink);
+  }
+}
+
+.grouped-reader-list__divider-toggle:active {
   background: var(--color-bg-subtle);
-  color: var(--color-ink-muted);
+  transform: scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .grouped-reader-list__divider-toggle:active {
+    transform: none;
+  }
 }
 
 .grouped-reader-list__divider-toggle:focus-visible {

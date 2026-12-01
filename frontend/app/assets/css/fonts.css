@@ -87,6 +87,15 @@
   font-family: "Playfair Display";
   font-style: italic;
   font-display: swap;
+  font-weight: 400;
+  src: url("@fontsource/playfair-display/files/playfair-display-latin-400-italic.woff2")
+    format("woff2");
+}
+
+@font-face {
+  font-family: "Playfair Display";
+  font-style: italic;
+  font-display: swap;
   font-weight: 700;
   src: url("@fontsource/playfair-display/files/playfair-display-latin-700-italic.woff2")
     format("woff2");
@@ -98,4 +107,34 @@
   ascent-override: 108.2%;
   descent-override: 25.1%;
   line-gap-override: 0%;
+}
+
+/* ---- 专题页中文刊头：仅按需加载「合集 / 项目」四字所在的三片 unicode-range ----
+ * 客户端路由页（/collections、/projects）消费，不进首屏 preload、零 CDN、
+ * 浏览器只在渲染到这四个字时拉取对应分片。 */
+@font-face {
+  font-family: "Editorial Display SC";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url("@fontsource/noto-serif-sc/files/noto-serif-sc-116-600-normal.woff2") format("woff2");
+  unicode-range: U+9879;
+}
+
+@font-face {
+  font-family: "Editorial Display SC";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url("@fontsource/noto-serif-sc/files/noto-serif-sc-117-600-normal.woff2") format("woff2");
+  unicode-range: U+76EE, U+96C6;
+}
+
+@font-face {
+  font-family: "Editorial Display SC";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url("@fontsource/noto-serif-sc/files/noto-serif-sc-118-600-normal.woff2") format("woff2");
+  unicode-range: U+5408;
 }

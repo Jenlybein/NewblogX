@@ -81,5 +81,14 @@ export function useOutlineCollapsed(
     collapsed.value = next;
   }
 
-  return { collapsed, toggle };
+  function expandAll(): void {
+    if (collapsed.value.size === 0) return;
+    collapsed.value = new Set();
+  }
+
+  function collapseAll(folderIds: readonly string[]): void {
+    collapsed.value = new Set(folderIds);
+  }
+
+  return { collapsed, toggle, expandAll, collapseAll };
 }

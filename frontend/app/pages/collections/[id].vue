@@ -5,6 +5,7 @@ import ProfileEmptyState from "~/components/profile/ProfileEmptyState.vue";
 import { useOutlineCollapsed } from "~/composables/useOutlineCollapsed";
 import { getCollectionDetail } from "~/services/collection";
 import { collectionOutlineView } from "~/utils/collection";
+import type { OutlineNode } from "~/utils/outlineTree";
 
 /**
  * 合集详情（票 219：详情页 = 目录页，决定清单 A7–A8）。
@@ -29,7 +30,7 @@ const collectionId = computed(() => String(route.params.id ?? ""));
 // 折叠状态不依赖取数，先注册：async setup 里晚注册的生命周期钩子容易漏掉。
 // 传 computed 而不是 `.value`：站内从 /collections/1 切到 /collections/2 时组件
 // 不重挂载，折叠状态必须跟着路由参数换（票 225）。
-const { collapsed, toggle } = useOutlineCollapsed("collection", collectionId);
+const { collapsed, toggle, expandAll, collapseAll } = useOutlineCollapsed("collection", collectionId);
 
 const { data, pending, error } = await useAsyncData(
   () => `reader-collection-${collectionId.value}`,
@@ -46,6 +47,28 @@ const outlineView = computed(() => collectionOutlineView(data.value));
 const outlineNodes = computed(() => outlineView.value.nodes);
 const articleCount = computed(() => outlineView.value.articleCount);
 const description = computed(() => (data.value?.description ?? "").trim());
+
+function collectFolderIds(nodes: OutlineNode[]): string[] {
+  const ids: string[] = [];
+  for (const node of nodes) {
+    if (node.kind === 1 && node.id) ids.push(node.id);
+    if (node.children?.length) ids.push(...collectFolderIds(node.children));
+  }
+  return ids;
+}
+
+const folderIds = computed(() => collectFolderIds(outlineNodes.value));
+const allFoldersCollapsed = computed(
+  () => folderIds.value.length > 0 && folderIds.value.every((id) => collapsed.value.has(id)),
+);
+
+function handleToggleAllFolders() {
+  if (allFoldersCollapsed.value) {
+    expandAll();
+  } else {
+    collapseAll(folderIds.value);
+  }
+}
 const emptyTitle = computed(() => (error.value ? "合集不存在" : "这个合集还没有文章"));
 const emptyDescription = computed(() =>
   error.value
@@ -55,13 +78,27 @@ const emptyDescription = computed(() =>
 </script>
 
 <template>
-  <section class="page-shell collection-detail">
+  <section class="page-shell collection-detail" :class="{ 'collection-detail--split': outlineNodes.length }">
     <header class="collection-detail__header">
-      <NuxtLink to="/collections" class="collection-detail__back">← 返回合集</NuxtLink>
+      <NuxtLink to="/collections" class="collection-detail__back">
+        <span class="collection-detail__back-arrow" aria-hidden="true">←</span>
+        <span>返回合集</span>
+      </NuxtLink>
 
       <h1 class="collection-detail__title">{{ data?.title || "合集" }}</h1>
       <p v-if="description" class="collection-detail__lede">{{ description }}</p>
-      <p v-if="articleCount" class="collection-detail__meta">共 {{ articleCount }} 篇</p>
+      <div v-if="articleCount || folderIds.length" class="collection-detail__meta-bar">
+        <p v-if="articleCount" class="collection-detail__meta">共 {{ articleCount }} 篇</p>
+        <button
+          v-if="folderIds.length"
+          type="button"
+          class="collection-detail__toggle-all"
+          data-role="outline-toggle-all"
+          @click="handleToggleAllFolders"
+        >
+          {{ allFoldersCollapsed ? "全部展开" : "全部收起" }}
+        </button>
+      </div>
     </header>
 
     <OutlineTree
@@ -98,15 +135,35 @@ const emptyDescription = computed(() =>
 
 /* 显式带上 `a` 前缀：链接色只允许用在文字链接上（设计门禁按选择器判定）。 */
 a.collection-detail__back {
-  display: inline-block;
-  margin-bottom: 1rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 2.75rem;
+  margin-bottom: 0.5rem;
   color: var(--color-link);
   font-size: 0.875rem;
   text-decoration: none;
+  transition: transform var(--motion-fast) var(--motion-ease);
 }
 
-a.collection-detail__back:hover {
-  text-decoration: underline;
+.collection-detail__back-arrow {
+  display: inline-block;
+  transition: transform var(--motion-fast) var(--motion-ease);
+}
+
+a.collection-detail__back:active {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  a.collection-detail__back:hover {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+
+  a.collection-detail__back:hover .collection-detail__back-arrow {
+    transform: translateX(-2px);
+  }
 }
 
 .collection-detail__title {
@@ -125,16 +182,87 @@ a.collection-detail__back:hover {
   line-height: 1.7;
 }
 
+.collection-detail__meta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.25rem;
+}
+
 .collection-detail__meta {
   margin: 0;
-  color: var(--color-ink-faint);
+  color: var(--color-ink-muted);
   font-family: var(--font-mono);
   font-size: 0.75rem;
   letter-spacing: 0.08em;
 }
 
+.collection-detail__toggle-all {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding: 0 0.25rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-ink-muted);
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition:
+    color var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
+}
+
+.collection-detail__toggle-all:active {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .collection-detail__toggle-all:hover {
+    color: var(--color-ink);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+}
+
 .collection-detail__outline {
   max-width: 48rem;
+}
+
+/* 桌面端双栏均衡布局：左栏 sticky 展陈标题与导读，右栏承载目录树，消除右侧大片空白。 */
+@media (min-width: 1024px) {
+  .collection-detail--split {
+    display: grid;
+    grid-template-columns: minmax(15rem, 21rem) minmax(0, 1fr);
+    gap: clamp(2.5rem, 5vw, 4.5rem);
+    align-items: start;
+  }
+
+  .collection-detail--split .collection-detail__header {
+    position: sticky;
+    top: calc(var(--site-header-height) + 2rem);
+    max-width: none;
+    margin-bottom: 0;
+  }
+
+  .collection-detail--split .collection-detail__outline {
+    max-width: none;
+    padding-top: 0.5rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  a.collection-detail__back,
+  .collection-detail__back-arrow,
+  .collection-detail__toggle-all {
+    transition: none;
+  }
+
+  a.collection-detail__back:active,
+  a.collection-detail__back:hover .collection-detail__back-arrow,
+  .collection-detail__toggle-all:active {
+    transform: none;
+  }
 }
 
 .collection-detail :is(a, button, [tabindex]):focus-visible {

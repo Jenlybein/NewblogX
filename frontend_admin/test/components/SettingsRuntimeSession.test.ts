@@ -188,7 +188,18 @@ vi.mock('naive-ui', async () => {
   return {
     NAlert: passthrough('NAlert'),
     NButton: buttonStub,
-    NCard: passthrough('NCard'),
+    NCard: dc({
+      name: 'NCard',
+      inheritAttrs: false,
+      setup(_, { slots, attrs }) {
+        return () =>
+          vh('div', { ...attrs, 'data-stub': 'NCard' }, [
+            slots.header ? slots.header() : null,
+            slots['header-extra'] ? slots['header-extra']() : null,
+            ...(slots.default ? slots.default() : []),
+          ])
+      },
+    }),
     NCheckbox: checkboxStub,
     NCheckboxGroup: checkboxGroupStub,
     NDivider: passthrough('NDivider'),
@@ -200,12 +211,25 @@ vi.mock('naive-ui', async () => {
       setup(props, { slots, attrs }) {
         return () =>
           vh('div', { ...attrs, 'data-stub': 'NFormItem', 'data-label': props.label }, [
+            slots.label ? slots.label() : null,
             slots.default ? slots.default() : null,
+            slots.feedback ? slots.feedback() : null,
           ])
       },
     }),
     NInput: inputStub,
     NInputNumber: inputNumberStub,
+    NPopover: dc({
+      name: 'NPopover',
+      inheritAttrs: false,
+      setup(_, { slots, attrs }) {
+        return () =>
+          vh('span', { ...attrs, 'data-stub': 'NPopover' }, [
+            slots.trigger ? slots.trigger() : null,
+            slots.default ? slots.default() : null,
+          ])
+      },
+    }),
     NPopconfirm: dc({
       name: 'NPopconfirm',
       inheritAttrs: false,

@@ -229,7 +229,7 @@ useNoIndexPage()
     <section class="surface-card p-5 md:p-6">
       <div class="studio-toolbar">
         <div>
-          <h2 class="section-title">收藏夹</h2>
+          <h1 class="section-title">收藏夹</h1>
           <p class="muted">共 {{ folders?.list.length ?? 0 }} 个收藏夹，点开查看里面的文章。</p>
         </div>
         <NButton type="primary" data-role="folder-create" @click="openCreateEditor()">新建收藏夹</NButton>

@@ -154,10 +154,6 @@ useNoIndexPage();
     <!-- ① 报头：问候 / 状态 / 入口 / 五个数字 -->
     <section class="overview__masthead">
       <div class="overview__intro">
-        <p class="overview__eyebrow">
-          <span class="overview__mark" aria-hidden="true" />
-          Studio · Overview
-        </p>
         <h1 class="overview__title">你好，{{ displayName }}</h1>
         <p class="overview__status" data-role="studio-status-line">{{ statusLine }}</p>
       </div>
@@ -322,26 +318,8 @@ useNoIndexPage();
   }
 }
 
-.overview__eyebrow {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin: 0;
-  color: var(--color-ink-muted);
-  font-family: var(--font-mono);
-  font-size: 0.6875rem;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-}
-
-.overview__mark {
-  width: 0.5rem;
-  height: 0.5rem;
-  background: var(--color-ink);
-}
-
 .overview__title {
-  margin: 0.75rem 0 0;
+  margin: 0;
   color: var(--color-ink);
   font-family: var(--font-title);
   font-size: clamp(1.875rem, 4vw, 2.5rem);
@@ -375,13 +353,17 @@ useNoIndexPage();
   transition:
     border-color var(--motion-fast) var(--motion-ease),
     color var(--motion-fast) var(--motion-ease),
-    background-color var(--motion-fast) var(--motion-ease);
+    background-color var(--motion-fast) var(--motion-ease),
+    transform 120ms ease-out;
 }
 
-.overview__action:hover {
-  border-color: var(--color-line-strong);
-  color: var(--color-ink);
-  background: var(--color-bg-subtle);
+.overview__action:active {
+  transform: scale(0.97);
+}
+
+.overview__action:focus-visible {
+  outline: 2px solid var(--color-ink);
+  outline-offset: 2px;
 }
 
 .overview__action--primary {
@@ -390,18 +372,26 @@ useNoIndexPage();
   color: var(--color-surface);
 }
 
-.overview__action--primary:hover {
-  border-color: var(--color-ink);
-  background: var(--color-ink);
-  color: var(--color-surface);
-  opacity: 0.9;
+@media (hover: hover) and (pointer: fine) {
+  .overview__action:hover {
+    border-color: var(--color-line-strong);
+    color: var(--color-ink);
+    background: var(--color-bg-subtle);
+  }
+
+  .overview__action--primary:hover {
+    border-color: var(--color-ink);
+    background: var(--color-ink);
+    color: var(--color-surface);
+    opacity: 0.9;
+  }
 }
 
 /* 数字条：五格等宽，格与格之间一条发丝线。 */
 .overview__kpis {
   display: grid;
   margin: 0;
-  gap: 0;
+  gap: 0.75rem 0;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   border-top: 1px solid var(--color-line-faint);
   padding-top: 1rem;
@@ -409,6 +399,7 @@ useNoIndexPage();
 
 @media (min-width: 720px) {
   .overview__kpis {
+    gap: 0;
     grid-template-columns: repeat(5, minmax(0, 1fr));
   }
 }
@@ -425,6 +416,13 @@ useNoIndexPage();
 .overview__kpi:first-child {
   padding-left: 0;
   border-left: 0;
+}
+
+@media (max-width: 719px) {
+  .overview__kpi:nth-child(odd) {
+    padding-left: 0;
+    border-left: 0;
+  }
 }
 
 .overview__kpi-label {
@@ -506,8 +504,10 @@ useNoIndexPage();
   text-underline-offset: 3px;
 }
 
-.overview__panel-link:hover {
-  color: var(--color-ink);
+@media (hover: hover) and (pointer: fine) {
+  .overview__panel-link:hover {
+    color: var(--color-ink);
+  }
 }
 
 .overview__panel-note {
@@ -561,9 +561,11 @@ useNoIndexPage();
   white-space: nowrap;
 }
 
-.overview__row-title:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+@media (hover: hover) and (pointer: fine) {
+  .overview__row-title:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
 }
 
 .overview__row-meta {
@@ -663,9 +665,11 @@ useNoIndexPage();
   line-height: var(--type-leading-sm);
 }
 
-.overview__fact dd a:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+@media (hover: hover) and (pointer: fine) {
+  .overview__fact dd a:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
 }
 
 .overview__fact small {
@@ -709,11 +713,19 @@ useNoIndexPage();
   border-radius: var(--radius-pill);
   color: var(--color-ink-muted);
   font-size: 0.75rem;
+  transition:
+    border-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease),
+    transform 120ms ease-out;
 }
 
-.overview__chip:hover {
-  border-color: var(--color-line-strong);
-  color: var(--color-ink);
+.overview__chip:active {
+  transform: scale(0.97);
+}
+
+.overview__chip:focus-visible {
+  outline: 2px solid var(--color-ink);
+  outline-offset: 2px;
 }
 
 .overview__chip-count {
@@ -729,10 +741,17 @@ useNoIndexPage();
   color: var(--color-ink-faint);
 }
 
-.overview__chip--more:hover {
-  border-style: dashed;
-  border-color: var(--color-line);
-  color: var(--color-ink-muted);
+@media (hover: hover) and (pointer: fine) {
+  .overview__chip:hover {
+    border-color: var(--color-line-strong);
+    color: var(--color-ink);
+  }
+
+  .overview__chip--more:hover {
+    border-style: dashed;
+    border-color: var(--color-line);
+    color: var(--color-ink-muted);
+  }
 }
 
 .overview__count-pill {
@@ -772,9 +791,22 @@ useNoIndexPage();
   margin: 0;
 }
 
+@media (pointer: coarse) {
+  .overview__action,
+  .overview__chip {
+    min-height: 44px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .overview__action {
+  .overview__action,
+  .overview__chip {
     transition: none;
+  }
+
+  .overview__action:active,
+  .overview__chip:active {
+    transform: none;
   }
 }
 </style>

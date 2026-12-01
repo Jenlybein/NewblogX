@@ -154,8 +154,7 @@ useNoIndexPage();
     <section class="studio-list-card">
       <div class="studio-toolbar">
         <div class="min-w-0">
-          <div class="eyebrow">Taxonomy</div>
-          <h1 class="section-title mt-1">分类管理</h1>
+          <h1 class="section-title">分类管理</h1>
           <p class="muted mt-1 text-sm">
             共 {{ categories.length }} 个分类<template v-if="categories.length">，汇总 {{ articleTotal }} 篇公开文章</template>
           </p>

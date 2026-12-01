@@ -3066,10 +3066,16 @@ html {
     background-color var(--motion-fast) var(--motion-ease);
 }
 
-.studio-article-row:hover,
 .studio-article-row:focus-within {
   border-color: var(--color-line-strong);
   background: var(--color-surface-raised);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .studio-article-row:hover {
+    border-color: var(--color-line-strong);
+    background: var(--color-surface-raised);
+  }
 }
 
 .studio-article-row__cover {
@@ -3124,9 +3130,11 @@ html {
   white-space: nowrap;
 }
 
-.studio-article-row__title:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+@media (hover: hover) and (pointer: fine) {
+  .studio-article-row__title:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
 }
 
 .studio-article-row__abstract {
@@ -3237,19 +3245,52 @@ html {
   transition:
     color var(--motion-fast) var(--motion-ease),
     background-color var(--motion-fast) var(--motion-ease),
-    border-color var(--motion-fast) var(--motion-ease);
+    border-color var(--motion-fast) var(--motion-ease),
+    transform 120ms ease-out;
 }
 
-.studio-article-row__action:hover {
-  color: var(--color-ink);
-  border-color: var(--color-line);
-  background: var(--color-bg-subtle);
+@media (hover: hover) and (pointer: fine) {
+  .studio-article-row__action:hover {
+    color: var(--color-ink);
+    border-color: var(--color-line);
+    background: var(--color-bg-subtle);
+  }
+
+  .studio-article-row__action--danger:hover {
+    color: var(--color-danger-ink);
+    border-color: var(--color-danger-line);
+    background: var(--color-danger-soft);
+  }
 }
 
-.studio-article-row__action--danger:hover {
-  color: var(--color-danger-ink);
-  border-color: var(--color-danger-line);
-  background: var(--color-danger-soft);
+.studio-article-row__action:active {
+  transform: scale(0.97);
+}
+
+.studio-article-row__action:focus-visible {
+  outline: 2px solid var(--color-ink);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .studio-article-row__actions {
+    gap: 6px;
+  }
+
+  .studio-article-row__action {
+    min-height: 40px;
+    padding: 0 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-article-row__action {
+    transition: none;
+  }
+
+  .studio-article-row__action:active {
+    transform: none;
+  }
 }
 
 .studio-article-row__counts {
@@ -3333,6 +3374,25 @@ html {
  *   2. 一条竖线连到父项，把"属于上面那一项"画出来；
  *   3. 激活态不再填底，改用墨色竖线 + 墨色文字：填底是"当前页"的信号，
  *      但同一套填底出现在父子两级就会互相抵消。 */
+.studio-sidebar__children {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.studio-subnav-enter-active,
+.studio-subnav-leave-active {
+  transition:
+    opacity 160ms var(--motion-ease),
+    transform 160ms var(--motion-ease);
+}
+
+.studio-subnav-enter-from,
+.studio-subnav-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
 .studio-sidebar__link--child {
   margin-left: 1.5rem;
   padding-left: 0.75rem;
@@ -3341,12 +3401,22 @@ html {
   font-size: 0.8125rem;
   line-height: 1.2;
   color: var(--color-ink-muted);
+  transition:
+    color var(--motion-fast) var(--motion-ease),
+    border-color var(--motion-fast) var(--motion-ease),
+    transform 120ms ease-out;
 }
 
-.studio-sidebar__link--child:hover {
-  /* 悬停只换文字色，不铺底：铺底会把竖线吞掉，层级又糊了。 */
-  background: transparent;
-  color: var(--color-ink);
+@media (hover: hover) and (pointer: fine) {
+  .studio-sidebar__link--child:hover {
+    /* 悬停只换文字色，不铺底：铺底会把竖线吞掉，层级又糊了。 */
+    background: transparent;
+    color: var(--color-ink);
+  }
+}
+
+.studio-sidebar__link--child:active {
+  transform: scale(0.98);
 }
 
 .studio-sidebar__link--child.is-active {
@@ -3354,6 +3424,20 @@ html {
   border-left-color: var(--color-ink);
   color: var(--color-ink);
   font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-subnav-enter-active,
+  .studio-subnav-leave-active,
+  .studio-sidebar__link--child {
+    transition: none;
+  }
+
+  .studio-subnav-enter-from,
+  .studio-subnav-leave-to,
+  .studio-sidebar__link--child:active {
+    transform: none;
+  }
 }
 
 /* 账号设置的字段行（票 355）：左侧固定 140px 标签列，右侧控件。
@@ -3409,25 +3493,56 @@ html {
 }
 
 .settings-tabs__tab {
+  display: inline-flex;
+  align-items: center;
   padding: 0.375rem 0.875rem;
   font-size: 0.875rem;
   color: var(--color-ink-muted);
   border: 1px solid var(--color-line);
   border-radius: var(--radius-pill);
   text-decoration: none;
-  transition: border-color var(--motion-fast) var(--motion-ease),
-    color var(--motion-fast) var(--motion-ease);
+  transition:
+    border-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease),
+    transform 120ms ease-out;
 }
 
-.settings-tabs__tab:hover {
-  border-color: var(--color-line-strong);
-  color: var(--color-ink);
+@media (hover: hover) and (pointer: fine) {
+  .settings-tabs__tab:hover {
+    border-color: var(--color-line-strong);
+    color: var(--color-ink);
+  }
+}
+
+.settings-tabs__tab:active {
+  transform: scale(0.97);
+}
+
+.settings-tabs__tab:focus-visible {
+  outline: 2px solid var(--color-ink);
+  outline-offset: 2px;
 }
 
 .settings-tabs__tab.is-active {
   color: var(--color-surface);
   background: var(--color-ink);
   border-color: var(--color-ink);
+}
+
+@media (pointer: coarse) {
+  .settings-tabs__tab {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-tabs__tab {
+    transition: none;
+  }
+
+  .settings-tabs__tab:active {
+    transform: none;
+  }
 }
 /* 创作热力图（票 354，2026-11-12 重做）：13 列 × 7 行，每列一周（周一起）。
  *

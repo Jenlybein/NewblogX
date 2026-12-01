@@ -53,6 +53,7 @@ useNoIndexPage();
 
 <template>
   <div class="page-stack">
+    <h1 class="sr-only">账号设置</h1>
     <!-- 单列 + 分栏（票 355）：一屏只看一个分栏，切换靠侧栏子项与页内 tab。 -->
     <nav class="settings-tabs" aria-label="账号设置分栏">
       <NuxtLink
@@ -61,6 +62,7 @@ useNoIndexPage();
         :to="`/studio/settings?section=${tab.key}`"
         class="settings-tabs__tab"
         :class="{ 'is-active': activeSection === tab.key }"
+        :aria-current="activeSection === tab.key ? 'page' : undefined"
         :data-role="`settings-tab-${tab.key}`"
       >
         {{ tab.label }}
@@ -116,8 +118,7 @@ useNoIndexPage();
     <NCard v-else-if="activeSection === 'moderation'" class="studio-list-card" :bordered="false">
       <div class="studio-toolbar">
         <div>
-          <div class="eyebrow">Moderation</div>
-          <h2 class="section-title mt-2">违规记录</h2>
+          <h2 class="section-title">违规记录</h2>
         </div>
       </div>
       <div class="mt-4">

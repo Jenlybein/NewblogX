@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { NButton, NInput, NSelect, useMessage } from "naive-ui";
 import ArticleFeedItem from "~/components/article/ArticleFeedItem.vue";
 import LoadingSkeleton from "~/components/common/LoadingSkeleton.vue";
@@ -33,6 +33,21 @@ const router = useRouter();
 const authStore = useAuthStore();
 const uiStore = useUiStore();
 const { jumpToDraftChat } = useDraftChatJump();
+const profileDrawerToggleRef = ref<HTMLInputElement | null>(null);
+
+function handleProfileDrawerKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape" && profileDrawerToggleRef.value?.checked) {
+    profileDrawerToggleRef.value.checked = false;
+  }
+}
+
+onMounted(() => {
+  window.addEventListener("keydown", handleProfileDrawerKeydown);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", handleProfileDrawerKeydown);
+});
 const { prefersReducedMotion } = useMotionPreference();
 const message = useMessage();
 const userId = computed(() => route.params.id as string);
@@ -494,7 +509,7 @@ useSeoMeta({
           <template v-if="activeTab === 'articles'">
             <!-- 只搜这位作者的文章：端点仍是同一个（type=3 自带 author_id 过滤），
                  关键词随 params 进指纹，翻页与搜索互不覆盖。 -->
-            <div class="profile-article-tools">
+            <form class="profile-article-tools" role="search" @submit.prevent="applyArticleSearch">
               <NInput
                 v-model:value="articleKeywordDraft"
                 class="profile-article-tools__input"
@@ -504,12 +519,12 @@ useSeoMeta({
                 aria-label="搜索这位作者的文章"
                 @keyup.enter="applyArticleSearch"
               />
-              <NButton size="small" type="primary" secondary @click="applyArticleSearch">搜索</NButton>
+              <NButton size="small" type="primary" secondary attr-type="submit">搜索</NButton>
               <NButton v-if="articleKeyword" size="small" quaternary @click="clearArticleSearch">清除</NButton>
-              <span v-if="articleKeyword" class="profile-article-tools__hint">
+              <span v-if="articleKeyword" class="profile-article-tools__hint tabular-nums">
                 「{{ articleKeyword }}」· {{ articleTotal }} 篇
               </span>
-            </div>
+            </form>
 
             <div ref="articleListRef" class="profile-article-list">
               <!-- 结果区骨架优先：文章流还在路上时先出占位，不再用「加载中…」空态代替版式。 -->
@@ -556,7 +571,7 @@ useSeoMeta({
                 :consistent-menu-width="false"
                 data-role="article-page-select"
                 @update:value="goArticlePage" />
-              <span class="profile-pager__status">共 {{ articleTotalPages }} 页</span>
+              <span class="profile-pager__status tabular-nums">共 {{ articleTotalPages }} 页</span>
               <NButton
                 size="small"
                 secondary
@@ -629,7 +644,7 @@ useSeoMeta({
         </section>
       </div>
 
-      <input id="profile-sidebar-toggle" class="sidebar-drawer-toggle" type="checkbox" aria-label="打开个人资料">
+      <input id="profile-sidebar-toggle" ref="profileDrawerToggleRef" class="sidebar-drawer-toggle" type="checkbox" aria-label="打开个人资料">
       <label class="sidebar-edge-tab sidebar-edge-tab--right" for="profile-sidebar-toggle" role="button" tabindex="0" @keydown="activateClickable">
         <span class="sidebar-edge-tab__label">资料</span>
       </label>
@@ -640,39 +655,37 @@ useSeoMeta({
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M18 6l-12 12M6 6l12 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" /></svg>
         </label>
         <section class="blueprint-panel">
-          <div class="eyebrow">Profile</div>
-          <div class="section-title mt-2">个人成就</div>
+          <div class="section-title">个人成就</div>
           <div class="mt-4 blueprint-divider">
             <div class="sidebar-list-row">
               <span class="text-ink-muted">文章数</span>
-              <strong class="text-ink">{{ formatCount(profile?.article_count || 0) }}</strong>
+              <strong class="text-ink tabular-nums">{{ formatCount(profile?.article_count || 0) }}</strong>
             </div>
             <div class="sidebar-list-row blueprint-divider">
               <span class="text-ink-muted">主页访问量</span>
-              <strong class="text-ink">{{ formatCount(profile?.view_count || 0) }}</strong>
+              <strong class="text-ink tabular-nums">{{ formatCount(profile?.view_count || 0) }}</strong>
             </div>
             <div class="sidebar-list-row blueprint-divider">
               <span class="text-ink-muted">累计被阅读</span>
-              <strong class="text-ink">{{ formatCount(profile?.article_visited_count || 0) }}</strong>
+              <strong class="text-ink tabular-nums">{{ formatCount(profile?.article_visited_count || 0) }}</strong>
             </div>
             <div class="sidebar-list-row blueprint-divider">
               <span class="text-ink-muted">累计被赞</span>
-              <strong class="text-ink">{{ formatCount(profile?.digg_count || 0) }}</strong>
+              <strong class="text-ink tabular-nums">{{ formatCount(profile?.digg_count || 0) }}</strong>
             </div>
             <div class="sidebar-list-row blueprint-divider">
               <span class="text-ink-muted">累计被收藏</span>
-              <strong class="text-ink">{{ formatCount(profile?.favor_count || 0) }}</strong>
+              <strong class="text-ink tabular-nums">{{ formatCount(profile?.favor_count || 0) }}</strong>
             </div>
             <div class="sidebar-list-row blueprint-divider">
               <span class="text-ink-muted">累计被评论</span>
-              <strong class="text-ink">{{ formatCount(profile?.comment_count || 0) }}</strong>
+              <strong class="text-ink tabular-nums">{{ formatCount(profile?.comment_count || 0) }}</strong>
             </div>
           </div>
         </section>
 
         <section class="blueprint-panel">
-          <div class="eyebrow">Visibility</div>
-          <div class="section-title mt-2">公开设置</div>
+          <div class="section-title">公开设置</div>
           <div class="mt-4 flex flex-wrap gap-2">
             <span v-for="badge in visibilityBadges" :key="badge" class="blueprint-chip">{{ badge }}</span>
           </div>
@@ -683,7 +696,7 @@ useSeoMeta({
             </div>
             <div class="sidebar-list-row blueprint-divider">
               <span class="text-ink-muted">代码年龄</span>
-              <strong class="text-ink">{{ profile?.code_age || 0 }} 年</strong>
+              <strong class="text-ink tabular-nums">{{ profile?.code_age || 0 }} 年</strong>
             </div>
             <div class="sidebar-list-row blueprint-divider">
               <span class="text-ink-muted">关系状态</span>
@@ -693,8 +706,7 @@ useSeoMeta({
         </section>
 
         <section class="blueprint-panel">
-          <div class="eyebrow">About</div>
-          <div class="section-title mt-2">资料摘要</div>
+          <div class="section-title">资料摘要</div>
           <p class="mt-4 text-sm leading-prose text-ink-muted">
             {{
               profileAbstractText ||

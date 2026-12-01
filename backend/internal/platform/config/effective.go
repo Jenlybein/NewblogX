@@ -109,7 +109,36 @@ const (
 
 	// MaxAIDailyLimit 是后台可填的上界；超过它按非法配置处理。
 	MaxAIDailyLimit = 9999
+
+	// 全站同时运行中的 AI 智能体任务上限（默认 20，合法区间 1–200）。
+	DefaultAIMaxConcurrentRuns = 20
+	MinAIMaxConcurrentRuns     = 1
+	MaxAIMaxConcurrentRuns     = 200
 )
+
+// NormalizeAIMaxConcurrentRuns 把越界或未配置的并发上限收敛到合法区间。
+func NormalizeAIMaxConcurrentRuns(value int) int {
+	if value < MinAIMaxConcurrentRuns || value > MaxAIMaxConcurrentRuns {
+		return DefaultAIMaxConcurrentRuns
+	}
+	return value
+}
+
+// AIMaxConcurrentRuns 现读全站 AI 智能体并发上限（已归一化）。
+func (e *EffectiveConfig) AIMaxConcurrentRuns() int {
+	if e == nil || e.store == nil {
+		return DefaultAIMaxConcurrentRuns
+	}
+	return NormalizeAIMaxConcurrentRuns(e.store.GetRuntimeAI().MaxConcurrentRuns)
+}
+
+// AIMaxConcurrentRunsFunc 返回并发上限的现读取值闭包。
+func (e *EffectiveConfig) AIMaxConcurrentRunsFunc() func() int {
+	if e == nil {
+		return func() int { return DefaultAIMaxConcurrentRuns }
+	}
+	return e.AIMaxConcurrentRuns
+}
 
 // DefaultAIDailyLimits 返回一组内置默认额度。
 func DefaultAIDailyLimits() conf.DailyLimits {

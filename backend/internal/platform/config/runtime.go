@@ -56,6 +56,34 @@ func (c RuntimeConfig) clone() RuntimeConfig {
 			}
 		}
 	}
+	if c.AI.Profiles != nil {
+		out.AI.Profiles = make(map[string]conf.AIProfile, len(c.AI.Profiles))
+		for k, v := range c.AI.Profiles {
+			out.AI.Profiles[k] = v
+		}
+	}
+	if c.AI.SceneRoutes != nil {
+		out.AI.SceneRoutes = make(map[string]string, len(c.AI.SceneRoutes))
+		for k, v := range c.AI.SceneRoutes {
+			out.AI.SceneRoutes[k] = v
+		}
+	}
+	if c.AI.Providers != nil {
+		out.AI.Providers = make(map[string]*conf.AIProvider, len(c.AI.Providers))
+		for k, v := range c.AI.Providers {
+			if v == nil {
+				continue
+			}
+			cp := *v
+			if v.Fields != nil {
+				cp.Fields = make(map[string]string, len(v.Fields))
+				for fk, fv := range v.Fields {
+					cp.Fields[fk] = fv
+				}
+			}
+			out.AI.Providers[k] = &cp
+		}
+	}
 	if c.Storage.Whitelist != nil {
 		out.Storage.Whitelist = append([]string(nil), c.Storage.Whitelist...)
 	}

@@ -34,6 +34,7 @@ const (
 	CodeAIChoicesEmpty       Code = "ai.choices_empty"
 	CodeAIReplyEmpty         Code = "ai.reply_empty"
 	CodeAIProviderMissing    Code = "ai.provider_missing"
+	CodeAIProviderInUse      Code = "ai.provider_in_use"
 	CodeAIVendorUnsupported  Code = "ai.vendor_unsupported"
 	CodeAIProviderInvalid    Code = "ai.provider_invalid"
 	CodeAIPolicySkillMissing Code = "ai.policy_skill_missing"
@@ -75,6 +76,7 @@ func init() {
 		{CodeAIChoicesEmpty, ProtocolService, "AI响应无有效Choices数据"},
 		{CodeAIReplyEmpty, ProtocolService, "AI回复内容为空"},
 		{CodeAIProviderMissing, ProtocolService, "还没有启用的模型配置"},
+		{CodeAIProviderInUse, ProtocolValidation, "该模型配置正在被模型档位引用，请先解绑后再删除"},
 		{CodeAIVendorUnsupported, ProtocolService, "不支持的模型供应商"},
 		{CodeAIProviderInvalid, ProtocolService, "模型配置不完整"},
 		{CodeAIPolicySkillMissing, ProtocolService, "AI 场景配置引用的运行时策略文本缺失"},

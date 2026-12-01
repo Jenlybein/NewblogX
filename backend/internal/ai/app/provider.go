@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"sort"
 	"strings"
 	"sync"
 
@@ -33,13 +35,15 @@ type ProviderInput struct {
 // 如果每次调用都查库，等于把一次 LLM 请求的开销再加一次磁盘 IO；更要紧的是
 // 它发生在请求路径上，一旦库抖一下，AI 就整体不可用。
 type ProviderService struct {
-	repo     domain.AIProviderRepository
-	logger   Logger
-	onChange func()
+	repo       domain.AIProviderRepository
+	logger     Logger
+	onChange   func()
+	refChecker func(providerID string) []string
 
 	mu     sync.RWMutex
 	items  []domain.AIProvider
 	active *conf.AIProvider
+	byID   map[string]*conf.AIProvider
 }
 
 // NewProviderService 构造服务。
@@ -50,6 +54,12 @@ func NewProviderService(repo domain.AIProviderRepository, logger Logger) *Provid
 // WithOnChange 注入"配置变更后"的回调。装配层用它清掉 eino 模型缓存。
 func (s *ProviderService) WithOnChange(fn func()) *ProviderService {
 	s.onChange = fn
+	return s
+}
+
+// WithRefChecker 注入「删除前检查哪些模型档位正在引用该配置」的回调。
+func (s *ProviderService) WithRefChecker(fn func(providerID string) []string) *ProviderService {
+	s.refChecker = fn
 	return s
 }
 
@@ -65,11 +75,46 @@ func (s *ProviderService) Load(ctx context.Context) error {
 func (s *ProviderService) Active() *conf.AIProvider {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.active == nil {
+	return cloneAIProvider(s.active)
+}
+
+// ByID 按配置 ID 查模型池中的单条投影（纯内存读，零 IO）。
+func (s *ProviderService) ByID(id string) *conf.AIProvider {
+	key := strings.TrimSpace(id)
+	if key == "" {
 		return nil
 	}
-	clone := *s.active
-	return &clone
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneAIProvider(s.byID[key])
+}
+
+// Pool 返回可用模型池的深拷贝映射（id -> *conf.AIProvider，纯内存读，零 IO）。
+func (s *ProviderService) Pool() map[string]*conf.AIProvider {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.byID) == 0 {
+		return nil
+	}
+	out := make(map[string]*conf.AIProvider, len(s.byID))
+	for k, v := range s.byID {
+		out[k] = cloneAIProvider(v)
+	}
+	return out
+}
+
+func cloneAIProvider(src *conf.AIProvider) *conf.AIProvider {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if src.Fields != nil {
+		cp.Fields = make(map[string]string, len(src.Fields))
+		for k, v := range src.Fields {
+			cp.Fields[k] = v
+		}
+	}
+	return &cp
 }
 
 // List 返回全部配置，密钥字段已遮蔽。
@@ -141,8 +186,18 @@ func (s *ProviderService) Update(ctx context.Context, id ctype.ID, in ProviderIn
 	return nil
 }
 
-// Delete 删除一条配置（软删除）。
+// Delete 删除一条配置（软删除）。若仍被任意模型档位引用，拒绝删除并列出引用档位名。
 func (s *ProviderService) Delete(ctx context.Context, id ctype.ID) error {
+	if s.refChecker != nil {
+		if refs := s.refChecker(id.String()); len(refs) > 0 {
+			sorted := append([]string(nil), refs...)
+			sort.Strings(sorted)
+			return apperr.NewWithMessage(
+				apperr.CodeAIProviderInUse,
+				fmt.Sprintf("该模型配置正在被档位 %s 引用，请先在「模型与路由」中解绑后再删除", strings.Join(sorted, "、")),
+			)
+		}
+	}
 	if err := s.repo.Delete(ctx, id); err != nil {
 		return err
 	}
@@ -240,22 +295,25 @@ func (s *ProviderService) reload(ctx context.Context) error {
 	}
 
 	var active *conf.AIProvider
+	byID := make(map[string]*conf.AIProvider, len(items))
 	for _, item := range items {
-		if item.Enabled {
-			active = &conf.AIProvider{
-				ID:     item.ID.String(),
-				Name:   item.Name,
-				Vendor: item.Vendor,
-				Model:  item.Model,
-				Fields: item.Fields,
-			}
-			break
+		proj := &conf.AIProvider{
+			ID:     item.ID.String(),
+			Name:   item.Name,
+			Vendor: item.Vendor,
+			Model:  item.Model,
+			Fields: item.Fields,
+		}
+		byID[proj.ID] = proj
+		if item.Enabled && active == nil {
+			active = proj
 		}
 	}
 
 	s.mu.Lock()
 	s.items = items
 	s.active = active
+	s.byID = byID
 	s.mu.Unlock()
 
 	if s.onChange != nil {

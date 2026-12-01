@@ -1,0 +1,200 @@
+package app
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+
+	"myblogx/conf"
+	"myblogx/internal/apperr"
+	"myblogx/internal/platform/config"
+)
+
+var profileKeyPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+
+// defaultAIProfile 返回内置 default 档位的兜底值。
+func defaultAIProfile(baseTemp float64) conf.AIProfile {
+	temp := baseTemp
+	if temp <= 0 || temp > 2 {
+		temp = 0.7
+	}
+	return conf.AIProfile{
+		Label:       "默认主力",
+		Temperature: temp,
+	}
+}
+
+// normalizeAdminAI 保证管理端读取的 AI 配置总带内置 default 档位、非空路由 map 与合法并发上限。
+func normalizeAdminAI(ai conf.AI) conf.AI {
+	if ai.Profiles == nil {
+		ai.Profiles = map[string]conf.AIProfile{}
+	}
+	if _, ok := ai.Profiles[conf.AIProfileDefaultKey]; !ok {
+		ai.Profiles[conf.AIProfileDefaultKey] = defaultAIProfile(ai.Temperature)
+	}
+	if ai.SceneRoutes == nil {
+		ai.SceneRoutes = map[string]string{}
+	}
+	ai.MaxConcurrentRuns = config.NormalizeAIMaxConcurrentRuns(ai.MaxConcurrentRuns)
+	return ai
+}
+
+// normalizeAndValidateAI 校验并归一化 AI 配置段（每日额度、并发上限、模型档位与场景路由）。
+func normalizeAndValidateAI(current, incoming conf.AI, providerExists func(string) bool) (conf.AI, error) {
+	if err := validateAIDailyLimits(incoming.DailyLimits); err != nil {
+		return conf.AI{}, err
+	}
+	maxRuns, err := normalizeAIMaxConcurrentRuns(current.MaxConcurrentRuns, incoming.MaxConcurrentRuns)
+	if err != nil {
+		return conf.AI{}, err
+	}
+
+	profiles, err := normalizeAIProfiles(current, incoming, providerExists)
+	if err != nil {
+		return conf.AI{}, err
+	}
+
+	routes, err := normalizeAISceneRoutes(current.Profiles, profiles, incoming.SceneRoutes)
+	if err != nil {
+		return conf.AI{}, err
+	}
+
+	out := incoming
+	out.MaxConcurrentRuns = maxRuns
+	out.Profiles = profiles
+	out.SceneRoutes = routes
+	return out, nil
+}
+
+func normalizeAIMaxConcurrentRuns(current, incoming int) (int, error) {
+	if incoming == 0 {
+		return config.NormalizeAIMaxConcurrentRuns(current), nil
+	}
+	if incoming < config.MinAIMaxConcurrentRuns || incoming > config.MaxAIMaxConcurrentRuns {
+		return 0, apperr.NewWithMessage(
+			apperr.CodeSiteAIMaxConcurrentInvalid,
+			fmt.Sprintf("全站最大并发运行上限必须在 %d–%d 之间，收到 %d",
+				config.MinAIMaxConcurrentRuns, config.MaxAIMaxConcurrentRuns, incoming),
+		)
+	}
+	return incoming, nil
+}
+
+func normalizeAIProfiles(current, incoming conf.AI, providerExists func(string) bool) (map[string]conf.AIProfile, error) {
+	// nil 表示调用方未提交 profiles 字段（如旧 Go 单测结构体字面量）：沿用现值并补齐 default。
+	if incoming.Profiles == nil {
+		out := make(map[string]conf.AIProfile, len(current.Profiles)+1)
+		for k, v := range current.Profiles {
+			out[k] = v
+		}
+		if _, ok := out[conf.AIProfileDefaultKey]; !ok {
+			out[conf.AIProfileDefaultKey] = defaultAIProfile(incoming.Temperature)
+		}
+		return out, nil
+	}
+
+	// 显式传了 profiles（包括 {}），必须保留内置 default 档位。
+	if _, hasDefault := incoming.Profiles[conf.AIProfileDefaultKey]; !hasDefault {
+		return nil, apperr.NewWithMessage(apperr.CodeSiteAIProfileInvalid, "内置 default 档位不可删除")
+	}
+
+	out := make(map[string]conf.AIProfile, len(incoming.Profiles))
+	for rawKey, rawProfile := range incoming.Profiles {
+		key := strings.TrimSpace(rawKey)
+		if !profileKeyPattern.MatchString(key) {
+			return nil, apperr.NewWithMessage(
+				apperr.CodeSiteAIProfileInvalid,
+				fmt.Sprintf("档位标识 %q 不合法：只能使用小写字母、数字、下划线或连字符，长度 1–32", rawKey),
+			)
+		}
+
+		p := conf.AIProfile{
+			Label:              strings.TrimSpace(rawProfile.Label),
+			ProviderID:         strings.TrimSpace(rawProfile.ProviderID),
+			FallbackProviderID: strings.TrimSpace(rawProfile.FallbackProviderID),
+			Temperature:        rawProfile.Temperature,
+			Effort:             strings.ToLower(strings.TrimSpace(rawProfile.Effort)),
+		}
+		if p.Label == "" {
+			if key == conf.AIProfileDefaultKey {
+				p.Label = "默认主力"
+			} else {
+				p.Label = key
+			}
+		}
+
+		if key != conf.AIProfileDefaultKey && p.ProviderID == "" {
+			return nil, apperr.NewWithMessage(
+				apperr.CodeSiteAIProfileInvalid,
+				fmt.Sprintf("自定义档位 %q 必须绑定主模型配置", key),
+			)
+		}
+		if p.Temperature < 0 || p.Temperature > 2 {
+			return nil, apperr.NewWithMessage(
+				apperr.CodeSiteAIProfileInvalid,
+				fmt.Sprintf("档位 %q 的采样温度必须在 0–2 之间，收到 %.2f", key, p.Temperature),
+			)
+		}
+		switch p.Effort {
+		case conf.AIEffortAuto, conf.AIEffortOff, conf.AIEffortLow, conf.AIEffortMedium, conf.AIEffortHigh:
+		default:
+			return nil, apperr.NewWithMessage(
+				apperr.CodeSiteAIProfileInvalid,
+				fmt.Sprintf("档位 %q 的思考深度 %q 不合法（可选：默认 / off / low / medium / high）", key, p.Effort),
+			)
+		}
+		if p.ProviderID != "" && p.FallbackProviderID == p.ProviderID {
+			return nil, apperr.NewWithMessage(
+				apperr.CodeSiteAIProfileInvalid,
+				fmt.Sprintf("档位 %q 的主模型与备用模型不能是同一条配置", key),
+			)
+		}
+		if providerExists != nil {
+			if p.ProviderID != "" && !providerExists(p.ProviderID) {
+				return nil, apperr.NewWithMessage(
+					apperr.CodeSiteAIProfileInvalid,
+					fmt.Sprintf("档位 %q 绑定的主模型配置（%s）不存在或已被删除", key, p.ProviderID),
+				)
+			}
+			if p.FallbackProviderID != "" && !providerExists(p.FallbackProviderID) {
+				return nil, apperr.NewWithMessage(
+					apperr.CodeSiteAIProfileInvalid,
+					fmt.Sprintf("档位 %q 绑定的备用模型配置（%s）不存在或已被删除", key, p.FallbackProviderID),
+				)
+			}
+		}
+		out[key] = p
+	}
+	return out, nil
+}
+
+func normalizeAISceneRoutes(
+	prevProfiles map[string]conf.AIProfile,
+	nextProfiles map[string]conf.AIProfile,
+	incoming map[string]string,
+) (map[string]string, error) {
+	out := make(map[string]string, len(incoming))
+	for rawScene, rawTarget := range incoming {
+		scene := strings.TrimSpace(rawScene)
+		if scene == "" {
+			continue
+		}
+		target := strings.TrimSpace(rawTarget)
+		if target == "" || target == conf.AIProfileDefaultKey {
+			continue
+		}
+		if _, ok := nextProfiles[target]; ok {
+			out[scene] = target
+			continue
+		}
+		// 如果 target 曾是已有自定义档位、刚在本次提交中被删除，则安全清理回落至 default。
+		if _, wasExisting := prevProfiles[target]; wasExisting {
+			continue
+		}
+		return nil, apperr.NewWithMessage(
+			apperr.CodeSiteAIRouteInvalid,
+			fmt.Sprintf("场景 %q 指向了不存在的模型档位 %q", scene, target),
+		)
+	}
+	return out, nil
+}

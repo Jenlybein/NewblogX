@@ -206,6 +206,19 @@ ai:
     # 分档数字与 JSON 形状仍在代码里——那是解析契约，不能让文案改坏。
     scoring:
       - scoring
+  # 全站同时运行中的 AI 智能体任务上限（默认 20；1–200）。
+  max_concurrent_runs: 20
+  # 三层模型路由的中间层「模型档位」（#535）：只内置不可删除的 default 档位，
+  # 自定义档位（fast / strong 等）由管理员在后台按需新增，避免重启合并复活已删档位。
+  profiles:
+    default:
+      label: "默认主力"
+      provider_id: ""
+      fallback_provider_id: ""
+      temperature: 0.7
+      effort: ""
+  # 业务场景 → 模型档位路由表；未单独配置的场景自动回落 default。
+  scene_routes: {}
 
 # 邮件通道（腾讯云 SES）。
 # 后台「邮件」页填的就是这一段；默认凭据全空 + 模板 ID 为 0，

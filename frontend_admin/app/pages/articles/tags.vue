@@ -13,7 +13,7 @@ import TagManager from '~/components/articles/TagManager.vue'
   <NSpace vertical :size="16">
     <div class="admin-page__head">
       <div>
-        <h1 class="admin-page__title">标签管理</h1>
+        <h2 class="admin-page__title">标签管理</h2>
         <p class="admin-hint">
           标签是全站词库：发布页的标签下拉只列出启用项。被文章引用的标签不能删除（否则文章会丢标签），请改用停用；
           删除只对没被任何文章引用的标签开放。

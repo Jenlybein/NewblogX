@@ -8,6 +8,7 @@
 // 放行 = 通过并在存储侧解禁；驳回 = 判定违规并删除存储对象（**不可逆**）。
 // 业务失败在协议里是 HTTP 200 + code 非 0，所以每条动作都必须 catch 并给红色提示，
 // 否则确认框既不关闭也不提示，看起来就是"点了没反应"（2026-11-25 踩过）。
+import { h, onBeforeUnmount } from 'vue'
 import { NButton, NCard, NDataTable, NInput, NSelect, NSpace, NTag, useDialog, useMessage } from 'naive-ui'
 
 import { auditImage, deleteImages, getImages } from '~/services/admin'
@@ -18,7 +19,8 @@ import { hasNextPage } from '~/utils/pagination'
 const message = useMessage()
 const dialog = useDialog()
 
-const loading = ref(false)
+const loading = ref(true)
+const auditingId = ref<string | null>(null)
 const PAGE_SIZE = 20
 const page = ref(1)
 const hasMore = ref(false)
@@ -52,7 +54,7 @@ const columns = [
     },
   },
   { title: '文件名', key: 'file_name', minWidth: 160, render: (row: ImageListItem) => String(row.file_name || '-') },
-  { title: '对象 key', key: 'object_key', minWidth: 240, render: (row: ImageListItem) => String(row.object_key || '-') },
+  { title: '文件标识', key: 'object_key', minWidth: 240, render: (row: ImageListItem) => String(row.object_key || '-') },
   {
     title: '上传者',
     key: 'user_id',
@@ -81,26 +83,43 @@ const columns = [
         ? [
             h(
               NButton,
-              { size: 'small', tertiary: true, type: 'primary', disabled: !row.id, onClick: () => handleAudit(row, 'approve') },
+              {
+                size: 'small',
+                tertiary: true,
+                type: 'primary',
+                loading: auditingId.value === String(row.id),
+                disabled: !row.id || auditingId.value !== null,
+                onClick: () => handleAudit(row, 'approve'),
+              },
               { default: () => '放行' },
             ),
             h(
               NButton,
-              { size: 'small', tertiary: true, type: 'warning', disabled: !row.id, onClick: () => handleAudit(row, 'reject') },
+              {
+                size: 'small',
+                tertiary: true,
+                type: 'warning',
+                disabled: !row.id || auditingId.value !== null,
+                onClick: () => handleAudit(row, 'reject'),
+              },
               { default: () => '驳回' },
             ),
           ]
         : []),
       h(
         NButton,
-        { size: 'small', tertiary: true, type: 'error', disabled: !row.id, onClick: () => removeImage(row) },
+        { size: 'small', tertiary: true, type: 'error', disabled: !row.id || auditingId.value !== null, onClick: () => removeImage(row) },
         { default: () => '删除' },
       ),
     ]),
   },
 ]
 
+let refreshSeq = 0
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+
 async function refresh() {
+  const seq = ++refreshSeq
   loading.value = true
   try {
     const data = await getImages({
@@ -110,25 +129,30 @@ async function refresh() {
       status: queue.value === 'open' ? 'pending,review' : 'block',
       key: keyword.value.trim() || undefined,
     })
+    if (seq !== refreshSeq) return
     images.value = data.list || []
     total.value = data.count ?? 0
     hasMore.value = hasNextPage(page.value, PAGE_SIZE, total.value)
   } catch (error) {
-    message.error(`待审图片加载失败：${(error as Error).message}`)
+    if (seq === refreshSeq) message.error(`待审图片加载失败：${(error as Error).message}`)
   } finally {
-    loading.value = false
+    if (seq === refreshSeq) loading.value = false
   }
 }
 
 /** 放行或驳回；驳回走二次确认（不可逆）。 */
 function handleAudit(row: ImageListItem, action: 'approve' | 'reject') {
-  if (!row.id) return
+  if (!row.id || auditingId.value !== null) return
+  const id = String(row.id)
   const run = async () => {
+    auditingId.value = id
     try {
-      await auditImage(String(row.id), action)
+      await auditImage(id, action)
       message.success(action === 'approve' ? '已放行' : '已驳回')
     } catch (error) {
       message.error(`${action === 'approve' ? '放行' : '驳回'}失败：${(error as Error).message}`)
+    } finally {
+      auditingId.value = null
     }
     await refresh()
   }
@@ -164,11 +188,26 @@ function removeImage(row: ImageListItem) {
   })
 }
 
-watch([keyword, queue], () => {
-  page.value = 1
+function applyFilter() {
+  if (page.value !== 1) {
+    page.value = 1
+    return
+  }
   void refresh()
+}
+
+watch(queue, applyFilter)
+watch(keyword, () => {
+  if (searchTimer) clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    searchTimer = null
+    applyFilter()
+  }, 300)
 })
 watch(page, refresh)
+onBeforeUnmount(() => {
+  if (searchTimer) clearTimeout(searchTimer)
+})
 onMounted(() => {
   void refresh()
 })
@@ -177,16 +216,22 @@ onMounted(() => {
 <template>
   <NCard class="admin-card" title="图片审核">
     <NSpace class="mb-4" align="center">
-      <NSelect v-model:value="queue" :options="queueOptions" class="w-56" data-role="image-audit-queue" />
+      <NSelect v-model:value="queue" :options="queueOptions" class="w-full md:w-56" data-role="image-audit-queue" />
       <NInput
         v-model:value="keyword"
-        placeholder="搜文件名或对象 key"
+        placeholder="搜文件名或标识"
         clearable
         class="admin-field--select"
         data-role="image-audit-search" />
-      <span class="text-sm opacity-70">{{ queue === 'open' ? '待处理' : '已驳回' }} {{ total }} 张</span>
+      <span class="text-sm opacity-70 tabular-nums">{{ queue === 'open' ? '待处理' : '已驳回' }} {{ total }} 张</span>
     </NSpace>
-    <NDataTable :columns="columns" :data="images" :loading="loading" :bordered="false" />
+    <NDataTable
+      :columns="columns"
+      :data="images"
+      :loading="loading"
+      :row-key="(row: ImageListItem) => String(row.id || row.object_key || '')"
+      :scroll-x="1100"
+      :bordered="false" />
     <div class="mt-4 flex justify-end gap-2">
       <NButton :disabled="page <= 1" @click="page--">
         上一页

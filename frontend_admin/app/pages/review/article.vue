@@ -307,7 +307,11 @@ function reviewStatusType(value: string) {
   return 'warning'
 }
 
+let refreshSeq = 0
+const rejecting = ref(false)
+
 async function refresh() {
+  const seq = ++refreshSeq
   loading.value = true
   try {
     const data = await getArticleReviewTasks({
@@ -316,12 +320,13 @@ async function refresh() {
       status: status.value,
       sort: sort.value,
     })
+    if (seq !== refreshSeq) return
     rows.value = data.list
     total.value = data.count
   } catch {
-    message.error('审核队列加载失败')
+    if (seq === refreshSeq) message.error('审核队列加载失败')
   } finally {
-    loading.value = false
+    if (seq === refreshSeq) loading.value = false
   }
 }
 
@@ -355,9 +360,13 @@ function approve(row: ArticleReviewTaskItem) {
     positiveText: '通过',
     negativeText: '取消',
     async onPositiveClick() {
-      await reviewArticleTask(row.id, { status: 3 })
-      message.success('已通过审核')
-      await refresh()
+      try {
+        await reviewArticleTask(row.id, { status: 3 })
+        message.success('已通过审核')
+        await refresh()
+      } catch (error) {
+        message.error(error instanceof Error ? `通过失败：${error.message}` : '通过失败，请稍后重试')
+      }
     },
   })
 }
@@ -419,12 +428,16 @@ function batchApprove() {
     positiveText: '通过',
     negativeText: '取消',
     async onPositiveClick() {
-      const result = await batchReviewArticleTasks(checkedKeys.value, {
-        status: 3,
-      })
-      reportBatch(result.succeeded, result.failed?.length ?? 0)
-      checkedKeys.value = []
-      await refresh()
+      try {
+        const result = await batchReviewArticleTasks(checkedKeys.value, {
+          status: 3,
+        })
+        reportBatch(result.succeeded, result.failed?.length ?? 0)
+        checkedKeys.value = []
+        await refresh()
+      } catch (error) {
+        message.error(error instanceof Error ? `批量通过失败：${error.message}` : '批量通过失败，请稍后重试')
+      }
     },
   })
 }
@@ -432,6 +445,7 @@ function batchApprove() {
 async function reject() {
   // 原因码是**必选**的：后端 reason 只收枚举里的一条（票 308 / app.reviewReason），
   // 自由文本只作补充。少传 reason_code 会被判 article.review_reason_invalid。
+  if (rejecting.value) return
   if (!rejectReasonCode.value) {
     message.warning('请选择驳回原因')
     return
@@ -439,25 +453,32 @@ async function reject() {
   const ids = pendingReviewIDs.value
   if (ids.length === 0) return
 
-  if (ids.length === 1) {
-    await reviewArticleTask(ids[0]!, {
-      status: 4,
-      reason_code: rejectReasonCode.value,
-      reason: rejectReason.value.trim(),
-    })
-    message.success('已驳回审核任务')
-  } else {
-    const result = await batchReviewArticleTasks(ids, {
-      status: 4,
-      reason_code: rejectReasonCode.value,
-      reason: rejectReason.value.trim(),
-    })
-    reportBatch(result.succeeded, result.failed?.length ?? 0)
+  rejecting.value = true
+  try {
+    if (ids.length === 1) {
+      await reviewArticleTask(ids[0]!, {
+        status: 4,
+        reason_code: rejectReasonCode.value,
+        reason: rejectReason.value.trim(),
+      })
+      message.success('已驳回审核任务')
+    } else {
+      const result = await batchReviewArticleTasks(ids, {
+        status: 4,
+        reason_code: rejectReasonCode.value,
+        reason: rejectReason.value.trim(),
+      })
+      reportBatch(result.succeeded, result.failed?.length ?? 0)
+    }
+    rejectTarget.value = null
+    pendingReviewIDs.value = []
+    checkedKeys.value = []
+    await refresh()
+  } catch (error) {
+    message.error(error instanceof Error ? `驳回失败：${error.message}` : '驳回失败，请稍后重试')
+  } finally {
+    rejecting.value = false
   }
-  rejectTarget.value = null
-  pendingReviewIDs.value = []
-  checkedKeys.value = []
-  await refresh()
 }
 
 /**
@@ -472,13 +493,28 @@ function reportBatch(succeeded: number, failed: number) {
   message.warning(`成功 ${succeeded} 条，失败 ${failed} 条（可能已被其他管理员处理）`)
 }
 
-watch([page, status, sort], refresh)
+watch([status, sort], () => {
+  checkedKeys.value = []
+  if (page.value !== 1) {
+    page.value = 1
+    return
+  }
+  void refresh()
+})
+watch(page, () => {
+  checkedKeys.value = []
+  void refresh()
+})
 onMounted(async () => {
   await loadJudgeSwitches()
   await refresh()
   // 原因清单由后端下发（前端不手抄中文）；拿不到时下拉为空，驳回按钮会被
   // 前置校验挡住——宁可让管理员看到"没得选"，也不发一条注定失败的请求。
-  reasonOptions.value = await getArticleReviewReasons()
+  try {
+    reasonOptions.value = await getArticleReviewReasons()
+  } catch {
+    message.error('驳回原因列表加载失败，可刷新页面重试')
+  }
 })
 </script>
 
@@ -532,6 +568,7 @@ onMounted(async () => {
         :columns="columns"
         :data="rows"
         :loading="loading"
+        :scroll-x="1300"
         :pagination="{
           page,
           pageSize: limit,
@@ -569,8 +606,8 @@ onMounted(async () => {
           placeholder="补充说明（可选；选『其他原因』时必填）"
         />
         <div class="flex justify-end gap-3">
-          <NButton @click="rejectVisible = false">取消</NButton>
-          <NButton type="error" @click="reject">确认驳回</NButton>
+          <NButton :disabled="rejecting" @click="rejectVisible = false">取消</NButton>
+          <NButton type="error" :loading="rejecting" :disabled="rejecting" @click="reject">确认驳回</NButton>
         </div>
       </NSpace>
     </NModal>

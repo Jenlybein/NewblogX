@@ -19,7 +19,7 @@ import { HOT_TOP_LIMIT, canMoveHotTop, hotTopIds, moveHotTop, staleHotTopIds } f
 
 const message = useMessage()
 const dialog = useDialog()
-const loading = ref(false)
+const loading = ref(true)
 const ordering = ref(false)
 const cleaning = ref(false)
 const rows = ref<HotTopAdminItem[]>([])
@@ -202,7 +202,7 @@ onMounted(refresh)
       </NSpace>
     </template>
 
-    <p class="admin-hint">
+    <p class="admin-hint tabular-nums">
       首页运营位：这里从上到下的顺序就是首页「热门置顶」的展示顺序，最多 {{ HOT_TOP_LIMIT }} 条（当前
       {{ rows.length }} 条）。文章后来被隐藏、退回草稿或删除时，置顶行会保留并标为「已失效」——首页
       已不展示，可在这里一键清理。
@@ -213,6 +213,7 @@ onMounted(refresh)
       :data="rows"
       :loading="loading"
       :bordered="false"
+      :scroll-x="820"
       :row-key="(row: HotTopAdminItem) => row.article_id" />
   </NCard>
 </template>

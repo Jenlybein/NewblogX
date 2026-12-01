@@ -28,7 +28,7 @@ function openForceDemote(row: SearchArticleItem) {
   demoteTarget.value = { id: row.id, title: row.title }
   demoteVisible.value = true
 }
-const loading = ref(false)
+const loading = ref(true)
 const key = ref('')
 const page = ref(1)
 const limit = ref(10)
@@ -205,21 +205,28 @@ const columns = [
   },
 ]
 
+let refreshSeq = 0
+
 async function refresh() {
+  const seq = ++refreshSeq
   loading.value = true
   try {
     const data = await searchAdminArticles({ page: page.value, limit: limit.value, key: key.value.trim() || undefined })
+    if (seq !== refreshSeq) return
     rows.value = data.list
     total.value = data.pagination.total || 0
   } catch {
-    message.error('文章列表加载失败')
+    if (seq === refreshSeq) message.error('文章列表加载失败')
   } finally {
-    loading.value = false
+    if (seq === refreshSeq) loading.value = false
   }
 }
 
 function search() {
-  page.value = 1
+  if (page.value !== 1) {
+    page.value = 1
+    return
+  }
   void refresh()
 }
 
@@ -270,9 +277,13 @@ function toggleVisibility(row: SearchArticleItem) {
     positiveText: '确认',
     negativeText: '取消',
     async onPositiveClick() {
-      await setArticleAdminVisibility(row.id, next)
-      message.success('操作已完成')
-      await refresh()
+      try {
+        await setArticleAdminVisibility(row.id, next)
+        message.success('操作已完成')
+        await refresh()
+      } catch (error) {
+        message.error(error instanceof Error ? `操作失败：${error.message}` : '操作失败，请稍后重试')
+      }
     },
   })
 }
@@ -284,10 +295,14 @@ function removeArticle(row: SearchArticleItem) {
     positiveText: '删除',
     negativeText: '取消',
     async onPositiveClick() {
-      await deleteAdminArticles([row.id])
-      // 文案与后端保持一致（handler 返回「删除成功」），不再由前端编造另一种说法。
-      message.success('删除成功')
-      await refresh()
+      try {
+        await deleteAdminArticles([row.id])
+        // 文案与后端保持一致（handler 返回「删除成功」），不再由前端编造另一种说法。
+        message.success('删除成功')
+        await refresh()
+      } catch (error) {
+        message.error(error instanceof Error ? `删除失败：${error.message}` : '删除失败，请稍后重试')
+      }
     },
   })
 }
@@ -303,7 +318,7 @@ onMounted(() => {
   <NSpace vertical :size="20">
     <NCard class="admin-card">
       <div class="admin-toolbar">
-        <NInput v-model:value="key" class="w-full md:max-w-[420px]" placeholder="搜索文章标题、摘要、作者" clearable @keyup.enter="search" />
+        <NInput v-model:value="key" class="w-full md:max-w-[420px]" placeholder="搜索文章标题、摘要、作者" clearable @keyup.enter="search" @clear="search" />
         <NButton type="primary" :loading="loading" @click="search">搜索</NButton>
       </div>
     </NCard>
@@ -313,6 +328,8 @@ onMounted(() => {
         :columns="columns"
         :data="rows"
         :loading="loading"
+        :row-key="(row: SearchArticleItem) => row.id"
+        :scroll-x="1200"
         :pagination="{ page, pageSize: limit, itemCount: total, onUpdatePage: (next: number) => (page = next) }"
         :bordered="false"
       />

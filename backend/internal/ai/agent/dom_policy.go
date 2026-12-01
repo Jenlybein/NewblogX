@@ -118,11 +118,35 @@ var forbiddenDOMRoutePrefixes = []string{
 	"/api",
 }
 
+// parseDOMURLPath 统一提取并反转义页面 URL 的路径部分，供禁区路由与写作页判定共用。
+func parseDOMURLPath(rawURL string) (rawPath, unescapedPath string, ok bool) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return "", "", false
+	}
+	pathname := trimmed
+	if strings.Contains(trimmed, "://") {
+		parsed, err := url.Parse(trimmed)
+		if err != nil {
+			return "", "", false
+		}
+		pathname = parsed.Path
+	} else if idx := strings.IndexAny(pathname, "?#"); idx >= 0 {
+		pathname = pathname[:idx]
+	}
+	unescaped, err := url.PathUnescape(pathname)
+	if err != nil {
+		return pathname, "", false
+	}
+	return pathname, unescaped, true
+}
+
 // IsForbiddenDOMRoute 判定给定页面 URL 或路径是否命中绝对安全隔离禁区。
+// 空路径或纯空白 URL 在校验快照时同样视为非法并拦截。
 func IsForbiddenDOMRoute(rawURL string) bool {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
-		return false
+		return true
 	}
 	lowerRaw := strings.ToLower(trimmed)
 	for _, scheme := range []string{"javascript:", "data:", "vbscript:", "file:"} {
@@ -134,26 +158,14 @@ func IsForbiddenDOMRoute(rawURL string) bool {
 		return true
 	}
 
-	pathname := trimmed
-	if strings.Contains(trimmed, "://") {
-		parsed, err := url.Parse(trimmed)
-		if err != nil {
-			return true
-		}
-		pathname = parsed.Path
-	} else {
-		if idx := strings.IndexAny(pathname, "?#"); idx >= 0 {
-			pathname = pathname[:idx]
-		}
+	pathname, unescaped, ok := parseDOMURLPath(trimmed)
+	if !ok {
+		return true
 	}
 	if pathname == "" {
 		return false
 	}
 	if !strings.HasPrefix(pathname, "/") || strings.HasPrefix(pathname, "//") {
-		return true
-	}
-	unescaped, err := url.PathUnescape(pathname)
-	if err != nil {
 		return true
 	}
 	if hasUnsafePathSegment(pathname) || hasUnsafePathSegment(unescaped) {
@@ -170,27 +182,12 @@ func IsForbiddenDOMRoute(rawURL string) bool {
 
 // IsStudioWriteRoute 判定路径是否处于写作页（禁止通用 DOM 输入改写正文或自动点击发布）。
 func IsStudioWriteRoute(rawURL string) bool {
-	pathname := extractNormalizedDOMPath(rawURL)
+	_, unescaped, ok := parseDOMURLPath(rawURL)
+	if !ok {
+		return false
+	}
+	pathname := strings.ToLower(strings.TrimSpace(unescaped))
 	return pathname == "/studio/write" || strings.HasPrefix(pathname, "/studio/write/")
-}
-
-func extractNormalizedDOMPath(rawURL string) string {
-	trimmed := strings.TrimSpace(rawURL)
-	if trimmed == "" {
-		return ""
-	}
-	pathname := trimmed
-	if strings.Contains(trimmed, "://") {
-		if parsed, err := url.Parse(trimmed); err == nil {
-			pathname = parsed.Path
-		}
-	} else if idx := strings.IndexAny(pathname, "?#"); idx >= 0 {
-		pathname = pathname[:idx]
-	}
-	if unescaped, err := url.PathUnescape(pathname); err == nil {
-		pathname = unescaped
-	}
-	return strings.ToLower(strings.TrimSpace(pathname))
 }
 
 // ValidateDOMSnapshot 严格校验并清洗前端上报的 DOM 快照（节点数、字符数、禁区路由硬上限）。
@@ -202,7 +199,10 @@ func ValidateDOMSnapshot(snap *DOMSnapshot) error {
 	if snap.SnapshotID == "" {
 		return apperr.New(apperr.CodeAIDOMSnapshotInvalid)
 	}
-	snap.URL = sanitizeSingleLineText(snap.URL, maxNavigatePathLen)
+	snap.URL = sanitizeSingleLineText(strings.TrimSpace(snap.URL), maxNavigatePathLen)
+	if snap.URL == "" {
+		return apperr.New(apperr.CodeAIDOMSnapshotInvalid)
+	}
 	if IsForbiddenDOMRoute(snap.URL) {
 		return apperr.New(apperr.CodeAIDOMForbiddenRoute)
 	}
@@ -448,36 +448,60 @@ func EvaluateDOMInputPolicy(mode DOMAgentMode, snap *DOMSnapshot, index int, tex
 	}
 }
 
+var pageDOMSnapshotTagPattern = regexp.MustCompile(`(?i)<(/?page_dom_snapshot)`)
+
+// escapeDOMSnapshotTags 转义不可信页面文本中可能出现的 <page_dom_snapshot / </page_dom_snapshot 标签，
+// 防止提示词边界逃逸以及绕过 FoldOldDOMSnapshots 折叠逻辑。
+func escapeDOMSnapshotTags(s string) string {
+	return pageDOMSnapshotTagPattern.ReplaceAllString(s, "&lt;$1")
+}
+
 // FormatDOMSnapshotBlock 把结构化快照渲染为带防提示词注入边界标签的文本块。
 func FormatDOMSnapshotBlock(snap *DOMSnapshot) string {
 	if snap == nil {
 		return ""
 	}
+	safeID := escapeDOMSnapshotTags(snap.SnapshotID)
+	safeURL := escapeDOMSnapshotTags(snap.URL)
+	safeTitle := escapeDOMSnapshotTags(snap.Title)
+	safeSummary := escapeDOMSnapshotTags(snap.Summary)
+
 	var b strings.Builder
-	fmt.Fprintf(&b, "<page_dom_snapshot snapshot_id=%q url=%q>\n", snap.SnapshotID, snap.URL)
-	if snap.Title != "" {
-		fmt.Fprintf(&b, "标题: %s\n", snap.Title)
+	fmt.Fprintf(&b, "<page_dom_snapshot snapshot_id=%q url=%q>\n", safeID, safeURL)
+	if safeTitle != "" {
+		fmt.Fprintf(&b, "标题: %s\n", safeTitle)
 	}
-	if snap.Summary != "" {
-		b.WriteString(snap.Summary)
-		if !strings.HasSuffix(snap.Summary, "\n") {
+	if safeSummary != "" {
+		b.WriteString(safeSummary)
+		if !strings.HasSuffix(safeSummary, "\n") {
 			b.WriteByte('\n')
 		}
 	} else if len(snap.Elements) > 0 {
 		for _, el := range snap.Elements {
-			label := authoritativeElementLabel(&el)
-			fmt.Fprintf(&b, "[%d]<%s", el.Index, el.Tag)
-			if el.Role != "" {
-				fmt.Fprintf(&b, " role=%s", el.Role)
+			safeEl := DOMElementMeta{
+				Index:       el.Index,
+				Tag:         escapeDOMSnapshotTags(el.Tag),
+				Role:        escapeDOMSnapshotTags(el.Role),
+				Type:        escapeDOMSnapshotTags(el.Type),
+				Text:        escapeDOMSnapshotTags(el.Text),
+				AriaLabel:   escapeDOMSnapshotTags(el.AriaLabel),
+				Href:        escapeDOMSnapshotTags(el.Href),
+				Placeholder: escapeDOMSnapshotTags(el.Placeholder),
+				Risk:        escapeDOMSnapshotTags(el.Risk),
 			}
-			if el.Type != "" {
-				fmt.Fprintf(&b, " type=%s", el.Type)
+			label := authoritativeElementLabel(&safeEl)
+			fmt.Fprintf(&b, "[%d]<%s", safeEl.Index, safeEl.Tag)
+			if safeEl.Role != "" {
+				fmt.Fprintf(&b, " role=%s", safeEl.Role)
 			}
-			if el.Href != "" {
-				fmt.Fprintf(&b, " href=%s", el.Href)
+			if safeEl.Type != "" {
+				fmt.Fprintf(&b, " type=%s", safeEl.Type)
 			}
-			if el.Risk != "" {
-				fmt.Fprintf(&b, " risk=%s", el.Risk)
+			if safeEl.Href != "" {
+				fmt.Fprintf(&b, " href=%s", safeEl.Href)
+			}
+			if safeEl.Risk != "" {
+				fmt.Fprintf(&b, " risk=%s", safeEl.Risk)
 			}
 			fmt.Fprintf(&b, ">%s\n", label)
 		}

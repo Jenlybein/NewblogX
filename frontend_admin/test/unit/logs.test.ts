@@ -236,6 +236,7 @@ describe('logs utils', () => {
         ...createEmptyLogFilters(),
         key: 'alice',
         login_type: 'password',
+        event_name: 'login_failed',
         success: 'true',
         level: 'info',
         username: 'alice',
@@ -248,13 +249,14 @@ describe('logs utils', () => {
     expect(loginQuery).toMatchObject({
       key: 'alice',
       login_type: 'password',
+      event_name: 'login_failed',
       success: true,
       level: 'info',
       username: 'alice',
       ip: '1.2.3.4',
       addr: '上海',
     })
-    expect(countActiveAdvancedFilters('login', { ...createEmptyLogFilters(), addr: '上海' })).toBe(1)
+    expect(countActiveAdvancedFilters('login', { ...createEmptyLogFilters(), addr: '上海', event_name: 'login_failed' })).toBe(2)
 
     const cdcQuery = buildLogApiQuery(
       'cdc',
@@ -329,6 +331,7 @@ describe('logs utils', () => {
     const filters = {
       ...createEmptyLogFilters(),
       key: 'err',
+      event_name: 'login_blocked',
       status_class: '5xx',
       status_code: 500,
       min_latency_ms: 250,
@@ -343,6 +346,7 @@ describe('logs utils', () => {
       page: '3',
       limit: '50',
       key: 'err',
+      event_name: 'login_blocked',
       cdc_job_id: 'job-9',
       cdc_job_id_prefix: '1',
     })
@@ -358,6 +362,7 @@ describe('logs utils', () => {
     expect(parsed.page).toBe(3)
     expect(parsed.limit).toBe(50)
     expect(parsed.filters.key).toBe('err')
+    expect(parsed.filters.event_name).toBe('login_blocked')
     expect(parsed.filters.status_code).toBe(500)
     expect(parsed.filters.min_latency_ms).toBe(250)
     expect(parsed.filters.request_id_prefix).toBe(true)
@@ -483,7 +488,7 @@ describe('logs utils', () => {
           error_msg: 'timeout',
         },
       ],
-    })
+    } as never)
 
     expect(timeline.map((item) => item.source)).toEqual(['login', 'runtime', 'action', 'cdc', 'dlq', 'replay'])
     expect(timeline[0]?.statusType).toBe('error')
@@ -499,7 +504,7 @@ describe('logs utils', () => {
       cdc_logs: [{ event_id: '13', ts: '2026-11-20 10:00:03' }],
       replay_logs: [{ event_id: '14', ts: '2026-11-20 10:00:04' }],
       dlq: [{ id: '15', updated_at: '2026-11-20 10:00:05', status: 'pending' }],
-    })
+    } as never)
     expect(sparse).toHaveLength(6)
     expect(sparse[0]?.summary).toBe('运行日志')
     expect(sparse[0]?.statusTag).toBe('-')

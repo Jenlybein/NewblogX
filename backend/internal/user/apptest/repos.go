@@ -438,6 +438,15 @@ func (u *Users) List(_ context.Context, q domain.Query) (domain.Page, error) {
 		if q.Role != nil && user.Role != *q.Role {
 			continue
 		}
+		if q.Muted != nil {
+			now := q.MutedAt
+			if now.IsZero() {
+				now = time.Now()
+			}
+			if user.IsMuted(now) != *q.Muted {
+				continue
+			}
+		}
 		// 与真实仓储一致：昵称 / 用户名子串命中。
 		if keyword != "" &&
 			!strings.Contains(user.Username, keyword) &&

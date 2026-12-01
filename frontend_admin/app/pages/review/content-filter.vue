@@ -775,7 +775,7 @@ onMounted(refresh)
 /* 保留拦截词(红)与观察词(黄)双档区分。 */
 .risk-hit {
   padding: 0 2px;
-  border-radius: 3px;
+  border-radius: var(--radius-sm);
 }
 
 .risk-hit--block {

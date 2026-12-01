@@ -163,4 +163,47 @@ describe("jellyDomController · 懒加载 PageController 窄适配器", () => {
     expect(res.snapshot).toBeUndefined();
     expect(mockControllerFns.cleanUpHighlights).toHaveBeenCalled();
   });
+
+  it("在 snapshot_id 过期时拒绝点击与输入真实 DOM，并返回刷新后的最新快照", async () => {
+    window.history.replaceState({}, "", "/articles");
+    document.body.innerHTML = `
+      <button id="latest">按最新排序</button>
+      <input id="search" type="search" placeholder="搜索文章" />
+    `;
+    mockControllerFns.selectorMap.set(0, { ref: document.getElementById("latest")! });
+    mockControllerFns.selectorMap.set(1, { ref: document.getElementById("search")! });
+    mockControllerFns.getBrowserState.mockResolvedValue({
+      url: "https://blog.local/articles",
+      title: "文章列表",
+      header: "",
+      content: "[0]<button>按最新排序 />\n[1]<input type=search placeholder=搜索文章 />",
+      footer: "",
+    });
+    mockControllerFns.clickElement.mockResolvedValue({ success: true, message: "clicked" });
+    mockControllerFns.inputText.mockResolvedValue({ success: true, message: "typed" });
+
+    const ctrl = await loadPageAgentDomController();
+    const snap1 = await ctrl.observe("full");
+    expect(ctrl.getLatestSnapshotId?.()).toBe(snap1.snapshot_id);
+
+    // 传入陈旧 snapshot_id：绝不能点击真实 DOM，必须返回过期提示与刷新后的新快照
+    const staleClick = await ctrl.click(0, "full", "snap_very_old");
+    expect(staleClick.ok).toBe(false);
+    expect(staleClick.message).toBe("页面快照已过期，请重新观察页面");
+    expect(staleClick.snapshot?.snapshot_id).toBeTruthy();
+    expect(staleClick.snapshot?.snapshot_id).not.toBe(snap1.snapshot_id);
+    expect(mockControllerFns.clickElement).not.toHaveBeenCalled();
+
+    // 同样校验 dom_input 使用旧 snapshot_id（此时最新已是 staleClick.snapshot）
+    const staleInput = await ctrl.input(1, "Go", "full", snap1.snapshot_id);
+    expect(staleInput.ok).toBe(false);
+    expect(staleInput.message).toBe("页面快照已过期，请重新观察页面");
+    expect(staleInput.snapshot?.snapshot_id).toBeTruthy();
+    expect(mockControllerFns.inputText).not.toHaveBeenCalled();
+
+    // 使用最新 snapshot_id 才允许真正执行
+    const okClick = await ctrl.click(0, "full", staleInput.snapshot!.snapshot_id);
+    expect(okClick.ok).toBe(true);
+    expect(mockControllerFns.clickElement).toHaveBeenCalledTimes(1);
+  });
 });

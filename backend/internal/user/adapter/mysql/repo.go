@@ -388,6 +388,17 @@ func (r *Repo) List(ctx context.Context, q domain.Query) (domain.Page, error) {
 	if q.Role != nil {
 		base = base.Where("role = ?", int8(*q.Role))
 	}
+	if q.Muted != nil {
+		now := q.MutedAt
+		if now.IsZero() {
+			now = time.Now()
+		}
+		if *q.Muted {
+			base = base.Where("mute_until IS NOT NULL AND mute_until > ?", now)
+		} else {
+			base = base.Where("mute_until IS NULL OR mute_until <= ?", now)
+		}
+	}
 
 	var total int64
 	if err := base.Count(&total).Error; err != nil {

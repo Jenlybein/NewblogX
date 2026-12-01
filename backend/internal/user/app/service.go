@@ -276,7 +276,11 @@ func (s *Service) List(ctx context.Context, viewer domain.Viewer, q domain.Query
 	if err := domain.CanManageUsers(viewer); err != nil {
 		return domain.Page{}, err
 	}
-	return s.users.List(ctx, q.Normalize())
+	q = q.Normalize()
+	if q.Muted != nil && q.MutedAt.IsZero() && s.clock != nil {
+		q.MutedAt = s.clock.Now()
+	}
+	return s.users.List(ctx, q)
 }
 
 // ChangeStatus 修改账号状态（管理端）。

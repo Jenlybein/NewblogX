@@ -18,6 +18,8 @@ type Query struct {
 	Keyword string
 	Status  *Status
 	Role    *Role
+	Muted   *bool
+	MutedAt time.Time
 	Page    int
 	Size    int
 }

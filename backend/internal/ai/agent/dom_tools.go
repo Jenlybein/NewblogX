@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -183,12 +184,19 @@ func domToolRejected(toolName, reason string) string {
 	return string(raw)
 }
 
-func (d *domToolDispatcher) resolveSnapshot(snapshotID string) *DOMSnapshot {
-	id := strings.TrimSpace(snapshotID)
-	if id != "" {
-		return d.bridge.GetSnapshot(id)
+func (d *domToolDispatcher) resolveLatestSnapshot(requestedID string) (*DOMSnapshot, string) {
+	latest := d.bridge.LatestSnapshot()
+	if latest == nil {
+		return nil, "当前尚未获取页面快照，请先调用 dom_observe 获取最新页面快照"
 	}
-	return d.bridge.LatestSnapshot()
+	reqID := strings.TrimSpace(requestedID)
+	if reqID == "" || reqID != latest.SnapshotID {
+		return nil, fmt.Sprintf(
+			"页面快照已过期（请求的 snapshot_id=%q 与最新快照 %q 不一致），请改用最新快照 %q 或重新调用 dom_observe 获取最新页面快照",
+			reqID, latest.SnapshotID, latest.SnapshotID,
+		)
+	}
+	return latest, ""
 }
 
 // ── 1. dom_observe ──────────────────────────────────────────────────────────
@@ -279,7 +287,11 @@ func (d *domToolDispatcher) runInput(ctx context.Context, rawArgs string) (strin
 	if args.Index == nil || *args.Index < 0 {
 		return domToolRejected(DOMToolInput, "必须提供有效的非负元素编号 index"), nil
 	}
-	snap := d.resolveSnapshot(args.SnapshotID)
+	snap, staleReason := d.resolveLatestSnapshot(args.SnapshotID)
+	if snap == nil {
+		d.reportAudit(ctx, DOMToolInput, time.Now(), apperr.New(apperr.CodeAIDOMSnapshotInvalid))
+		return domToolRejected(DOMToolInput, staleReason), nil
+	}
 	eval := EvaluateDOMInputPolicy(d.bridge.Mode(), snap, *args.Index, args.Text)
 	if eval.Decision == DOMDecisionDeny {
 		d.reportAudit(ctx, DOMToolInput, time.Now(), apperr.New(apperr.CodeAIDOMForbidden))
@@ -315,7 +327,11 @@ func (d *domToolDispatcher) runClick(ctx context.Context, rawArgs string) (strin
 	if args.Index == nil || *args.Index < 0 {
 		return domToolRejected(DOMToolClick, "必须提供有效的非负元素编号 index"), nil
 	}
-	snap := d.resolveSnapshot(args.SnapshotID)
+	snap, staleReason := d.resolveLatestSnapshot(args.SnapshotID)
+	if snap == nil {
+		d.reportAudit(ctx, DOMToolClick, time.Now(), apperr.New(apperr.CodeAIDOMSnapshotInvalid))
+		return domToolRejected(DOMToolClick, staleReason), nil
+	}
 	eval := EvaluateDOMClickPolicy(d.bridge.Mode(), snap, *args.Index)
 	if eval.Decision == DOMDecisionDeny {
 		d.reportAudit(ctx, DOMToolClick, time.Now(), apperr.New(apperr.CodeAIDOMForbidden))

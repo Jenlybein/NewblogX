@@ -20,6 +20,8 @@ import {
 //   - 每次 observe / click / input 前均执行 `syncDomGuardAttributes` 物理隔离禁区子树与拒绝按钮；
 //   - 对外暴露极窄的 `JellyDomController` 接口，单测可 100% 注入替身。
 
+export const STALE_DOM_SNAPSHOT_MESSAGE = "页面快照已过期，请重新观察页面";
+
 export interface JellyDomActionResult {
   ok: boolean;
   message: string;
@@ -28,8 +30,14 @@ export interface JellyDomActionResult {
 
 export interface JellyDomController {
   observe: (mode: DomAgentMode) => Promise<DomSnapshotPayload>;
-  click: (index: number, mode: DomAgentMode) => Promise<JellyDomActionResult>;
-  input: (index: number, text: string, mode: DomAgentMode) => Promise<JellyDomActionResult>;
+  getLatestSnapshotId?: () => string;
+  click: (index: number, mode: DomAgentMode, expectedSnapshotId?: string) => Promise<JellyDomActionResult>;
+  input: (
+    index: number,
+    text: string,
+    mode: DomAgentMode,
+    expectedSnapshotId?: string,
+  ) => Promise<JellyDomActionResult>;
   scroll: (
     options: { direction: "up" | "down"; pages?: number; index?: number },
     mode: DomAgentMode,
@@ -235,11 +243,13 @@ export async function loadPageAgentDomController(): Promise<JellyDomController> 
   });
 
   let latestElementsByIndex = new Map<number, DomElementMeta>();
+  let latestSnapshotId = "";
 
   async function observe(mode: DomAgentMode): Promise<DomSnapshotPayload> {
     const relUrl = currentRelativeUrl();
     if (mode === "none" || isForbiddenDomRoute(relUrl)) {
       latestElementsByIndex = new Map();
+      latestSnapshotId = "";
       throw new Error("当前页面属于安全隔离禁区，禁止页面操作。");
     }
 
@@ -258,13 +268,38 @@ export async function loadPageAgentDomController(): Promise<JellyDomController> 
     );
 
     latestElementsByIndex = new Map(snapshot.elements.map((el) => [el.index, el]));
+    latestSnapshotId = snapshot.snapshot_id;
     return snapshot;
   }
 
-  async function click(index: number, mode: DomAgentMode): Promise<JellyDomActionResult> {
+  async function rejectStaleSnapshot(mode: DomAgentMode): Promise<JellyDomActionResult> {
+    let freshSnapshot: DomSnapshotPayload | undefined;
+    try {
+      freshSnapshot = await observe(mode);
+    } catch {
+      // 禁区页面无法采集新快照，仅返回过期提示。
+    }
+    return {
+      ok: false,
+      message: STALE_DOM_SNAPSHOT_MESSAGE,
+      ...(freshSnapshot ? { snapshot: freshSnapshot } : {}),
+    };
+  }
+
+  async function click(
+    index: number,
+    mode: DomAgentMode,
+    expectedSnapshotId?: string,
+  ): Promise<JellyDomActionResult> {
     const relUrl = currentRelativeUrl();
     if (mode === "none" || isForbiddenDomRoute(relUrl)) {
       return { ok: false, message: "当前页面属于安全隔离禁区，已拒绝点击。" };
+    }
+    if (expectedSnapshotId !== undefined) {
+      const expected = expectedSnapshotId.trim();
+      if (!expected || !latestSnapshotId || expected !== latestSnapshotId) {
+        return rejectStaleSnapshot(mode);
+      }
     }
     const target = latestElementsByIndex.get(index);
     if (!target || isDeniedElementForMode(target, mode, relUrl)) {
@@ -275,6 +310,7 @@ export async function loadPageAgentDomController(): Promise<JellyDomController> 
     await waitDomSettle();
     const nextUrl = currentRelativeUrl();
     if (isForbiddenDomRoute(nextUrl)) {
+      latestSnapshotId = "";
       await controller.cleanUpHighlights();
       return {
         ok: true,
@@ -289,10 +325,21 @@ export async function loadPageAgentDomController(): Promise<JellyDomController> 
     };
   }
 
-  async function input(index: number, text: string, mode: DomAgentMode): Promise<JellyDomActionResult> {
+  async function input(
+    index: number,
+    text: string,
+    mode: DomAgentMode,
+    expectedSnapshotId?: string,
+  ): Promise<JellyDomActionResult> {
     const relUrl = currentRelativeUrl();
     if (mode === "none" || isForbiddenDomRoute(relUrl)) {
       return { ok: false, message: "当前页面属于安全隔离禁区，已拒绝输入。" };
+    }
+    if (expectedSnapshotId !== undefined) {
+      const expected = expectedSnapshotId.trim();
+      if (!expected || !latestSnapshotId || expected !== latestSnapshotId) {
+        return rejectStaleSnapshot(mode);
+      }
     }
     const target = latestElementsByIndex.get(index);
     if (!target || isDeniedElementForMode(target, mode, relUrl)) {
@@ -338,11 +385,13 @@ export async function loadPageAgentDomController(): Promise<JellyDomController> 
 
   function dispose() {
     latestElementsByIndex.clear();
+    latestSnapshotId = "";
     controller.dispose();
   }
 
   return {
     observe,
+    getLatestSnapshotId: () => latestSnapshotId,
     click,
     input,
     scroll,

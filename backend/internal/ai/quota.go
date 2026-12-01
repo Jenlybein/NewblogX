@@ -6,6 +6,7 @@ import (
 	"myblogx/conf"
 	"myblogx/internal/apperr"
 	"myblogx/internal/kernel/ctype"
+	"myblogx/internal/platform/config"
 )
 
 // 每日额度（ADR-0028）。
@@ -50,24 +51,26 @@ func SetQuotaGate(g QuotaGate) { quotaGate = g }
 //
 // 映射放在这里而不是 conf：conf 是最底层包、import 不了 internal/ai，
 // 而场景名只允许在 callmeta.go 声明一次（否则日志维度会悄悄漂移）。
-func SceneDailyLimit(limits conf.DailyLimits, scene string) int {
+func SceneDailyLimit(cfg conf.AI, scene string) int {
 	switch scene {
 	case SceneScoring:
-		return limits.Scoring
+		return cfg.DailyLimits.Scoring
 	case SceneMetainfo:
-		return limits.Metainfo
+		return cfg.DailyLimits.Metainfo
 	case SceneOverwrite:
-		return limits.Overwrite
+		return cfg.DailyLimits.Overwrite
 	case SceneDiagnose:
-		return limits.Diagnose
+		return cfg.DailyLimits.Diagnose
 	case SceneSearchRewrite:
-		return limits.SearchRewrite
+		return cfg.DailyLimits.SearchRewrite
 	case SceneSearchAnswer:
-		return limits.SearchAnswer
+		return cfg.DailyLimits.SearchAnswer
 	case SceneModeration:
-		return limits.Moderation
+		return cfg.DailyLimits.Moderation
 	case SceneAgentChat, SceneArticleCompanion:
-		return limits.AgentChat
+		return cfg.DailyLimits.AgentChat
+	case SceneAgentDOM:
+		return config.NormalizeDOMDailyUserLimit(cfg.Agent.DOMDailyUserLimit)
 	default:
 		// 未知场景不猜额度：不打标的调用不计费，与"没标注"的日志口径一致。
 		return 0
@@ -104,10 +107,7 @@ func reserveQuota(ctx context.Context, aiConf conf.AI, scene string, userID ctyp
 	if isAdmin || userID.IsZero() || quotaGate == nil {
 		return nil, nil
 	}
-	limit := SceneDailyLimit(aiConf.DailyLimits, scene)
-	if scene == SceneAgentDOM {
-		limit = aiConf.Agent.DOMDailyUserLimit
-	}
+	limit := SceneDailyLimit(aiConf, scene)
 	if limit <= 0 {
 		// 0 = 不限：连计数都不写，避免给不限的场景白写一个键。
 		return nil, nil

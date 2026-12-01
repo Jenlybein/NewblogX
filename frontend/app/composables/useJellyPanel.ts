@@ -20,11 +20,12 @@ import {
 import { ApiBusinessError, ApiTimeoutError } from "~/services/http/errors";
 import type { AgentCapabilities, AgentRunToolResultInput } from "~/types/api";
 import {
+  STALE_DOM_SNAPSHOT_MESSAGE,
   loadPageAgentDomController,
   type JellyDomActionResult,
   type JellyDomController,
 } from "~/utils/jellyDomController";
-import { isForbiddenDomRoute, type DomAgentMode } from "~/utils/jellyDomGuard";
+import { isForbiddenDomRoute, type DomAgentMode, type DomSnapshotPayload } from "~/utils/jellyDomGuard";
 import {
   JELLY_PERSIST_THROTTLE_MS,
   JELLY_TAB_HEARTBEAT_INTERVAL_MS,
@@ -390,6 +391,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
   const activeController = ref<AbortController | null>(null);
   let domController: JellyDomController | null = null;
   let domControllerPromise: Promise<JellyDomController> | null = null;
+  let latestDomSnapshotId = "";
   let domCapabilityEpoch = 0;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   let remoteWatchdogTimer: ReturnType<typeof setInterval> | null = null;
@@ -468,6 +470,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     const ctrl = domController;
     domController = null;
     domControllerPromise = null;
+    latestDomSnapshotId = "";
     domControllerLoading.value = false;
     try {
       ctrl?.dispose();
@@ -578,13 +581,40 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     tool: string,
     params: Record<string, unknown>,
     mode: DomAgentMode,
+    expectedSnapshotId?: string,
   ): Promise<JellyDomActionResult> {
     if (mode === "none" || isForbiddenDomPage.value) {
       return { ok: false, message: "当前页面属于安全隔离禁区或未授权页面操作。" };
     }
     const ctrl = await ensureDomController();
+    const recordSnapshot = (snap?: DomSnapshotPayload) => {
+      if (snap?.snapshot_id) {
+        latestDomSnapshotId = snap.snapshot_id;
+      }
+    };
+    const verifyFreshSnapshot = async (): Promise<JellyDomActionResult | null> => {
+      const expected = (expectedSnapshotId ?? "").trim();
+      const currentLatest = (ctrl.getLatestSnapshotId ? ctrl.getLatestSnapshotId() : latestDomSnapshotId).trim();
+      if (!expected || !currentLatest || expected !== currentLatest) {
+        let freshSnapshot: DomSnapshotPayload | undefined;
+        try {
+          freshSnapshot = await ctrl.observe(mode);
+          recordSnapshot(freshSnapshot);
+        } catch {
+          // 禁区页面无法重新观察时仅返回过期提示。
+        }
+        return {
+          ok: false,
+          message: STALE_DOM_SNAPSHOT_MESSAGE,
+          ...(freshSnapshot ? { snapshot: freshSnapshot } : {}),
+        };
+      }
+      return null;
+    };
+
     if (tool === "dom_observe") {
       const snapshot = await ctrl.observe(mode);
+      recordSnapshot(snapshot);
       return { ok: true, message: "已获取最新页面快照", snapshot };
     }
     if (tool === "dom_scroll") {
@@ -592,7 +622,9 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       const direction = rawDir === "up" ? "up" : "down";
       const pages = typeof params.pages === "number" && Number.isFinite(params.pages) ? params.pages : 1;
       const index = typeof params.index === "number" && Number.isInteger(params.index) ? params.index : undefined;
-      return ctrl.scroll({ direction, pages, ...(index !== undefined ? { index } : {}) }, mode);
+      const outcome = await ctrl.scroll({ direction, pages, ...(index !== undefined ? { index } : {}) }, mode);
+      recordSnapshot(outcome.snapshot);
+      return outcome;
     }
     if (tool === "dom_input") {
       const index = typeof params.index === "number" && Number.isInteger(params.index) ? params.index : -1;
@@ -600,14 +632,22 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       if (index < 0) {
         return { ok: false, message: "缺少有效的输入框编号。" };
       }
-      return ctrl.input(index, text, mode);
+      const stale = await verifyFreshSnapshot();
+      if (stale) return stale;
+      const outcome = await ctrl.input(index, text, mode, expectedSnapshotId);
+      recordSnapshot(outcome.snapshot);
+      return outcome;
     }
     if (tool === "dom_click") {
       const index = typeof params.index === "number" && Number.isInteger(params.index) ? params.index : -1;
       if (index < 0) {
         return { ok: false, message: "缺少有效的页面元素编号。" };
       }
-      return ctrl.click(index, mode);
+      const stale = await verifyFreshSnapshot();
+      if (stale) return stale;
+      const outcome = await ctrl.click(index, mode, expectedSnapshotId);
+      recordSnapshot(outcome.snapshot);
+      return outcome;
     }
     return { ok: false, message: `不支持的页面 DOM 工具：${tool}` };
   }
@@ -866,7 +906,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
         if (index < 0) {
           outcome = { ok: false, message: "目标元素编号无效，无法执行点击。" };
         } else {
-          outcome = await runDomToolCommand("dom_click", { index }, domAgentMode.value);
+          outcome = await runDomToolCommand("dom_click", { index }, domAgentMode.value, snapshotId);
         }
       } catch (err) {
         outcome = {
@@ -878,7 +918,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       clearPendingDomCallId(runId, callId);
       await submitDomToolResultSafe(runId, {
         call_id: callId,
-        snapshot_id: outcome.snapshot?.snapshot_id || snapshotId,
+        snapshot_id: snapshotId || outcome.snapshot?.snapshot_id,
         ok: outcome.ok,
         message: outcome.message,
         ...(outcome.snapshot ? { snapshot: outcome.snapshot } : {}),
@@ -1107,7 +1147,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
         void (async () => {
           let outcome: JellyDomActionResult;
           try {
-            outcome = await runDomToolCommand(tool, rawParams, domAgentMode.value);
+            outcome = await runDomToolCommand(tool, rawParams, domAgentMode.value, snapshotId);
           } catch (err) {
             outcome = {
               ok: false,
@@ -1117,7 +1157,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
           clearPendingDomCallId(runId, callId);
           await submitDomToolResultSafe(runId, {
             call_id: callId,
-            snapshot_id: outcome.snapshot?.snapshot_id || snapshotId || undefined,
+            snapshot_id: snapshotId || outcome.snapshot?.snapshot_id || undefined,
             ok: outcome.ok,
             message: outcome.message,
             ...(outcome.snapshot ? { snapshot: outcome.snapshot } : {}),
@@ -1390,6 +1430,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
         if (enableDomRun) {
           const ctrl = await ensureDomController();
           initialDomSnapshot = await ctrl.observe(domAgentMode.value);
+          latestDomSnapshotId = initialDomSnapshot.snapshot_id;
         }
         const created = await agentApi.createRun({
           scope: loadedScope,

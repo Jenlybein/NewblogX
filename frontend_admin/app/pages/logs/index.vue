@@ -592,7 +592,7 @@ async function loadChain() {
       cdc_job_id: cdc_job_id || undefined,
       limit: 100,
     })
-    chainItems.value = buildChainTimeline(res as unknown as Record<string, Record<string, unknown>[]>)
+    chainItems.value = buildChainTimeline(res)
     chainLoaded.value = true
   } catch (err) {
     message.error(err instanceof Error && err.message ? err.message : '全链路查询失败')
@@ -835,6 +835,13 @@ onMounted(() => {
 
         <template v-else-if="kind === 'login'">
           <NSelect v-model:value="filters.level" :options="LEVEL_OPTIONS" clearable placeholder="日志级别" />
+          <NInput
+            v-model:value="filters.event_name"
+            clearable
+            data-role="log-login-event-name"
+            placeholder="事件名（模糊）"
+            @keydown.enter="applySearch"
+          />
           <NInput v-model:value="filters.username" clearable placeholder="账号（模糊）" @keydown.enter="applySearch" />
           <NInput v-model:value="filters.ip" clearable placeholder="来源 IP" @keydown.enter="applySearch" />
           <NInput v-model:value="filters.addr" clearable placeholder="归属地（模糊）" @keydown.enter="applySearch" />

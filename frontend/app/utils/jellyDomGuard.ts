@@ -1,35 +1,28 @@
+import type { AgentCapabilities, AgentDOMElementMeta, AgentDOMSnapshot } from "~/types/api";
+
 // 读者站页面 DOM 操控纯函数脱敏与分级护栏（票 #550）。
 //
 // 架构边界：
 //   - 本文件零浏览器/Vue 运行时强依赖，所有策略与脱敏规则均可单测 100% 覆盖；
+//   - 线协议类型全部从 OpenAPI 生成的 `~/types/api` 派生，绝不手写重复接口；
 //   - 与 Go 后端 `internal/ai/agent/dom_policy.go` 保持同口径，实现前后端双端纵深防御：
 //     1. 绝对禁区路由（/studio/settings、/studio/profile、/studio/recent-logins、/admin、/api）拒绝观察与操控；
 //     2. 绝对禁区元素（捏捏面板、登录弹窗、密码/验证码/文件输入框、data-agent-ignore 子树）物理跳过；
 //     3. 角色差异化物理隐身（data-agent-deny、写作页编辑器与发布按钮、普通用户态下全部写/高危按钮不分配编号）；
 //     4. 快照体积硬上限（<= 120 交互元素、<= 8000 字符）。
 
-export type DomAgentMode = "none" | "readonly" | "full";
-export type DomElementRisk = "read" | "write" | "high";
+export type DomAgentMode = AgentCapabilities["dom_agent_mode"];
+export type DomElementRisk = NonNullable<AgentDOMElementMeta["risk"]>;
 
-export interface DomElementMeta {
+export type DomElementMeta = Omit<AgentDOMElementMeta, "index" | "tag"> & {
   index: number;
   tag: string;
-  role?: string;
-  type?: string;
-  text?: string;
-  aria_label?: string;
-  href?: string;
-  placeholder?: string;
-  risk?: DomElementRisk;
-}
+};
 
-export interface DomSnapshotPayload {
-  snapshot_id: string;
-  url: string;
-  title?: string;
+export type DomSnapshotPayload = Omit<AgentDOMSnapshot, "summary" | "elements"> & {
   summary: string;
   elements: DomElementMeta[];
-}
+};
 
 export interface DomElementCandidate extends Partial<DomElementMeta> {
   name?: string;
@@ -154,32 +147,37 @@ export function sanitizeDomText(raw: unknown, maxChars = DOM_ELEMENT_TEXT_MAX_CH
   return chars.length <= maxChars ? cleaned : chars.slice(0, maxChars).join("");
 }
 
+/** 提取原始 pathname（剥离 origin / query / hash），供归一化与禁区校验共用。 */
+function extractRawDomPathname(trimmed: string): { pathname: string; invalidUrl: boolean } {
+  if (trimmed.includes("://")) {
+    try {
+      return { pathname: new URL(trimmed).pathname, invalidUrl: false };
+    } catch {
+      return { pathname: trimmed, invalidUrl: true };
+    }
+  }
+  const queryIdx = trimmed.indexOf("?");
+  const hashIdx = trimmed.indexOf("#");
+  const cut =
+    queryIdx >= 0 && hashIdx >= 0
+      ? Math.min(queryIdx, hashIdx)
+      : queryIdx >= 0
+        ? queryIdx
+        : hashIdx >= 0
+          ? hashIdx
+          : trimmed.length;
+  return { pathname: trimmed.slice(0, cut), invalidUrl: false };
+}
+
 /** 提取归一化后的站内路径（仅 pathname，去 query/hash、尝试 percent 解码）。 */
 export function normalizeDomPathname(rawUrl: string): string {
   const trimmed = String(rawUrl ?? "").trim();
   if (!trimmed) return "";
 
-  let pathname = trimmed;
-  if (trimmed.includes("://")) {
-    try {
-      pathname = new URL(trimmed).pathname;
-    } catch {
-      return trimmed;
-    }
-  } else {
-    const queryIdx = pathname.indexOf("?");
-    const hashIdx = pathname.indexOf("#");
-    const cut =
-      queryIdx >= 0 && hashIdx >= 0
-        ? Math.min(queryIdx, hashIdx)
-        : queryIdx >= 0
-          ? queryIdx
-          : hashIdx >= 0
-            ? hashIdx
-            : pathname.length;
-    pathname = pathname.slice(0, cut);
-  }
+  const extracted = extractRawDomPathname(trimmed);
+  if (extracted.invalidUrl) return trimmed;
 
+  let pathname = extracted.pathname;
   try {
     pathname = decodeURIComponent(pathname);
   } catch {
@@ -200,27 +198,11 @@ export function isForbiddenDomRoute(rawUrl: string): boolean {
     return true;
   }
 
-  let rawPathname = trimmed;
-  if (trimmed.includes("://")) {
-    try {
-      rawPathname = new URL(trimmed).pathname;
-    } catch {
-      return true;
-    }
-  } else {
-    const queryIdx = rawPathname.indexOf("?");
-    const hashIdx = rawPathname.indexOf("#");
-    const cut =
-      queryIdx >= 0 && hashIdx >= 0
-        ? Math.min(queryIdx, hashIdx)
-        : queryIdx >= 0
-          ? queryIdx
-          : hashIdx >= 0
-            ? hashIdx
-            : rawPathname.length;
-    rawPathname = rawPathname.slice(0, cut);
+  const extracted = extractRawDomPathname(trimmed);
+  if (extracted.invalidUrl) {
+    return true;
   }
-
+  const rawPathname = extracted.pathname;
   if (!rawPathname) return false;
   if (!rawPathname.startsWith("/") || rawPathname.startsWith("//")) {
     return true;

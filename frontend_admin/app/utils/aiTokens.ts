@@ -76,6 +76,7 @@ export const SCENE_LABELS: Record<string, string> = {
   agent_chat: '智能体对话',
   article_companion: '阅读伴读',
   agent_router: '意图分流',
+  agent_dom: '页面操控',
 }
 
 /**

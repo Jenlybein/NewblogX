@@ -1,9 +1,6 @@
 <script setup lang="ts">
 /**
- * 用户管理（管理员）：单卡 5 列零溢出 + 搜索/角色状态筛选/分页 + 行级忙碌隔离。
- *
- * 后端 `/users/admin/list` 支持 `page` / `limit` / `key`；角色与状态筛选在前端
- * 对齐补齐（选中角色或状态筛选时按最大页宽 100 拉取并本地筛选分页）。
+ * 用户管理（管理员）：单卡 5 列零溢出 + 服务端搜索/角色/状态/禁言筛选/分页 + 行级忙碌隔离。
  */
 import { computed, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { IconDots } from '@tabler/icons-vue'
@@ -69,27 +66,8 @@ const statusFilterOptions = [
   { label: '禁言中', value: 'muted' as const },
 ]
 
-const hasClientFilter = computed(() => roleFilter.value !== null || statusFilter.value !== null)
-
-const filteredRows = computed(() => {
-  if (!hasClientFilter.value) return rows.value
-  return rows.value.filter((row) => {
-    if (roleFilter.value !== null && row.role !== roleFilter.value) return false
-    if (statusFilter.value === 'muted') {
-      return muteStatusText(row.mute_until) !== ''
-    }
-    if (statusFilter.value !== null && row.status !== statusFilter.value) return false
-    return true
-  })
-})
-
-const displayRows = computed(() => {
-  if (!hasClientFilter.value) return rows.value
-  const start = (page.value - 1) * pageSize.value
-  return filteredRows.value.slice(start, start + pageSize.value)
-})
-
-const displayTotal = computed(() => (hasClientFilter.value ? filteredRows.value.length : serverTotal.value))
+const displayRows = computed(() => rows.value)
+const displayTotal = computed(() => serverTotal.value)
 
 const editForm = reactive({
   user_id: '',
@@ -288,9 +266,14 @@ async function refresh() {
   const seq = ++refreshSeq
   loading.value = true
   try {
-    const query = hasClientFilter.value
-      ? { page: 1, limit: 100, key: keyword.value.trim() || undefined }
-      : { page: page.value, limit: pageSize.value, key: keyword.value.trim() || undefined }
+    const query = {
+      page: page.value,
+      limit: pageSize.value,
+      key: keyword.value.trim() || undefined,
+      role: roleFilter.value ?? undefined,
+      status: typeof statusFilter.value === 'number' ? statusFilter.value : undefined,
+      muted: statusFilter.value === 'muted' ? true : undefined,
+    }
     const data = await getAdminUsers(query)
     if (seq !== refreshSeq) return
     rows.value = data.list
@@ -451,12 +434,13 @@ async function submitCreate() {
 }
 
 watch([page, pageSize], () => {
-  if (!hasClientFilter.value) {
-    void refresh()
-  }
+  void refresh()
 })
 watch([roleFilter, statusFilter], () => {
-  page.value = 1
+  if (page.value !== 1) {
+    page.value = 1
+    return
+  }
   void refresh()
 })
 watch(keyword, () => {
@@ -465,7 +449,6 @@ watch(keyword, () => {
     searchTimer = null
     if (page.value !== 1) {
       page.value = 1
-      if (hasClientFilter.value) void refresh()
       return
     }
     void refresh()

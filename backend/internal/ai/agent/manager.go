@@ -41,6 +41,11 @@ type ManagerOptions struct {
 	DOMConfirmTimeout time.Duration
 }
 
+type pendingToolCall struct {
+	ch                 chan ClientToolResult
+	expectedSnapshotID string
+}
+
 type activeRun struct {
 	runID          ctype.ID
 	userID         ctype.ID
@@ -51,53 +56,58 @@ type activeRun struct {
 	canceledByUser atomic.Bool
 	done           chan struct{}
 
-	domMu            sync.Mutex
-	domClosed        bool
-	pendingTools     map[string]chan ClientToolResult
-	snapshotCache    map[string]*DOMSnapshot
-	latestSnapshotID string
+	domMu          sync.Mutex
+	domClosed      bool
+	pendingTools   map[string]pendingToolCall
+	latestSnapshot *DOMSnapshot
 }
 
-func (a *activeRun) registerPendingTool(callID string) (chan ClientToolResult, error) {
+func (a *activeRun) registerPendingTool(callID, expectedSnapshotID string) (chan ClientToolResult, error) {
 	a.domMu.Lock()
 	defer a.domMu.Unlock()
 	if a.domClosed {
 		return nil, errDOMRunClosed
 	}
 	if a.pendingTools == nil {
-		a.pendingTools = make(map[string]chan ClientToolResult)
+		a.pendingTools = make(map[string]pendingToolCall)
 	}
 	ch := make(chan ClientToolResult, 1)
-	a.pendingTools[callID] = ch
+	a.pendingTools[callID] = pendingToolCall{
+		ch:                 ch,
+		expectedSnapshotID: strings.TrimSpace(expectedSnapshotID),
+	}
 	return ch, nil
 }
 
 func (a *activeRun) unregisterPendingTool(callID string) {
 	a.domMu.Lock()
 	defer a.domMu.Unlock()
-	if ch, ok := a.pendingTools[callID]; ok {
+	if pending, ok := a.pendingTools[callID]; ok {
 		delete(a.pendingTools, callID)
-		close(ch)
+		close(pending.ch)
 	}
 }
 
-func (a *activeRun) deliverToolResult(res ClientToolResult) bool {
+func (a *activeRun) deliverToolResult(res ClientToolResult) error {
 	a.domMu.Lock()
 	defer a.domMu.Unlock()
 	if a.domClosed {
-		return false
+		return apperr.New(apperr.CodeAIDOMToolCallNotFound)
 	}
-	ch, ok := a.pendingTools[res.CallID]
+	pending, ok := a.pendingTools[res.CallID]
 	if !ok {
-		return false
+		return apperr.New(apperr.CodeAIDOMToolCallNotFound)
+	}
+	if !res.Aborted && pending.expectedSnapshotID != "" && res.SnapshotID != pending.expectedSnapshotID {
+		return apperr.New(apperr.CodeAIDOMSnapshotInvalid)
 	}
 	delete(a.pendingTools, res.CallID)
 	if res.Snapshot != nil && !res.Aborted {
 		a.cacheDOMSnapshotLocked(res.Snapshot)
 	}
-	ch <- res
-	close(ch)
-	return true
+	pending.ch <- res
+	close(pending.ch)
+	return nil
 }
 
 func (a *activeRun) abortPendingTools() {
@@ -107,9 +117,9 @@ func (a *activeRun) abortPendingTools() {
 		return
 	}
 	a.domClosed = true
-	for id, ch := range a.pendingTools {
+	for id, pending := range a.pendingTools {
 		delete(a.pendingTools, id)
-		close(ch)
+		close(pending.ch)
 	}
 }
 
@@ -126,44 +136,22 @@ func (a *activeRun) cacheDOMSnapshotLocked(snap *DOMSnapshot) {
 	if snap == nil || snap.SnapshotID == "" {
 		return
 	}
-	if a.snapshotCache == nil {
-		a.snapshotCache = make(map[string]*DOMSnapshot)
-	}
 	cp := *snap
 	if len(snap.Elements) > 0 {
 		cp.Elements = append([]DOMElementMeta(nil), snap.Elements...)
 	}
-	a.snapshotCache[cp.SnapshotID] = &cp
-	a.latestSnapshotID = cp.SnapshotID
-}
-
-func (a *activeRun) getDOMSnapshot(snapshotID string) *DOMSnapshot {
-	a.domMu.Lock()
-	defer a.domMu.Unlock()
-	snap, ok := a.snapshotCache[snapshotID]
-	if !ok || snap == nil {
-		return nil
-	}
-	cp := *snap
-	if len(snap.Elements) > 0 {
-		cp.Elements = append([]DOMElementMeta(nil), snap.Elements...)
-	}
-	return &cp
+	a.latestSnapshot = &cp
 }
 
 func (a *activeRun) latestDOMSnapshot() *DOMSnapshot {
 	a.domMu.Lock()
 	defer a.domMu.Unlock()
-	if a.latestSnapshotID == "" {
+	if a.latestSnapshot == nil {
 		return nil
 	}
-	snap := a.snapshotCache[a.latestSnapshotID]
-	if snap == nil {
-		return nil
-	}
-	cp := *snap
-	if len(snap.Elements) > 0 {
-		cp.Elements = append([]DOMElementMeta(nil), snap.Elements...)
+	cp := *a.latestSnapshot
+	if len(a.latestSnapshot.Elements) > 0 {
+		cp.Elements = append([]DOMElementMeta(nil), a.latestSnapshot.Elements...)
 	}
 	return &cp
 }
@@ -466,8 +454,8 @@ func (m *RunManager) SubmitToolResult(
 	if active == nil || !active.isDOM {
 		return apperr.New(apperr.CodeAIRunNotFound)
 	}
-	if !active.deliverToolResult(result) {
-		return apperr.New(apperr.CodeAIDOMToolCallNotFound)
+	if err := active.deliverToolResult(result); err != nil {
+		return err
 	}
 	return nil
 }

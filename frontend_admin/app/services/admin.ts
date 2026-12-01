@@ -65,6 +65,9 @@ import type {
   GroupTreeData,
   ModerationAppealItem,
 } from '~/types/api'
+import type { LogKind } from '~/utils/logs'
+
+export type { LogKind }
 
 function api() {
   return useNuxtApp().$api
@@ -177,7 +180,14 @@ export function getArticleReviewReasons() {
     .then(res => res.list ?? [])
 }
 
-export function getAdminUsers(query?: { page?: number; limit?: number; key?: string }) {
+export function getAdminUsers(query?: {
+  page?: number
+  limit?: number
+  key?: string
+  role?: number
+  status?: number
+  muted?: boolean
+}) {
   return api().request<UserListResponseData>('/users/admin/list', { query })
 }
 
@@ -533,8 +543,6 @@ export function createGlobalNotification(payload: {
 export function deleteGlobalNotifications(id_list: string[]) {
   return api().request<unknown, { id_list: string[] }>('/global_notif', { method: 'DELETE', body: { id_list } })
 }
-
-export type LogKind = 'runtime' | 'action' | 'login' | 'cdc' | 'replay' | 'ai'
 
 export function getLogs(kind: 'runtime', query: Record<string, unknown>): Promise<ListData<RuntimeLogRecord>>
 export function getLogs(kind: 'action', query: Record<string, unknown>): Promise<ListData<ActionAuditRecord>>

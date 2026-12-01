@@ -162,7 +162,7 @@ func TestDeadLetterListAndDetailHTTP(t *testing.T) {
 		}
 	})
 
-	t.Run("detail returns 1001 when record not found", func(t *testing.T) {
+	t.Run("detail returns 1001 and dead_letter.not_found when record not found", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/logs/dead-letter/99999", nil)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
@@ -173,6 +173,23 @@ func TestDeadLetterListAndDetailHTTP(t *testing.T) {
 		}
 		if env.Code != res.FailValidCode {
 			t.Fatalf("expected FailValidCode 1001, got %d (%s)", env.Code, env.Msg)
+		}
+		if got := w.Header().Get("X-Error-Code"); got != "dead_letter.not_found" {
+			t.Fatalf("expected X-Error-Code=dead_letter.not_found, got %q", got)
+		}
+	})
+
+	t.Run("detail returns dead_letter.unavailable when reader is nil", func(t *testing.T) {
+		hNil := NewHandler(clickhouse.Options{}, stubStatsRepo{}, nil, nil, nil)
+		rNil := gin.New()
+		rNil.GET("/logs/dead-letter/:id", middleware.BindUri[IDRequest], hNil.DeadLetterDetailView)
+
+		req := httptest.NewRequest(http.MethodGet, "/logs/dead-letter/10001", nil)
+		w := httptest.NewRecorder()
+		rNil.ServeHTTP(w, req)
+
+		if got := w.Header().Get("X-Error-Code"); got != "dead_letter.unavailable" {
+			t.Fatalf("expected X-Error-Code=dead_letter.unavailable, got %q (body=%s)", got, w.Body.String())
 		}
 	})
 }

@@ -155,6 +155,23 @@ describe('日志中心 /logs', () => {
     expect(routerMock.replace).toHaveBeenLastCalledWith({
       query: expect.objectContaining({ kind: 'ai' }),
     })
+
+    // Switch to Login tab (index 2) and filter by event_name
+    await tabs[2]!.trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-role="log-advanced-toggle"]').trigger('click')
+    const eventInput = wrapper.get('[data-role="log-login-event-name"] input')
+    await eventInput.setValue('login_failed')
+    await wrapper.get('[data-role="log-search-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(adminApi.getLogs).toHaveBeenLastCalledWith(
+      'login',
+      expect.objectContaining({ event_name: 'login_failed', page: 1, limit: 20 }),
+    )
+    expect(routerMock.replace).toHaveBeenLastCalledWith({
+      query: expect.objectContaining({ kind: 'login', event_name: 'login_failed' }),
+    })
   })
 
   it('点击行详情打开抽屉加载完整堆栈与 JSON，并可一键查询跨表全链路', async () => {

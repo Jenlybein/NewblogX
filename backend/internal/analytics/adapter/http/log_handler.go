@@ -393,7 +393,7 @@ type AICallListRequest struct {
 // @Param start_at query string false "开始时间"
 // @Param end_at query string false "结束时间"
 // @Param user_id query string false "用户 ID"
-// @Param scene query string false "场景：scoring / metainfo / overwrite / diagnose / search_rewrite / search_answer / moderation / agent_chat / article_companion / agent_router"
+// @Param scene query string false "场景：scoring / metainfo / overwrite / diagnose / search_rewrite / search_answer / moderation / agent_chat / article_companion / agent_router / agent_dom"
 // @Param vendor query string false "供应商"
 // @Param model query string false "模型（精确匹配）"
 // @Param model_like query string false "模型（子串模糊匹配）"

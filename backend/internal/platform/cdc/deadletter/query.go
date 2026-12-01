@@ -1,19 +1,42 @@
 package deadletter
 
 import (
+	"strings"
+	"time"
+
+	"myblogx/internal/kernel/ctype"
+
 	"gorm.io/gorm"
 )
 
 // QueryOption 定义死信检索条件。
 type QueryOption struct {
+	Key            string
 	Stream         string
 	Status         string
+	SourceTable    string
+	Action         string
+	ErrorCode      string
+	StartAt        *time.Time
+	EndAt          *time.Time
 	CdcJobID       string
 	CdcJobIDPrefix bool
 	CdcJobIDs      []string
 	Limit          int
 	// Offset 跳过前 N 条（分页用）。0 表示从头开始。
 	Offset int
+}
+
+// GetByID 按主键查询单条死信详情（含完整 payload_json）。
+func GetByID(db *gorm.DB, id ctype.ID) (*Record, error) {
+	if db == nil || id.IsZero() {
+		return nil, gorm.ErrRecordNotFound
+	}
+	var rec Record
+	if err := db.Where("id = ?", id).First(&rec).Error; err != nil {
+		return nil, err
+	}
+	return &rec, nil
 }
 
 // Query 按条件检索死信记录，默认按 created_at 倒序返回。
@@ -58,21 +81,43 @@ func Count(db *gorm.DB, option QueryOption) (int64, error) {
 
 // buildCond 拼装检索条件。Query 与 Count 必须走同一份，否则分页总数会与列表不符。
 func buildCond(query *gorm.DB, option QueryOption) *gorm.DB {
-	if option.Stream != "" {
-		query = query.Where("stream = ?", option.Stream)
+	if stream := strings.TrimSpace(option.Stream); stream != "" {
+		query = query.Where("stream = ?", stream)
 	}
-	if option.Status != "" {
-		query = query.Where("status = ?", option.Status)
+	if status := strings.TrimSpace(option.Status); status != "" {
+		query = query.Where("status = ?", status)
 	}
-	if option.CdcJobID != "" {
+	if sourceTable := strings.TrimSpace(option.SourceTable); sourceTable != "" {
+		query = query.Where("source_table = ?", sourceTable)
+	}
+	if action := strings.TrimSpace(option.Action); action != "" {
+		query = query.Where("action = ?", action)
+	}
+	if errorCode := strings.TrimSpace(option.ErrorCode); errorCode != "" {
+		query = query.Where("error_code = ?", errorCode)
+	}
+	if option.StartAt != nil {
+		query = query.Where("created_at >= ?", *option.StartAt)
+	}
+	if option.EndAt != nil {
+		query = query.Where("created_at <= ?", *option.EndAt)
+	}
+	if jobID := strings.TrimSpace(option.CdcJobID); jobID != "" {
 		if option.CdcJobIDPrefix {
-			query = query.Where("cdc_job_id LIKE ?", option.CdcJobID+"%")
+			query = query.Where("cdc_job_id LIKE ?", jobID+"%")
 		} else {
-			query = query.Where("cdc_job_id = ?", option.CdcJobID)
+			query = query.Where("cdc_job_id = ?", jobID)
 		}
 	}
 	if len(option.CdcJobIDs) > 0 {
 		query = query.Where("cdc_job_id IN ?", option.CdcJobIDs)
+	}
+	if key := strings.TrimSpace(option.Key); key != "" {
+		like := "%" + key + "%"
+		query = query.Where(
+			"(cdc_job_id LIKE ? OR source_table LIKE ? OR target_key LIKE ? OR error_code LIKE ? OR error_msg LIKE ?)",
+			like, like, like, like, like,
+		)
 	}
 	return query
 }

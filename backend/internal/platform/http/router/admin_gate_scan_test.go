@@ -64,6 +64,7 @@ var adminRouteTemplates = []string{
 	"GET /api/logs/ai",
 	"GET /api/logs/ai/:id",
 	"GET /api/logs/dead-letter",
+	"GET /api/logs/dead-letter/:id",
 	"POST /api/logs/dead-letter/replay",
 	"DELETE /api/logs/dead-letter",
 	// 用户管理

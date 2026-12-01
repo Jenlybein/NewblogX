@@ -3,9 +3,13 @@ package domain
 
 import (
 	"context"
+	"errors"
 	"myblogx/internal/kernel/ctype"
 	"time"
 )
+
+// ErrDeadLetterNotFound 表示按主键查不到对应死信记录。
+var ErrDeadLetterNotFound = errors.New("deadletter: not found")
 
 // FlowPoint 是某一天的访问量。
 type FlowPoint struct {
@@ -50,6 +54,7 @@ type DeadLetter struct {
 	SourceTable string
 	Action      string
 	TargetKey   string
+	PayloadJSON string
 	RetryCount  int
 	Status      string
 	ErrorCode   string
@@ -60,8 +65,14 @@ type DeadLetter struct {
 
 // DeadLetterQuery 是死信检索条件。
 type DeadLetterQuery struct {
+	Key            string
 	Stream         string
 	Status         string
+	SourceTable    string
+	Action         string
+	ErrorCode      string
+	StartAt        *time.Time
+	EndAt          *time.Time
 	CdcJobID       string
 	CdcJobIDPrefix bool
 	CdcJobIDs      []string
@@ -73,6 +84,7 @@ type DeadLetterQuery struct {
 type DeadLetterReader interface {
 	Query(ctx context.Context, q DeadLetterQuery) ([]DeadLetter, error)
 	Count(ctx context.Context, q DeadLetterQuery) (int64, error)
+	Get(ctx context.Context, id ctype.ID) (*DeadLetter, error)
 	// Delete 物理删除若干条死信，返回真正删掉的行数。
 	//
 	// 这张表没有 deleted_at（死信是事件快照，只做保留期清理），所以只能真删。

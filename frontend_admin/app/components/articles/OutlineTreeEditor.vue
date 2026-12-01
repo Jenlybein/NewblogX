@@ -16,8 +16,9 @@
  * 仍然只改本地行、仍然只有「保存」落地库。
  */
 import { computed, h, nextTick, onMounted, ref, watch } from 'vue'
-import { NButton, NDropdown, NInput, NSelect, NSpace, NTag, NTooltip, NTree, useMessage } from 'naive-ui'
+import { NButton, NDropdown, NInput, NSelect, NSpace, NTag, NTree, useMessage } from 'naive-ui'
 import type { DropdownOption, TreeDropInfo, TreeOption } from 'naive-ui'
+import AdminInfoTip from '~/components/admin/AdminInfoTip.vue'
 import {
   getCollectionOutline,
   getProjectOutline,
@@ -471,6 +472,12 @@ defineExpose({ save, dirty, nodes, markSaved, hasDirty: () => dirty.value })
           清理失效（{{ staleCount }}）
         </NButton>
         <NTag v-if="dirty" type="warning" size="small">有未保存的改动</NTag>
+        <span data-role="outline-help">
+          <AdminInfoTip
+            text="拖动节点可调整顺序与层级（落在文件夹上是它的第一个子项，落在节点间隙是同级）。每行右侧「⋯」提供上移 / 下移 / 缩进 / 移出 / 重命名 / 移除。所有改动先留在本地，由「保存修改」一次性提交。"
+            label="目录树操作说明"
+            :max-width="340" />
+        </span>
         <!-- 树只保留编辑动作（拖拽 / 改名 / 删除 / 清理失效 / 批量收录）：
              保存由外层弹窗的「保存修改」一次提交，树里不再有第二个保存按钮。 -->
       </NSpace>
@@ -506,22 +513,13 @@ defineExpose({ save, dirty, nodes, markSaved, hasDirty: () => dirty.value })
         :options="menuOptions"
         @select="onMenuSelect" />
 
-      <!-- 长说明收进 tooltip（票 348）：正文区只留操作本身，
-           需要"怎么用"的人点一下问号就有，不需要的人不必每次读三行。 -->
-      <NTooltip placement="bottom-start" style="max-width: 420px">
-        <template #trigger>
-          <NButton size="tiny" quaternary data-role="outline-help">操作说明</NButton>
-        </template>
-        拖动节点可调整顺序与层级（落在文件夹上是它的第一个子项，落在节点间隙是同级）。
-        每行右侧「⋯」里有上移 / 下移 / 缩进 / 移出 / 重命名 / 移除，键盘与触屏也走得通。
-        所有改动先留在本地，由「保存修改」一次性提交。
-      </NTooltip>
-
       <section class="admin-arrange-batch">
-        <h3 class="admin-arrange-batch__title">批量收录文章到「{{ includeTargetLabel() }}」</h3>
-        <p class="admin-upload-panel__hint">
-          先按关键词搜索，再按住 Ctrl / Shift 勾选多篇，一次加入当前文件夹。已在树里的文章会自动跳过。
-        </p>
+        <div class="outline-batch-head">
+          <h3 class="admin-arrange-batch__title">批量收录文章到「{{ includeTargetLabel() }}」</h3>
+          <AdminInfoTip
+            text="按关键词搜索后在下拉框中多选要收录的文章，点击「收录选中」即可批量加入当前目标位置；已在树里的文章会自动跳过。"
+            label="批量收录说明" />
+        </div>
         <NSpace align="center">
           <NInput
             v-model:value="keyword"
@@ -556,3 +554,11 @@ defineExpose({ save, dirty, nodes, markSaved, hasDirty: () => dirty.value })
     </template>
   </div>
 </template>
+
+<style scoped>
+.outline-batch-head {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+</style>

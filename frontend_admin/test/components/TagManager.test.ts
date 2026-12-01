@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -92,6 +94,33 @@ describe('标签管理：列表与过滤', () => {
     expect(wrapper.text()).toContain('MySQL')
     expect(wrapper.text()).not.toContain('Go')
     expect(wrapper.text()).toContain('当前显示 1 个')
+  })
+
+  it('支持全部 / 启用 / 停用状态快筛，且卡片底栏去掉冗余 #sort 改用开关与图标按钮', async () => {
+    adminApi.getAdminTags.mockResolvedValue({
+      list: [tag({ id: 't1', title: 'Go', is_enabled: true }), tag({ id: 't2', title: 'MySQL', is_enabled: false })],
+      count: 2,
+    })
+
+    const wrapper = mountManager()
+    await flushPromises()
+
+    expect(wrapper.find('[data-role="tag-sort"]').exists()).toBe(false)
+    expect(wrapper.find('.admin-info-tip').exists()).toBe(true)
+
+    await wrapper.get('[data-role="tag-status-filter-enabled"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Go')
+    expect(wrapper.text()).not.toContain('MySQL')
+
+    await wrapper.get('[data-role="tag-status-filter-disabled"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('MySQL')
+    expect(wrapper.text()).not.toContain('Go')
+
+    const tagsPageSource = readFileSync(join(process.cwd(), 'app/pages/articles/tags.vue'), 'utf8')
+    expect(tagsPageSource).not.toContain('admin-page__head')
+    expect(tagsPageSource).not.toContain('<h2')
   })
 })
 

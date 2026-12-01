@@ -11,6 +11,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { NButton, NInput, NModal, NSpace, useDialog, useMessage } from 'naive-ui'
+import AdminInfoTip from '~/components/admin/AdminInfoTip.vue'
 import GroupedEntityGrid, { type GroupedCardItem, type GroupedGroup } from '~/components/articles/GroupedEntityGrid.vue'
 import CollectionEditorOverlay from '~/components/articles/CollectionEditorOverlay.vue'
 import { useEntityGroups } from '~/composables/useEntityGroups'
@@ -178,14 +179,18 @@ onBeforeUnmount(() => {
 
 <template>
   <NSpace vertical :size="16">
-    <!-- 页面标题与面包屑由 AdminShell 的顶栏统一给（这里再写一遍大标题就是重复）。
-         这一条只放"这页怎么用"的说明与主操作。 -->
-    <div class="entity-admin__bar">
-      <p class="admin-hint entity-admin__hint">
-        拖动瓦片可以调顺序，也可以拖进别的分组；拖动分组标题栏调整分组顺序，拖动期间内容会临时收起。
-        顺序在停止拖动 10 秒后自动保存，离开页面前会立刻保存。分组的新建 / 改名 / 删除立即生效。
-      </p>
-      <NButton type="primary" :data-role="`${kind}-create`" @click="openCreate">新建{{ label }}</NButton>
+    <!-- 紧凑操作条：主操作与圆圈 i 说明收进一行，不再专占一张说明卡片。 -->
+    <div class="entity-admin__toolbar">
+      <div class="entity-admin__toolbar-left">
+        <NButton size="small" secondary :data-role="`${kind}-group-create-top`" @click="openGroupCreate">
+          ＋ 新建分组
+        </NButton>
+        <AdminInfoTip
+          text="拖动卡片可调顺序或跨组归类；拖动分组标题栏可调分组顺序（拖动时自动收起内容）。顺序在停止拖动 10 秒后自动保存，离开页面前会立刻保存；分组新建 / 改名 / 删除立即生效。"
+          :label="`${label}分组与拖拽说明`" />
+        <span v-if="groups.sortState.value === 'saving'" class="entity-admin__status">正在保存顺序…</span>
+      </div>
+      <NButton type="primary" size="small" :data-role="`${kind}-create`" @click="openCreate">新建{{ label }}</NButton>
     </div>
 
     <GroupedEntityGrid
@@ -245,3 +250,24 @@ onBeforeUnmount(() => {
     </NModal>
   </NSpace>
 </template>
+
+<style scoped>
+.entity-admin__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.entity-admin__toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.entity-admin__status {
+  color: var(--color-ink-muted);
+  font-size: 0.75rem;
+}
+</style>

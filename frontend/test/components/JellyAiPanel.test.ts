@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { mount } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
 import { computed, defineComponent, h, nextTick, ref } from "vue";
@@ -543,5 +546,41 @@ describe("JellyAiPanel · T5 写操作确认卡片（人在回路）", () => {
     expect(panel.confirmActionCard).toHaveBeenCalledWith("msg-a2", "act_fail");
 
     wrapper.unmount();
+  });
+});
+
+describe("JellyAiPanel · 对话区暗色滚动条与表格防撑破", () => {
+  it("对话区使用语义 token 定制细滚动条（暗色下无刺眼原生白条）", () => {
+    const source = readFileSync(join(process.cwd(), "app/components/jelly/JellyAiPanel.vue"), "utf8");
+    expect(source).toContain("scrollbar-width: thin;");
+    expect(source).toContain("scrollbar-color: var(--color-line-strong) transparent;");
+    expect(source).toContain(".jelly-panel__thread::-webkit-scrollbar-thumb");
+    expect(source).toContain("min-width: 0;");
+  });
+
+  it("创作页底栏避让模式同步抬高桌面面板底边，不压编辑器状态栏", async () => {
+    const panel = makePanel();
+    const assistant = makeAssistant();
+    panelMock.current = panel;
+
+    const normal = mount(JellyAiPanel, {
+      props: { assistant, aiInfo: null, avoidBottomBar: false },
+    });
+    await nextTick();
+    await nextTick();
+    const normalStyle = normal.find(".jelly-panel").attributes("style") ?? "";
+    const normalBottom = Number(normalStyle.match(/bottom:\s*(\d+)px/u)?.[1] ?? 0);
+    normal.unmount();
+
+    const raised = mount(JellyAiPanel, {
+      props: { assistant, aiInfo: null, avoidBottomBar: true },
+    });
+    await nextTick();
+    await nextTick();
+    const raisedStyle = raised.find(".jelly-panel").attributes("style") ?? "";
+    const raisedBottom = Number(raisedStyle.match(/bottom:\s*(\d+)px/u)?.[1] ?? 0);
+    raised.unmount();
+
+    expect(raisedBottom).toBeGreaterThan(normalBottom + 40);
   });
 });

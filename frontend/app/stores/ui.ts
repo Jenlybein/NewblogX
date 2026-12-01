@@ -1,5 +1,6 @@
 import { computed, onScopeDispose, ref, shallowRef } from "vue";
 import { defineStore } from "pinia";
+import { useNuxtApp } from "#imports";
 import type { ThemeMode } from "~/types/api";
 import { THEME_COOKIE_NAME, THEME_MEDIA_QUERY, resolveThemeMode } from "~/utils/themePreference";
 
@@ -17,12 +18,28 @@ export const useUiStore = defineStore("ui", () => {
 
   const authModalOpen = shallowRef(false);
 
-  /** 系统偏好只在浏览器里可读；SSR 时保持 false，最终值由首屏脚本/水合后修正。 */
+  /** 系统偏好只在浏览器里可读；SSR 时保持 false，水合完成后由首屏脚本与挂载钩子对齐。 */
   const systemPrefersDark = ref(false);
 
-  if (import.meta.client && typeof window !== "undefined" && typeof window.matchMedia === "function") {
+  if (!import.meta.server && typeof window !== "undefined" && typeof window.matchMedia === "function") {
     const query = window.matchMedia(THEME_MEDIA_QUERY);
-    systemPrefersDark.value = query.matches;
+    let nuxtApp: { isHydrating?: boolean; hook?: (name: string, fn: () => void) => unknown } | null;
+    try {
+      nuxtApp = useNuxtApp() as { isHydrating?: boolean; hook?: (name: string, fn: () => void) => unknown };
+    } catch {
+      nuxtApp = null;
+    }
+
+    if (nuxtApp?.isHydrating && typeof nuxtApp.hook === "function") {
+      // 水合阶段先与 SSR 保持一致（首屏背景已由 head 前置脚本按系统偏好钉好，不闪白），
+      // 挂载完成后立刻对齐系统偏好，避免 themeRootClass / 主题按钮图标触发水合错配。
+      nuxtApp.hook("app:mounted", () => {
+        systemPrefersDark.value = query.matches;
+      });
+    } else {
+      systemPrefersDark.value = query.matches;
+    }
+
     const onSystemChange = (event: MediaQueryListEvent) => {
       systemPrefersDark.value = event.matches;
     };

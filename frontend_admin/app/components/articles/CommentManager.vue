@@ -47,7 +47,7 @@ import type { CommentAdminFilters } from '~/utils/commentAdmin'
 const message = useMessage()
 const dialog = useDialog()
 
-const loading = ref(false)
+const loading = ref(true)
 const removing = ref(false)
 const page = ref(1)
 const limit = ref(20)
@@ -129,8 +129,8 @@ function confirmRemove(ids: string[]) {
       : `删除选中的 ${ids.length} 条评论：一级评论会连同它下面的全部回复一起删除，且不可恢复。`,
     positiveText: '删除',
     negativeText: '取消',
-    onPositiveClick: () => {
-      void performRemove(ids)
+    async onPositiveClick() {
+      await performRemove(ids)
     },
   })
 }
@@ -278,7 +278,7 @@ const columns = [
           size: 'tiny',
           type: 'error',
           quaternary: true,
-          disabled: row.deleted,
+          disabled: row.deleted || removing.value,
           onClick: () => confirmRemove([row.id!]),
         }, { default: () => '删除' }),
         h(NButton, {
@@ -317,9 +317,9 @@ onMounted(refresh)
     <NCard class="admin-card mb-4" size="small">
       <NSpace vertical :size="12">
         <NSpace wrap :size="12" align="center">
-          <NInput v-model:value="keyword" placeholder="评论内容关键词" clearable style="width: 200px" data-role="comment-admin-keyword" />
-          <NInput v-model:value="userInput" placeholder="用户 ID 或昵称" clearable style="width: 170px" data-role="comment-admin-user" />
-          <NInput v-model:value="articleInput" placeholder="文章 ID" clearable style="width: 140px" data-role="comment-admin-article" />
+          <NInput v-model:value="keyword" placeholder="评论内容关键词" clearable style="width: 200px" data-role="comment-admin-keyword" @keyup.enter="search" />
+          <NInput v-model:value="userInput" placeholder="用户 ID 或昵称" clearable style="width: 170px" data-role="comment-admin-user" @keyup.enter="search" />
+          <NInput v-model:value="articleInput" placeholder="文章 ID" clearable style="width: 140px" data-role="comment-admin-article" @keyup.enter="search" />
           <NDatePicker v-model:value="range" type="daterange" clearable style="width: 260px" data-role="comment-admin-range" />
           <NSelect v-model:value="status" :options="STATUS_OPTIONS" style="width: 140px" data-role="comment-admin-status" />
           <NButton type="primary" data-role="comment-admin-search" @click="search">查询</NButton>
@@ -337,7 +337,7 @@ onMounted(refresh)
             批量删除（{{ checkedKeys.length }}）
           </NButton>
           <NButton quaternary :loading="loading" @click="refresh">刷新</NButton>
-          <span class="comment-admin__hint">共 {{ rows.length }} 条{{ hasMore ? '（还有更多，用分页继续）' : '' }}</span>
+          <span class="comment-admin__hint tabular-nums">共 {{ rows.length }} 条{{ hasMore ? '（还有更多，用分页继续）' : '' }}</span>
         </NSpace>
       </NSpace>
     </NCard>
@@ -359,7 +359,7 @@ onMounted(refresh)
            页码器要靠猜总数来渲染，猜错就出现"第 3 页是空的"。 -->
       <div v-if="rows.length > 0 || page > 1" class="comment-admin__pager">
         <NButton quaternary size="small" :disabled="page === 1" @click="changePage(page - 1)">上一页</NButton>
-        <span class="comment-admin__hint">第 {{ page }} 页</span>
+        <span class="comment-admin__hint tabular-nums">第 {{ page }} 页</span>
         <NButton quaternary size="small" :disabled="!hasMore" @click="changePage(page + 1)">下一页</NButton>
       </div>
     </NCard>
@@ -369,7 +369,7 @@ onMounted(refresh)
       :show="Boolean(muteTarget)"
       preset="card"
       title="禁言评论发布人"
-      style="width: 460px"
+      style="width: min(460px, 100vw - 24px)"
       @update:show="(show: boolean) => { if (!show) muteTarget = null }"
     >
       <NSpace vertical :size="12">
@@ -395,7 +395,7 @@ onMounted(refresh)
       :show="Boolean(banTarget)"
       preset="card"
       title="封禁评论发布人"
-      style="width: 460px"
+      style="width: min(460px, 100vw - 24px)"
       @update:show="(show: boolean) => { if (!show) banTarget = null }"
     >
       <NSpace vertical :size="12">

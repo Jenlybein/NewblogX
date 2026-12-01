@@ -19,7 +19,7 @@ import { formatDateTime } from '~/utils/format'
 const message = useMessage()
 const dialog = useDialog()
 
-const loading = ref(false)
+const loading = ref(true)
 const statusFilter = ref('pending')
 const appeals = ref<ModerationAppealItem[]>([])
 /** 驳回理由：按申诉 id 分开存，避免串味。 */
@@ -46,6 +46,13 @@ function statusTagType(status: string) {
   return 'warning' as const
 }
 
+function statusLabel(status: string) {
+  if (status === 'pending') return '待处理'
+  if (status === 'approved') return '已通过'
+  if (status === 'rejected') return '已驳回'
+  return status || '-'
+}
+
 const columns = [
   { title: '申诉 ID', key: 'id', width: 200, render: (row: ModerationAppealItem) => String(row.id || '-') },
   { title: '事件 ID', key: 'event_id', width: 200, render: (row: ModerationAppealItem) => String(row.event_id || '-') },
@@ -54,7 +61,7 @@ const columns = [
     key: 'status',
     width: 110,
     render: (row: ModerationAppealItem) =>
-      h(NTag, { size: 'small', type: statusTagType(String(row.status)) }, { default: () => String(row.status) }),
+      h(NTag, { size: 'small', type: statusTagType(String(row.status)) }, { default: () => statusLabel(String(row.status)) }),
   },
   {
     title: '理由',
@@ -101,15 +108,19 @@ const columns = [
   },
 ]
 
+let refreshSeq = 0
+
 async function refresh() {
+  const seq = ++refreshSeq
   loading.value = true
   try {
     const data = await getModerationAppeals(statusFilter.value || undefined)
+    if (seq !== refreshSeq) return
     appeals.value = data.list || []
   } catch {
-    message.error('申诉列表加载失败')
+    if (seq === refreshSeq) message.error('申诉列表加载失败')
   } finally {
-    loading.value = false
+    if (seq === refreshSeq) loading.value = false
   }
 }
 
@@ -134,10 +145,14 @@ function handle(row: ModerationAppealItem, approve: boolean) {
     positiveText: approve ? '通过' : '驳回',
     negativeText: '取消',
     async onPositiveClick() {
-      await handleModerationAppeal(id, { approve, note })
-      message.success(approve ? '已通过' : '已驳回')
-      setNote(id, '')
-      await refresh()
+      try {
+        await handleModerationAppeal(id, { approve, note })
+        message.success(approve ? '已通过' : '已驳回')
+        setNote(id, '')
+        await refresh()
+      } catch (error) {
+        message.error(error instanceof Error ? `处置失败：${error.message}` : '处置失败，请稍后重试')
+      }
     },
   })
 }
@@ -154,10 +169,16 @@ onMounted(() => {
   <NCard class="admin-card" title="申诉处置">
     <NSpace class="mb-4" align="center">
       <NSelect v-model:value="statusFilter" class="w-40" :options="statusOptions" />
-      <span class="text-sm opacity-70">
+      <span class="text-sm opacity-70 tabular-nums">
         共 {{ appeals.length }} 条；通过会撤销该条违规并重算分数
       </span>
     </NSpace>
-    <NDataTable :columns="columns" :data="appeals" :loading="loading" :bordered="false" />
+    <NDataTable
+      :columns="columns"
+      :data="appeals"
+      :loading="loading"
+      :row-key="(row: ModerationAppealItem) => String(row.id || '')"
+      :scroll-x="1100"
+      :bordered="false" />
   </NCard>
 </template>

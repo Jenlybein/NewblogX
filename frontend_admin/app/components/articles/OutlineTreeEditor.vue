@@ -192,6 +192,7 @@ function renderSuffix({ option }: { option: TreeOption }) {
       circle: true,
       class: 'outline-node__more',
       'data-role': 'outline-row-more',
+      'aria-label': '更多操作',
       title: '更多操作（上移 / 下移 / 缩进 / 移出 / 重命名 / 移除）',
       onClick: (event: MouseEvent) => {
         event.stopPropagation()

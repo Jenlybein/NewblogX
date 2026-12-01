@@ -10,7 +10,7 @@
  *
  * 所有容器都**不铺满**：信息卡 `min(92vw, 560px)`、抽屉 `min(88vw, 480px)`。
  */
-import { computed, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { NButton, NForm, NFormItem, NInput, NSpace, NSwitch, NTag, useMessage } from "naive-ui";
 import ImageCropDialog from "~/components/media/ImageCropDialog.vue";
 import OutlineTreeEditor from "~/components/articles/OutlineTreeEditor.vue";
@@ -218,6 +218,27 @@ function close() {
   emit("close");
 }
 
+function handleKeydown(event: KeyboardEvent) {
+  if (event.key !== "Escape") return;
+  if (!props.show || coverCropRequest.value !== null || saving.value) return;
+  event.preventDefault();
+  close();
+}
+
+watch(
+  () => props.show,
+  (visible) => {
+    if (typeof window === "undefined") return;
+    if (visible) window.addEventListener("keydown", handleKeydown);
+    else window.removeEventListener("keydown", handleKeydown);
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(() => {
+  if (typeof window !== "undefined") window.removeEventListener("keydown", handleKeydown);
+});
+
 /**
  * 取目录树当前的节点。
  *
@@ -310,13 +331,12 @@ async function save() {
 
 <template>
   <div v-if="props.show" class="collection-overlay" :data-role="`${kind}-editor`">
-    <button type="button" class="collection-overlay__scrim" aria-label="关闭" @click="close" />
+    <button type="button" class="collection-overlay__scrim" tabindex="-1" aria-label="关闭" @click="close" />
 
     <div class="collection-overlay__pair" :class="{ 'collection-overlay__pair--tree': outlineOpen }">
-      <section class="collection-overlay__card" role="dialog" :aria-label="`${entityId ? '编辑' : '新建'}${label}`">
+      <section class="collection-overlay__card" role="dialog" aria-modal="true" :aria-label="`${entityId ? '编辑' : '新建'}${label}`">
         <header class="collection-overlay__head">
           <div class="collection-overlay__heading">
-            <p class="collection-overlay__eyebrow">{{ kind === "collection" ? "Collection" : "Project" }} · {{ entityId ? "编辑" : "新建" }}</p>
             <h2 class="collection-overlay__title">{{ entityId ? `编辑${label}` : `新建${label}` }}</h2>
             <p class="collection-overlay__subtitle">
               标题、描述与封面决定读者在列表里看到的样子；<template v-if="outlineOpen">右侧目录树决定点进去读什么。</template><template v-else>点「编排目录树」再安排点进去读什么。</template>
@@ -402,7 +422,6 @@ async function save() {
         <div class="collection-overlay__drawer-inner">
           <header class="collection-overlay__drawer-head">
             <div>
-              <p class="collection-overlay__eyebrow">Outline</p>
               <h2 class="collection-overlay__title">目录树</h2>
             </div>
             <p class="admin-hint collection-overlay__drawer-hint">拖动 / 改名 / 删除 / 清理失效 / 批量收录</p>

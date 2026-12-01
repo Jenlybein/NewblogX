@@ -9,8 +9,8 @@
  * CONTENT_FILTER_SURFACE_ACTIONS）：昵称 / 简介上是「重置资料」，私信面禁用删除。
  * 账号动作不删内容：内容早已被替换成 `*` 并发布，处罚对象是账号（封禁 / 禁言）。
  */
-import { h } from 'vue'
-import { NButton, NCard, NDataTable, NDatePicker, NDescriptions, NDescriptionsItem, NDrawer, NDrawerContent, NEmpty, NInput, NInputNumber, NPopconfirm, NSelect, NSpace, NTag, useMessage } from 'naive-ui'
+import { h, onBeforeUnmount } from 'vue'
+import { NButton, NCard, NDataTable, NDatePicker, NDescriptions, NDescriptionsItem, NDrawer, NDrawerContent, NEmpty, NInput, NInputNumber, NPopconfirm, NSelect, NSpace, NTag, useDialog, useMessage } from 'naive-ui'
 import { getContentFilterHits, handleContentFilterHit, handleContentFilterHits } from '~/services/admin'
 import type { ContentFilterHitItem, ContentFilterHitSnippet, ContentFilterTopUser } from '~/types/api'
 import {
@@ -31,6 +31,7 @@ import {
 import { formatDateTime, shortId } from '~/utils/format'
 
 const message = useMessage()
+const dialog = useDialog()
 
 // 初始为 true：首屏还没请求时不要先闪一下空态。
 const loading = ref(true)
@@ -110,6 +111,10 @@ function renderSnippet(tier: string, snippet: ContentFilterHitSnippet) {
 }
 
 const columns = [
+  {
+    type: 'selection' as const,
+    disabled: (row: ContentFilterHitItem) => row.status !== 'pending',
+  },
   {
     title: '时间',
     key: 'created_at',
@@ -314,31 +319,44 @@ function actionSuccessText(action: 'delete' | 'ignore' | 'ban' | 'mute'): string
  * 不把失败弹成一串错误框：一批里混着私信面（没有可删内容）是常态，
  * 给一句"N 条成功、M 条失败（原因见下）"比连弹三次更好用。
  */
-async function handleSelected(action: 'delete' | 'ignore') {
+function handleSelected(action: 'delete' | 'ignore') {
   if (checkedKeys.value.length === 0) {
     message.warning('先勾选要处置的记录')
     return
   }
-  handling.value = true
-  try {
-    const got = await handleContentFilterHits({
-      ids: checkedKeys.value,
-      action,
-      note: note.value.trim() || undefined,
-    })
-    const failed = got.results.filter(item => !item.ok)
-    if (failed.length === 0) {
-      message.success(`已处置 ${got.results.length} 条`)
-    } else {
-      message.warning(`成功 ${got.results.length - failed.length} 条，失败 ${failed.length} 条：${failed[0]!.message}`)
-    }
-    checkedKeys.value = []
-    await refresh()
-  } catch {
-    message.error('批量处置失败')
-  } finally {
-    handling.value = false
-  }
+  const count = checkedKeys.value.length
+  const ids = [...checkedKeys.value]
+  dialog.warning({
+    title: action === 'delete' ? '确认批量删除内容' : '确认批量忽略',
+    content:
+      action === 'delete'
+        ? `确认删除已选的 ${count} 条命中内容？原文已被替换成 *，删除不可恢复。`
+        : `确认把已选的 ${count} 条记录标记为误报？内容将保持原样。`,
+    positiveText: action === 'delete' ? '确认删除' : '确认忽略',
+    negativeText: '取消',
+    async onPositiveClick() {
+      handling.value = true
+      try {
+        const got = await handleContentFilterHits({
+          ids,
+          action,
+          note: note.value.trim() || undefined,
+        })
+        const failed = got.results.filter(item => !item.ok)
+        if (failed.length === 0) {
+          message.success(`已处置 ${got.results.length} 条`)
+        } else {
+          message.warning(`成功 ${got.results.length - failed.length} 条，失败 ${failed.length} 条：${failed[0]!.message}`)
+        }
+        checkedKeys.value = []
+        await refresh()
+      } catch (error) {
+        message.error(error instanceof Error ? `批量处置失败：${error.message}` : '批量处置失败')
+      } finally {
+        handling.value = false
+      }
+    },
+  })
 }
 
 /** 某个面的删除按钮文案与是否可用（昵称 / 简介是"重置资料"，私信禁删）。 */
@@ -346,7 +364,11 @@ function actionMeta(row: ContentFilterHitItem) {
   return CONTENT_FILTER_SURFACE_ACTIONS[row.surface] ?? { deleteLabel: '删除内容', deletable: true }
 }
 
+let refreshSeq = 0
+let filterTimer: ReturnType<typeof setTimeout> | null = null
+
 async function refresh() {
+  const seq = ++refreshSeq
   loading.value = true
   try {
     const data = await getContentFilterHits({
@@ -360,13 +382,14 @@ async function refresh() {
       start_at: dateRange.value ? toDay(dateRange.value[0]) : undefined,
       end_at: dateRange.value ? toDay(dateRange.value[1]) : undefined,
     })
+    if (seq !== refreshSeq) return
     rows.value = data.list
     topUsers.value = data.top_users
     total.value = data.count
   } catch {
-    message.error('关键词风险加载失败')
+    if (seq === refreshSeq) message.error('关键词风险加载失败')
   } finally {
-    loading.value = false
+    if (seq === refreshSeq) loading.value = false
   }
 }
 
@@ -376,22 +399,44 @@ function filterByUser(user: ContentFilterTopUser) {
 }
 
 function resetFilters() {
+  if (filterTimer) {
+    clearTimeout(filterTimer)
+    filterTimer = null
+  }
   surface.value = null
   status.value = 'pending'
   userId.value = ''
   word.value = ''
   dateRange.value = null
+  checkedKeys.value = []
   page.value = 1
 }
 
-// 翻页只重取；改筛选回到第一页（否则会停在一个空页上）。
-watch([page, limit], refresh)
-watch([surface, status, userId, word, dateRange], () => {
+function applyFilterChange() {
+  checkedKeys.value = []
   if (page.value !== 1) {
     page.value = 1
     return
   }
-  refresh()
+  void refresh()
+}
+
+// 翻页只重取；改筛选回到第一页（否则会停在一个空页上）。
+watch([page, limit], () => {
+  checkedKeys.value = []
+  void refresh()
+})
+watch([surface, status, dateRange], applyFilterChange)
+watch([userId, word], () => {
+  if (filterTimer) clearTimeout(filterTimer)
+  filterTimer = setTimeout(() => {
+    filterTimer = null
+    applyFilterChange()
+  }, 300)
+})
+
+onBeforeUnmount(() => {
+  if (filterTimer) clearTimeout(filterTimer)
 })
 
 onMounted(refresh)
@@ -429,7 +474,7 @@ onMounted(refresh)
           clearable
           placeholder="全部状态"
           class="w-full md:w-48" />
-        <NInput v-model:value="userId" placeholder="按用户 ID 筛选" class="w-full md:w-44" />
+        <NInput v-model:value="userId" placeholder="按用户 ID 筛选" clearable class="w-full md:w-44" />
         <NInput v-model:value="word" placeholder="按命中词筛选" clearable class="w-full md:w-40" data-role="risk-word" />
         <NDatePicker v-model:value="dateRange" type="daterange" clearable data-role="risk-date-range" />
         <NButton secondary @click="resetFilters">重置筛选</NButton>
@@ -457,7 +502,7 @@ onMounted(refresh)
           :max="CONTENT_FILTER_MUTE_DAYS_MAX"
           :step="1"
           class="w-28" />
-        <span class="muted text-xs">已选 {{ checkedKeys.length }} 条</span>
+        <span class="muted text-xs tabular-nums">已选 {{ checkedKeys.length }} 条</span>
         <NButton
           type="error"
           secondary
@@ -486,12 +531,10 @@ onMounted(refresh)
         v-else
         v-model:checked-row-keys="checkedKeys"
         :row-key="(row: ContentFilterHitItem) => row.id"
-        :row-selection="{
-          checks: (row: ContentFilterHitItem) => row.status === 'pending',
-        }"
         :columns="columns"
         :data="rows"
         :loading="loading"
+        :scroll-x="1400"
         :pagination="{
           page,
           pageSize: limit,
@@ -509,13 +552,13 @@ onMounted(refresh)
 
     <p class="muted m-0 text-xs">
       删除不可逆：原文已被替换成等长 <code>*</code>，没有「恢复原文」这条路。昵称 / 简介上的「重置资料」会把昵称改成
-      「问题昵称 + uid 末 4 位」并清空简介；私信没有可删内容，只能用「忽略」。封禁 = 账号禁用（登录与发布都被拦，
+      「问题昵称 + 用户 ID 末 4 位」并清空简介；私信没有可删内容，只能用「忽略」。封禁 = 账号禁用（登录与发布都被拦，
       不会自动恢复）；禁言只拦发布类动作，到期自动恢复，也可在账号管理页提前解除。命中词与上下文不外泄到任何公开端点。
     </p>
   </NSpace>
 
   <!-- 详情抽屉：把"这条命中到底打在什么上下文、后来怎么处置的"一次说清。 -->
-  <NDrawer v-model:show="detailOpen" placement="right" :width="520">
+  <NDrawer v-model:show="detailOpen" placement="right" style="width: min(520px, 100vw)">
     <NDrawerContent v-if="detailRow" title="命中详情" closable>
       <NDescriptions :column="1" label-placement="left" bordered size="small">
         <NDescriptionsItem label="时间">
@@ -573,10 +616,12 @@ onMounted(refresh)
           <NTag size="small" :type="hitWord.tier === 'block' ? 'error' : 'warning'">
             {{ hitWord.word }}
           </NTag>
-          <span class="text-xs muted">{{ hitWord.tier === 'block' ? '拦截词' : '观察词' }} · {{ hitWord.category }}</span>
+          <span class="text-xs muted">{{ hitWord.tier === 'block' ? '拦截词' : '观察词' }} · {{ contentFilterCategoryLabel(hitWord.category) }}</span>
         </NSpace>
-        <div v-for="(snippet, i) in hitWord.snippets || []" :key="i" class="mt-1 text-xs muted">
-          …{{ (snippet.text || '').slice(0, snippet.start ?? 0) }}<mark class="risk-hit">{{ (snippet.text || '').slice(snippet.start ?? 0, snippet.end ?? 0) }}</mark>{{ (snippet.text || '').slice(snippet.end ?? 0) }}…
+        <div v-for="(snippet, i) in hitWord.snippets || []" :key="i" class="mt-1 text-xs muted break-all">
+          <template v-for="(parts, partIdx) in [splitContentFilterSnippet(snippet.text || '', snippet.start ?? 0, snippet.end ?? 0)]" :key="partIdx">
+            …{{ parts.before }}<mark class="risk-hit">{{ parts.hit }}</mark>{{ parts.after }}…
+          </template>
         </div>
       </div>
     </NDrawerContent>

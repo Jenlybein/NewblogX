@@ -247,6 +247,18 @@ func cloneRuntimeConfig(c config.RuntimeConfig) config.RuntimeConfig {
 			}
 		}
 	}
+	if c.AI.Profiles != nil {
+		out.AI.Profiles = make(map[string]conf.AIProfile, len(c.AI.Profiles))
+		for k, v := range c.AI.Profiles {
+			out.AI.Profiles[k] = v
+		}
+	}
+	if c.AI.SceneRoutes != nil {
+		out.AI.SceneRoutes = make(map[string]string, len(c.AI.SceneRoutes))
+		for k, v := range c.AI.SceneRoutes {
+			out.AI.SceneRoutes[k] = v
+		}
+	}
 	if c.Storage.Whitelist != nil {
 		out.Storage.Whitelist = append([]string(nil), c.Storage.Whitelist...)
 	}

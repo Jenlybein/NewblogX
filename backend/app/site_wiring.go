@@ -64,6 +64,7 @@ func WireSite(infra *Infra) *sitehttp.Handler {
 	svc.SetContentFilterChangedHook(func(contentFilter conf.ContentFilter) {
 		rebuildContentFilter(infra, contentFilter)
 	})
+	svc.SetAIProviderChecker(aiProviderExistsFunc(infra))
 	return sitehttp.NewHandler(svc, func(ip, userAgent string) {
 		redis_site.SetFlow(redisOpts, ip, userAgent)
 	}, sitehttp.WithSidebar(sidebar), sitehttp.WithDisplay(ImageDisplay()))
@@ -137,5 +138,15 @@ func aiReadyFunc(infra *Infra) func() bool {
 			return false
 		}
 		return aiService.Ready()
+	}
+}
+
+// aiProviderExistsFunc 返回「模型配置池中是否存在该 ID」的现读校验闭包（#535）。
+func aiProviderExistsFunc(infra *Infra) func(string) bool {
+	return func(id string) bool {
+		if infra == nil || aiProviders == nil {
+			return false
+		}
+		return aiProviders.ByID(id) != nil
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -90,6 +91,29 @@ func ChatDetailed(ctx context.Context, factory *Factory, spec ProviderSpec, msgL
 	return "", usage, wrapModelError(lastErr)
 }
 
+// ChatDetailedWithFallback 在主模型遭遇非 4xx 故障且重试耗尽后，自动降级到备用模型。
+//
+// 返回的 CallUsage 准确记录最终执行的供应商、模型名与 token 用量，并将主/备总重试次数
+// 与总耗时累加，供 ai_call_logs 准确归因。
+func ChatDetailedWithFallback(
+	ctx context.Context,
+	factory *Factory,
+	primary ProviderSpec,
+	fallback *ProviderSpec,
+	msgList []Message,
+) (string, CallUsage, error) {
+	started := time.Now()
+	content, usage, err := ChatDetailed(ctx, factory, primary, msgList)
+	if err == nil || fallback == nil || !isFallbackEligible(ctx, err) {
+		return content, usage, err
+	}
+
+	fbContent, fbUsage, fbErr := ChatDetailed(ctx, factory, *fallback, msgList)
+	fbUsage.Attempts += usage.Attempts
+	fbUsage.Duration = time.Since(started)
+	return fbContent, fbUsage, fbErr
+}
+
 // ChatStream 发送流式对话，返回内容通道与错误通道。
 //
 // channel 契约与改造前一致（内容通道关闭即结束），所以上层 SSE 转发不用改。
@@ -107,10 +131,23 @@ func ChatStream(ctx context.Context, factory *Factory, spec ProviderSpec, msgLis
 //
 // onDone 必须 O(1) 且不阻塞：它会被日志发射器直接调用（入队即返回）。
 func ChatStreamDetailed(ctx context.Context, factory *Factory, spec ProviderSpec, msgList []Message, onDone func(CallUsage, error)) (chan string, chan error) {
+	return ChatStreamDetailedWithFallback(ctx, factory, spec, nil, msgList, onDone)
+}
+
+// ChatStreamDetailedWithFallback 在流式尚未向调用方吐出首帧正文前，若主模型遭遇非 4xx 故障，
+// 自动切换至备用模型继续流式输出；已吐出首帧后中断则不再降级，避免拼出两段割裂回答。
+func ChatStreamDetailedWithFallback(
+	ctx context.Context,
+	factory *Factory,
+	primary ProviderSpec,
+	fallback *ProviderSpec,
+	msgList []Message,
+	onDone func(CallUsage, error),
+) (chan string, chan error) {
 	contentChan := make(chan string)
 	errChan := make(chan error, 1) // 带缓冲，防止 goroutine 阻塞
 
-	usage := CallUsage{Model: spec.Model, Vendor: spec.vendor()}
+	usage := CallUsage{Model: primary.Model, Vendor: primary.vendor()}
 	started := time.Now()
 
 	// 读取协程经 safego 启动：R7 规则因此不会把它算作裸 goroutine。
@@ -146,54 +183,70 @@ func ChatStreamDetailed(ctx context.Context, factory *Factory, spec ProviderSpec
 			return
 		}
 
-		chatModel, err := factory.ChatModel(ctx, spec)
+		schemaMsgs := toSchemaMessages(msgList)
+
+		runOnce := func(spec ProviderSpec) (emittedAny bool, runErr error) {
+			usage.Vendor = spec.vendor()
+			usage.Model = spec.Model
+			usage.Attempts++
+
+			chatModel, err := factory.ChatModel(ctx, spec)
+			if err != nil {
+				return false, err
+			}
+
+			stream, err := chatModel.Stream(ctx, schemaMsgs)
+			if err != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return false, ctxErr
+				}
+				return false, wrapModelError(err)
+			}
+			defer stream.Close()
+
+			for {
+				chunk, recvErr := stream.Recv()
+				if errors.Is(recvErr, io.EOF) {
+					return emittedAny, nil
+				}
+				if recvErr != nil {
+					if ctxErr := ctx.Err(); ctxErr != nil {
+						return emittedAny, ctxErr
+					}
+					return emittedAny, wrapModelError(recvErr)
+				}
+				if chunk == nil {
+					continue
+				}
+				// 必须先取用量再判空正文：OpenAI 系（含 deepseek / ark / qwen 等
+				// 走同一组件的供应商）的收尾帧就是"Content 为空、只挂
+				// ResponseMeta.Usage"，先判空正好把它扔掉 —— 改造前就是这么丢的。
+				usage.mergeMessage(chunk)
+				if chunk.Content == "" {
+					continue
+				}
+				emittedAny = true
+				select {
+				case contentChan <- chunk.Content:
+				case <-ctx.Done():
+					return emittedAny, ctx.Err()
+				}
+			}
+		}
+
+		emittedAny, err := runOnce(primary)
+		if err != nil && !emittedAny && fallback != nil && isFallbackEligible(ctx, err) {
+			// 首帧尚未吐出且属于非 4xx 故障：重置 token 明细，切到备用模型。
+			prevAttempts := usage.Attempts
+			usage = CallUsage{
+				Model:    fallback.Model,
+				Vendor:   fallback.vendor(),
+				Attempts: prevAttempts,
+			}
+			_, err = runOnce(*fallback)
+		}
 		if err != nil {
 			fail(err)
-			return
-		}
-
-		stream, err := chatModel.Stream(ctx, toSchemaMessages(msgList))
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				fail(ctxErr)
-				return
-			}
-			fail(wrapModelError(err))
-			return
-		}
-		defer stream.Close()
-
-		usage.Attempts = 1
-
-		for {
-			chunk, recvErr := stream.Recv()
-			if errors.Is(recvErr, io.EOF) {
-				return
-			}
-			if recvErr != nil {
-				if ctxErr := ctx.Err(); ctxErr != nil {
-					fail(ctxErr)
-					return
-				}
-				fail(wrapModelError(recvErr))
-				return
-			}
-			if chunk == nil {
-				continue
-			}
-			// 必须先取用量再判空正文：OpenAI 系（含 deepseek / ark / qwen 等
-			// 走同一组件的供应商）的收尾帧就是"Content 为空、只挂
-			// ResponseMeta.Usage"，先判空正好把它扔掉 —— 改造前就是这么丢的。
-			usage.mergeMessage(chunk)
-			if chunk.Content == "" {
-				continue
-			}
-			select {
-			case contentChan <- chunk.Content:
-			case <-ctx.Done():
-				fail(ctx.Err())
-				return
-			}
 		}
 	})
 
@@ -242,6 +295,66 @@ func retryable(err error) bool {
 	}
 	return strings.Contains(err.Error(), "connection refused") ||
 		strings.Contains(err.Error(), "no such host")
+}
+
+// isFallbackEligible 判断主模型失败后是否应当降级到备用模型。
+//
+// 仅在非 4xx 故障（如 5xx、429 限流、网络/超时/上游空回复等）且调用方未取消时降级；
+// 400/401/403/404/422 等客户端错误以及 ctx 取消不降级。
+func isFallbackEligible(ctx context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if apperr.IsCode(err, apperr.CodeAIMessageEmpty) ||
+		apperr.IsCode(err, apperr.CodeAIVendorUnsupported) ||
+		apperr.IsCode(err, apperr.CodeAIProviderInvalid) ||
+		apperr.IsCode(err, apperr.CodeAISecretMissing) ||
+		apperr.IsCode(err, apperr.CodeAIBaseURLMissing) {
+		return false
+	}
+	if status, ok := extractHTTPStatus(err); ok {
+		if status >= 400 && status < 500 && status != http.StatusTooManyRequests {
+			return false
+		}
+	}
+	return true
+}
+
+func extractHTTPStatus(err error) (int, bool) {
+	if err == nil {
+		return 0, false
+	}
+	var apiErr *openaiSDK.APIError
+	if errors.As(err, &apiErr) && apiErr.HTTPStatusCode > 0 {
+		return apiErr.HTTPStatusCode, true
+	}
+	var withStatus interface{ StatusCode() int }
+	if errors.As(err, &withStatus) && withStatus.StatusCode() > 0 {
+		return withStatus.StatusCode(), true
+	}
+	// wrapModelError 把 *openaiSDK.APIError 包装成 "status=%d message=%s" 的 cause。
+	for cur := err; cur != nil; cur = errors.Unwrap(cur) {
+		msg := cur.Error()
+		if idx := strings.Index(msg, "status="); idx >= 0 {
+			rest := msg[idx+len("status="):]
+			end := 0
+			for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+				end++
+			}
+			if end > 0 {
+				if code, convErr := strconv.Atoi(rest[:end]); convErr == nil && code >= 100 && code <= 599 {
+					return code, true
+				}
+			}
+		}
+	}
+	return 0, false
 }
 
 // wrapModelError 把 eino / 供应商 SDK 的错误翻成统一的错误码。

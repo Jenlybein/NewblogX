@@ -244,25 +244,21 @@ export const RUNTIME_CONFIG_SLICES = {
     resync: 'response',
   },
 
-  // ── ai 段（两片：总闸归站点基础，浮窗与额度归 AI 助手；scene_skills 无 UI 原样往返） ──
-  'ai.enable': {
+  // ── ai 段（三片：基础与外观 / 模型与路由 / 额度与策略；scene_skills 只读展示原样往返） ──
+  'ai.basics': {
     section: 'ai',
     mode: 'fields',
-    fields: ['enable'],
+    fields: ['enable', 'assistant_enabled', 'nickname', 'avatar', 'abstract'],
   },
-  'ai.assistant': {
+  'ai.routing': {
     section: 'ai',
     mode: 'fields',
-    fields: [
-      'assistant_enabled',
-      'nickname',
-      'avatar',
-      'abstract',
-      'timeout_sec',
-      'max_input_chars',
-      'temperature',
-      'daily_limits',
-    ],
+    fields: ['profiles', 'scene_routes'],
+  },
+  'ai.quotas': {
+    section: 'ai',
+    mode: 'fields',
+    fields: ['daily_limits', 'timeout_sec', 'max_input_chars', 'temperature', 'max_concurrent_runs'],
   },
 
   // ── content_filter 段（三片：词表+保留期 / 白名单 / 命中自动处置） ──

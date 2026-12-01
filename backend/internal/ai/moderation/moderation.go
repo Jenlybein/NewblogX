@@ -140,12 +140,9 @@ func CheckCompliance(ctx context.Context, aiConf conf.AI, req CheckRequest) (*Re
 	}, nil
 }
 
-// activeModelName 取本次使用的模型名（Active 由装配层现填，可能为 nil）。
+// activeModelName 取合规判定场景解析到的模型名。
 func activeModelName(aiConf conf.AI) string {
-	if aiConf.Active == nil {
-		return ""
-	}
-	return aiConf.Active.Model
+	return ai.ResolvedModelName(aiConf, ai.SceneModeration)
 }
 
 // systemPrompt 组合"运行时策略文本 + 内置判定要求"。

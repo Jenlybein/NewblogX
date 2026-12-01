@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strings"
 
 	"myblogx/conf"
 	"myblogx/internal/ai"
@@ -23,8 +25,11 @@ import (
 	"github.com/elastic/go-elasticsearch/v7"
 )
 
-// aiService 供 outbox 中继补评分。
-var aiService *aiapp.Service
+// aiService 供 outbox 中继补评分；aiProviders 供站点配置校验模型档位引用的 provider_id。
+var (
+	aiService   *aiapp.Service
+	aiProviders *aiapp.ProviderService
+)
 
 // WireAI 装配 AI 模块并返回路由处理器。
 func WireAI(infra *Infra) *aihttp.Handler {
@@ -43,7 +48,14 @@ func WireAI(infra *Infra) *aihttp.Handler {
 	// onChange 挂到 factory.Invalidate 上：配置一改就把 eino 的模型缓存清掉，
 	// 否则旧的连接与旧的密钥还会被用一阵子。
 	providers := aiapp.NewProviderService(aimysql.NewProvider(infra.DB), infra.Logger).
-		WithOnChange(llm.SharedFactory().Invalidate)
+		WithOnChange(llm.SharedFactory().Invalidate).
+		WithRefChecker(func(providerID string) []string {
+			if infra.RuntimeSite == nil {
+				return nil
+			}
+			return referencedAIProfiles(infra.RuntimeSite.GetRuntimeAI().Profiles, providerID)
+		})
+	aiProviders = providers
 	// 加载失败不阻断启动：AI 会返回"还没有启用的模型配置"，其它功能照常。
 	// 最常见的原因是部署时忘了跑一次 -db（新表不会被 entrypoint 自动创建）。
 	if err := providers.Load(context.Background()); err != nil {
@@ -69,6 +81,7 @@ func WireAI(infra *Infra) *aihttp.Handler {
 			// 每次现填而不是缓存整份 conf.AI：站点级设置与"用哪条模型"是
 			// 两处数据源，任一处改了都要立刻生效。
 			cfg.Active = providers.Active()
+			cfg.Providers = providers.Pool()
 			// 额度在此归一化（越界值回落到默认值）：出站口每调用一次都要用
 			// 它做判定，不该让一个手改的负数变成"全站 AI 立刻不可用"。
 			cfg.DailyLimits = infra.Effective.AIDailyLimits()
@@ -191,4 +204,21 @@ func (s *aiSearcher) Search(ctx context.Context, req searchdomain.Request) (sear
 		req.OnlyAdminAuthors = s.onlyAdminAuthors()
 	}
 	return searchapp.Search(req, nil, nil, s.counters, s.esClient, s.index)
+}
+
+// referencedAIProfiles 返回所有把 providerID 绑为主模型或备用模型的档位键（按字典序）。
+func referencedAIProfiles(profiles map[string]conf.AIProfile, providerID string) []string {
+	target := strings.TrimSpace(providerID)
+	if target == "" || len(profiles) == 0 {
+		return nil
+	}
+	var refs []string
+	for key, profile := range profiles {
+		if strings.TrimSpace(profile.ProviderID) == target ||
+			strings.TrimSpace(profile.FallbackProviderID) == target {
+			refs = append(refs, key)
+		}
+	}
+	sort.Strings(refs)
+	return refs
 }

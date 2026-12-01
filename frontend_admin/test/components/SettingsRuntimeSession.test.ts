@@ -158,6 +158,26 @@ vi.mock('naive-ui', async () => {
     }),
     NInput: inputStub,
     NInputNumber: inputNumberStub,
+    NPopconfirm: dc({
+      name: 'NPopconfirm',
+      inheritAttrs: false,
+      emits: ['positive-click'],
+      setup(_, { slots, emit }) {
+        return () =>
+          vh('div', { 'data-stub': 'NPopconfirm' }, [
+            slots.trigger ? slots.trigger() : null,
+            vh(
+              'button',
+              {
+                type: 'button',
+                'data-stub': 'NPopconfirmConfirm',
+                onClick: () => emit('positive-click'),
+              },
+              '确认',
+            ),
+          ])
+      },
+    }),
     NRadio: passthrough('NRadio'),
     NRadioButton: passthrough('NRadioButton'),
     NRadioGroup: passthrough('NRadioGroup'),
@@ -165,13 +185,26 @@ vi.mock('naive-ui', async () => {
     NSlider: inputNumberStub,
     NSpace: passthrough('NSpace'),
     NSwitch: switchStub,
+    NTag: passthrough('NTag'),
     useMessage: () => messageMock,
   }
 })
 
-// AiProviderList 独立于运行时配置段，在 SettingsAi 里以桩替换，避免发无关请求。
+// AiProviderList 独立于运行时配置段，在 SettingsAiModels 里以桩替换并派发模型池快照。
 vi.mock('~/components/settings/AiProviderList.vue', () => ({
-  default: defineComponent({ name: 'AiProviderListStub', render: () => h('div') }),
+  default: defineComponent({
+    name: 'AiProviderListStub',
+    emits: ['changed'],
+    setup(_, { emit }) {
+      vueOnMounted(() => {
+        emit('changed', [
+          { id: '1001', name: '主力 OpenAI', vendor: 'openai', model: 'gpt-4.1', enabled: true, fields: {} },
+          { id: '1002', name: '高速 DeepSeek', vendor: 'deepseek', model: 'deepseek-chat', enabled: false, fields: {} },
+        ])
+      })
+      return () => h('div', { 'data-stub': 'AiProviderList' })
+    },
+  }),
 }))
 
 Object.assign(globalThis, {
@@ -182,6 +215,8 @@ Object.assign(globalThis, {
 
 const { RUNTIME_CONFIG_TRANSPORT_KEY } = await import('~/composables/useRuntimeSectionEditor')
 const { default: SettingsAi } = await import('~/components/settings/SettingsAi.vue')
+const { default: SettingsAiModels } = await import('~/components/settings/SettingsAiModels.vue')
+const { default: SettingsAiQuotas } = await import('~/components/settings/SettingsAiQuotas.vue')
 const { default: SettingsHitDisposition } = await import(
   '~/components/settings/SettingsHitDisposition.vue'
 )
@@ -222,17 +257,26 @@ afterEach(() => {
   }
 })
 
-describe('SettingsAi 组件行为（回归 B1 + 错误透传）', () => {
-  it('保存 AI 助手配置绝不覆盖站点基础页的 ai.enable', async () => {
+describe('SettingsAi 组件行为（ai.basics 切片隔离 + 错误透传）', () => {
+  it('保存基础与外观配置不覆盖模型路由、额度与 scene_skills', async () => {
     const store = createMemoryRuntimeConfigTransport({
       ai: { ...defaultAiFixture(), enable: false, nickname: '旧捏捏' },
     })
     const host = await mountWithStore(SettingsAi, store)
 
-    // 模拟站点基础页在后台把总闸打开
-    store.setSection('ai', { ...store.snapshot('ai'), enable: true })
+    // 模拟模型与路由页在后台写入自定义档位与路由
+    const latest = store.snapshot('ai')
+    latest.scene_routes = { overwrite: 'fast' }
+    latest.max_concurrent_runs = 40
+    store.setSection('ai', latest)
 
-    // 在 AI 助手页修改昵称并点保存
+    // 在基础与外观页开启总闸、修改昵称并保存
+    const enableSwitch = host.querySelector(
+      '[data-label="启用 AI 能力（服务端可调用模型）"] input[data-stub="NSwitch"]',
+    ) as HTMLInputElement
+    enableSwitch.checked = true
+    enableSwitch.dispatchEvent(new Event('change', { bubbles: true }))
+
     const nicknameInput = host.querySelector(
       '[data-label="助手昵称"] input[data-stub="NInput"]',
     ) as HTMLInputElement
@@ -240,25 +284,77 @@ describe('SettingsAi 组件行为（回归 B1 + 错误透传）', () => {
     nicknameInput.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
 
-    findButton(host, '保存 AI 助手配置').click()
+    findButton(host, '保存基础与外观配置').click()
     await vi.waitFor(() => {
-      expect(messageMock.success).toHaveBeenCalledWith('AI 助手配置已保存')
+      expect(messageMock.success).toHaveBeenCalledWith('AI 基础与外观配置已保存')
     })
 
     expect(store.snapshot('ai').enable).toBe(true)
     expect(store.snapshot('ai').nickname).toBe('新捏捏')
+    expect(store.snapshot('ai').scene_routes).toEqual({ overwrite: 'fast' })
+    expect(store.snapshot('ai').max_concurrent_runs).toBe(40)
+    expect(store.snapshot('ai').scene_skills).toEqual({ scoring: ['scoring'], moderation: ['moderation'] })
   })
 
   it('后端校验失败时透传业务报错，不吞成裸「保存失败」', async () => {
     const store = createMemoryRuntimeConfigTransport()
-    const host = await mountWithStore(SettingsAi, store)
+    const host = await mountWithStore(SettingsAiQuotas, store)
 
     store.failNextWrite(new ApiBusinessError('每日额度不能大于 9999', 1001))
-    findButton(host, '保存 AI 助手配置').click()
+    findButton(host, '保存额度与策略配置').click()
 
     await vi.waitFor(() => {
       expect(messageMock.error).toHaveBeenCalledWith('每日额度不能大于 9999')
     })
+  })
+})
+
+describe('SettingsAiModels 组件行为（三层模型路由管理）', () => {
+  it('default 档位不可删除；新增自定义档位并绑定场景后，删除该档位自动回落 default', async () => {
+    const store = createMemoryRuntimeConfigTransport({
+      ai: {
+        ...defaultAiFixture(),
+        profiles: {
+          default: {
+            label: '默认主力',
+            provider_id: '1001',
+            fallback_provider_id: '',
+            temperature: 0.7,
+            effort: '',
+          },
+          fast: {
+            label: '轻量高速',
+            provider_id: '1002',
+            fallback_provider_id: '1001',
+            temperature: 0.3,
+            effort: 'off',
+          },
+        },
+        scene_routes: { overwrite: 'fast' },
+      },
+    })
+    const host = await mountWithStore(SettingsAiModels, store)
+
+    const defaultCard = host.querySelector('[data-profile-key="default"]') as HTMLElement
+    expect(defaultCard).not.toBeNull()
+    expect(defaultCard.querySelector('[data-stub="NPopconfirm"]')).toBeNull()
+
+    const fastCard = host.querySelector('[data-profile-key="fast"]') as HTMLElement
+    expect(fastCard).not.toBeNull()
+    const confirmDeleteBtn = fastCard.querySelector('[data-stub="NPopconfirmConfirm"]') as HTMLButtonElement
+    confirmDeleteBtn.click()
+    await nextTick()
+
+    findButton(host, '保存模型与路由配置').click()
+    await vi.waitFor(() => {
+      expect(messageMock.success).toHaveBeenCalledWith('模型与路由配置已保存')
+    })
+
+    const saved = store.snapshot('ai')
+    expect(saved.profiles.default).toBeDefined()
+    expect(saved.profiles.fast).toBeUndefined()
+    expect(saved.scene_routes.overwrite).toBeUndefined()
+    expect(saved.enable).toBe(true)
   })
 })
 

@@ -52,7 +52,13 @@ type ProviderSpec struct {
 	SecretKey   string
 	MaxTokens   int
 	Temperature float64
+	Effort      string        // "", "off", "low", "medium", "high"
 	Timeout     time.Duration // <=0 用默认 60s
+}
+
+// effort 归一化思考深度取值。
+func (s ProviderSpec) effort() string {
+	return strings.ToLower(strings.TrimSpace(s.Effort))
 }
 
 // vendor 归一化供应商标识；空值按 OpenAI 兼容处理（历史配置没有 vendor 字段）。
@@ -109,9 +115,9 @@ func (s ProviderSpec) validate() error {
 func (s ProviderSpec) cacheKey() string {
 	secret := s.APIKey + "|" + s.AccessKey + "|" + s.SecretKey
 	sum := sha256.Sum256([]byte(secret))
-	return fmt.Sprintf("%s|%s|%s|%d|%.4f|%s|%s|%s",
+	return fmt.Sprintf("%s|%s|%s|%d|%.4f|%s|%s|%s|%s",
 		s.vendor(), s.Model, s.resolvedBaseURL(), s.MaxTokens, s.Temperature,
-		s.Region, hex.EncodeToString(sum[:8]), s.timeout())
+		s.effort(), s.Region, hex.EncodeToString(sum[:8]), s.timeout())
 }
 
 // supportedVendors 是 factory 认识的全部供应商。

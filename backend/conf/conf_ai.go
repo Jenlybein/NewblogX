@@ -51,12 +51,51 @@ type AI struct {
 	// 一个场景可以拼多份 skill，正文按顺序拼接。
 	SceneSkills map[string][]string `yaml:"scene_skills" json:"scene_skills"`
 
-	// Active 是当前启用的模型配置。
+	// MaxConcurrentRuns 是全站同时运行中的 AI 智能体任务上限（供并发闸门使用，默认 20）。
+	MaxConcurrentRuns int `yaml:"max_concurrent_runs" json:"max_concurrent_runs"`
+
+	// Profiles 是三层模型路由的中间层「模型档位」（#535）。
+	// 内置不可删除的 "default" 档位；管理员可按需新增 fast / strong 等自定义档位。
+	Profiles map[string]AIProfile `yaml:"profiles" json:"profiles"`
+
+	// SceneRoutes 是「业务场景 → 模型档位」路由表（#535）。
+	// 未配置或指向不存在档位的场景自动回落到 "default"。
+	SceneRoutes map[string]string `yaml:"scene_routes" json:"scene_routes"`
+
+	// Active 是当前启用的模型配置（兼容单模型时代与 default 档位未显式绑定时的兜底）。
 	//
 	// 由装配层每次现填（读 ProviderService 的内存快照），**不落库、不接受
 	// 请求体**：yaml/json 都是 "-"，所以后台 PUT 上来的 body 里带不了它，
 	// 整段写库时也不会把密钥写进 runtime_config。
 	Active *AIProvider `yaml:"-" json:"-"`
+
+	// Providers 是可用模型配置池的内存快照（id -> *AIProvider），供三层路由按 provider_id 查表。
+	// 与 Active 一样由装配层现填，不落库、不接受请求体。
+	Providers map[string]*AIProvider `yaml:"-" json:"-"`
+}
+
+// AIProfileDefaultKey 是内置不可删除的默认模型档位键。
+const AIProfileDefaultKey = "default"
+
+// 模型思考深度（reasoning effort）的合法取值。
+const (
+	AIEffortAuto   = ""
+	AIEffortOff    = "off"
+	AIEffortLow    = "low"
+	AIEffortMedium = "medium"
+	AIEffortHigh   = "high"
+)
+
+// AIProfile 是一个逻辑模型档位（例如 default / fast / strong）。
+//
+// ProviderID 与 FallbackProviderID 使用字符串存放雪花 ID，与 AIProvider.ID 口径一致，
+// 避免在最底层的 conf 包里引入 internal/kernel/ctype。
+type AIProfile struct {
+	Label              string  `yaml:"label" json:"label"`
+	ProviderID         string  `yaml:"provider_id" json:"provider_id"`
+	FallbackProviderID string  `yaml:"fallback_provider_id" json:"fallback_provider_id"`
+	Temperature        float64 `yaml:"temperature" json:"temperature"`
+	Effort             string  `yaml:"effort" json:"effort"`
 }
 
 // DailyLimits 是七个 AI 场景的每日调用上限（每人、每自然日）。

@@ -1,6 +1,26 @@
 {
     "components": {
         "schemas": {
+            "conf.AIProfile": {
+                "properties": {
+                    "effort": {
+                        "type": "string"
+                    },
+                    "fallback_provider_id": {
+                        "type": "string"
+                    },
+                    "label": {
+                        "type": "string"
+                    },
+                    "provider_id": {
+                        "type": "string"
+                    },
+                    "temperature": {
+                        "type": "number"
+                    }
+                },
+                "type": "object"
+            },
             "conf.Charm": {
                 "properties": {
                     "damping": {
@@ -4586,11 +4606,29 @@
                         "description": "Enable 是「AI 总闸」：**服务端能不能调模型**。\n\n它管的是能力本身 —— 评分、合规判定、摘要、搜索向量、图片审核全部经过\nllm 层的前置检查（internal/ai/llm.go 的 Ready），关掉之后这些能力一律不可用。\n\n2026-11-28 语义澄清：它**不再**表示\"右下角要不要显示 AI 助手\"。那个是\nAssistantEnabled。两个开关各管一层：一个是能力、一个是入口，互不改值。\n\nUI 位置同时从「站点配置 → AI 助手」迁到「站点配置 → 站点」：它管的是全站能力，\n放在某个功能的设置页里会让人以为只影响那个功能。",
                         "type": "boolean"
                     },
+                    "max_concurrent_runs": {
+                        "description": "MaxConcurrentRuns 是全站同时运行中的 AI 智能体任务上限（供并发闸门使用，默认 20）。",
+                        "type": "integer"
+                    },
                     "max_input_chars": {
                         "type": "integer"
                     },
                     "nickname": {
                         "type": "string"
+                    },
+                    "profiles": {
+                        "additionalProperties": {
+                            "$ref": "#/components/schemas/conf.AIProfile"
+                        },
+                        "description": "Profiles 是三层模型路由的中间层「模型档位」（#535）。\n内置不可删除的 \"default\" 档位；管理员可按需新增 fast / strong 等自定义档位。",
+                        "type": "object"
+                    },
+                    "scene_routes": {
+                        "additionalProperties": {
+                            "type": "string"
+                        },
+                        "description": "SceneRoutes 是「业务场景 → 模型档位」路由表（#535）。\n未配置或指向不存在档位的场景自动回落到 \"default\"。",
+                        "type": "object"
                     },
                     "scene_skills": {
                         "additionalProperties": {
@@ -4631,11 +4669,29 @@
                         "description": "Enable 是「AI 总闸」：**服务端能不能调模型**。\n\n它管的是能力本身 —— 评分、合规判定、摘要、搜索向量、图片审核全部经过\nllm 层的前置检查（internal/ai/llm.go 的 Ready），关掉之后这些能力一律不可用。\n\n2026-11-28 语义澄清：它**不再**表示\"右下角要不要显示 AI 助手\"。那个是\nAssistantEnabled。两个开关各管一层：一个是能力、一个是入口，互不改值。\n\nUI 位置同时从「站点配置 → AI 助手」迁到「站点配置 → 站点」：它管的是全站能力，\n放在某个功能的设置页里会让人以为只影响那个功能。",
                         "type": "boolean"
                     },
+                    "max_concurrent_runs": {
+                        "description": "MaxConcurrentRuns 是全站同时运行中的 AI 智能体任务上限（供并发闸门使用，默认 20）。",
+                        "type": "integer"
+                    },
                     "max_input_chars": {
                         "type": "integer"
                     },
                     "nickname": {
                         "type": "string"
+                    },
+                    "profiles": {
+                        "additionalProperties": {
+                            "$ref": "#/components/schemas/conf.AIProfile"
+                        },
+                        "description": "Profiles 是三层模型路由的中间层「模型档位」（#535）。\n内置不可删除的 \"default\" 档位；管理员可按需新增 fast / strong 等自定义档位。",
+                        "type": "object"
+                    },
+                    "scene_routes": {
+                        "additionalProperties": {
+                            "type": "string"
+                        },
+                        "description": "SceneRoutes 是「业务场景 → 模型档位」路由表（#535）。\n未配置或指向不存在档位的场景自动回落到 \"default\"。",
+                        "type": "object"
                     },
                     "scene_skills": {
                         "additionalProperties": {

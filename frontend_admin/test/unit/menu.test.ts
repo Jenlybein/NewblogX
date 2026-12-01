@@ -94,6 +94,34 @@ describe('后台单源路由注册表总对账（reconcileAdminRoutes）', () =>
       'group:站点配置 / 内容修改与发布 / 文章审核设置',
     ])
 
+    // 关键层级：站点配置 → AI 助手 三单组件子页，且站点基础不再持有 ai.enable（#535）
+    expect(navItemByPath('/site')).toMatchObject({
+      label: '站点基础',
+      settingsComponent: 'SettingsSiteBasics',
+      slices: ['site.basics'],
+    })
+    expect(navItemByPath('/site/ai')).toMatchObject({
+      label: '基础与外观',
+      parentLabel: 'AI 助手',
+      depth: 2,
+      settingsComponent: 'SettingsAi',
+      slices: ['ai.basics'],
+    })
+    expect(navItemByPath('/site/ai/models')).toMatchObject({
+      label: '模型与路由',
+      parentLabel: 'AI 助手',
+      depth: 2,
+      settingsComponent: 'SettingsAiModels',
+      slices: ['ai.routing'],
+    })
+    expect(navItemByPath('/site/ai/quotas')).toMatchObject({
+      label: '额度与策略',
+      parentLabel: 'AI 助手',
+      depth: 2,
+      settingsComponent: 'SettingsAiQuotas',
+      slices: ['ai.quotas'],
+    })
+
     // 旧路由不在菜单里，全部登记在 ADMIN_REDIRECTS
     for (const redirect of ADMIN_REDIRECTS) {
       expect(navItemByPath(redirect.from)).toBeUndefined()

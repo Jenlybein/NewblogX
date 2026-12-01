@@ -92,9 +92,9 @@ func (s *Service) config() (conf.AI, error) {
 	return s.ai(), nil
 }
 
-// Ready 报告 AI 现在能不能真的被调用：总闸开着、且至少有一条启用的模型配置。
+// Ready 报告 AI 现在能不能真的被调用：总闸开着、且 default 档位能解析到有效模型配置。
 //
-// 口径与 specFromConfig 一致（它就是按这两条判失败的）。调用方是「开质量闸门」
+// 口径与 ResolveRoute 一致（它就是按这两条判失败的）。调用方是「开质量闸门」
 // 这类"保存前先确认前提"的校验（票 306 / ADR-0023）：把失败面从运行期挪到
 // 配置期，避免出现"闸门开着而 AI 关着"这种把所有投稿都拒掉的组合。
 func (s *Service) Ready() bool {
@@ -105,7 +105,7 @@ func (s *Service) Ready() bool {
 	if err != nil {
 		return false
 	}
-	return aiConf.Enable && aiConf.Active != nil
+	return aiConf.Enable && aipkg.HasDefaultProvider(aiConf)
 }
 
 // ── 元信息生成 ──────────────────────────────────────────────────
@@ -750,13 +750,7 @@ func appendUnique(list []searchdomain.Item, seen map[uint64]struct{}, extra []se
 	return list
 }
 
-// activeModelName 取当前启用配置的模型名，用于评分记录回溯。
-//
-// 不能直接读 conf.AI 的某个字段：模型名现在挂在 ai_provider_models 表里，
-// 由装配层投影到 AI.Active。
+// activeModelName 取评分场景解析到的模型名，用于评分记录回溯。
 func activeModelName(aiConf conf.AI) string {
-	if aiConf.Active == nil {
-		return ""
-	}
-	return strings.TrimSpace(aiConf.Active.Model)
+	return aipkg.ResolvedModelName(aiConf, aipkg.SceneScoring)
 }

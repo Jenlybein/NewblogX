@@ -70,20 +70,27 @@ function applyList(list: HistoryArticleItem[], more: boolean) {
   selected.value = selected.value.filter((id) => list.some((item) => item.article_id === id));
 }
 
+let loadRequestSeq = 0;
+
 async function loadFirstPage() {
+  const reqId = ++loadRequestSeq;
   loading.value = true;
   error.value = null;
   try {
     const page = await getHistoryArticles({ keyword: currentKeyword(), limit: PAGE_SIZE });
+    if (reqId !== loadRequestSeq) return;
     applyList(page.list, page.has_more);
   } catch (reason) {
+    if (reqId !== loadRequestSeq) return;
     // 失败态与空态必须分开：失败时落进「还没有浏览历史」会让用户以为记录没了。
     error.value = reason;
     items.value = [];
     hasMore.value = false;
     cursor.value = null;
   } finally {
-    loading.value = false;
+    if (reqId === loadRequestSeq) {
+      loading.value = false;
+    }
   }
 }
 
@@ -133,8 +140,8 @@ function exitBatchMode() {
   selected.value = [];
 }
 
-async function removeItems(idList: string[], successMessage: string) {
-  if (busy.value || idList.length === 0) return;
+async function removeItems(idList: string[], successMessage: string): Promise<boolean> {
+  if (busy.value || idList.length === 0) return false;
 
   busy.value = true;
   try {
@@ -147,8 +154,10 @@ async function removeItems(idList: string[], successMessage: string) {
       cursor.value = null;
     }
     message.success(successMessage);
+    return true;
   } catch (reason) {
     message.error(errorMessage(reason, "删除浏览历史失败"));
+    return false;
   } finally {
     busy.value = false;
   }
@@ -160,17 +169,20 @@ async function removeOne(articleId: string) {
 
 async function removeSelected() {
   const idList = [...selected.value];
-  await removeItems(idList, `已移出 ${idList.length} 条浏览历史`);
-  if (!busy.value) exitBatchMode();
+  const ok = await removeItems(idList, `已移出 ${idList.length} 条浏览历史`);
+  if (ok) exitBatchMode();
 }
 
 function confirmClearHistory() {
+  if (busy.value) return;
   dialog.warning({
     title: "清空浏览历史",
     content: "清空后不可恢复：全部浏览记录会立刻从列表消失。确定清空全部浏览历史吗？",
     positiveText: "清空",
     negativeText: "取消",
     onPositiveClick: async () => {
+      if (busy.value) return;
+      busy.value = true;
       try {
         await clearHistoryArticles();
         items.value = [];
@@ -180,6 +192,8 @@ function confirmClearHistory() {
         message.success("已清空浏览历史");
       } catch (reason) {
         message.error(errorMessage(reason, "清空浏览历史失败"));
+      } finally {
+        busy.value = false;
       }
     },
   });
@@ -195,31 +209,31 @@ useNoIndexPage();
   <div class="page-stack history-page">
     <section class="history-toolbar">
       <div>
-        <div class="eyebrow">History</div>
-        <h1 class="section-title mt-2">浏览历史</h1>
+        <h1 class="page-title">浏览历史</h1>
         <p class="history-toolbar__hint">按浏览时间分组；同一篇只保留最近一次。</p>
       </div>
 
       <div class="history-toolbar__ops">
-        <div class="history-search">
+        <form class="history-search" role="search" @submit.prevent="submitSearch">
           <NInput
             v-model:value="keyword"
             type="text"
             clearable
             placeholder="搜索标题"
             aria-label="搜索浏览历史标题"
+            @clear="submitSearch"
             @keyup.enter="submitSearch"
           />
-          <NButton quaternary aria-label="搜索" @click="submitSearch">
+          <NButton quaternary :loading="loading" aria-label="搜索" @click="submitSearch">
             <template #icon>
               <IconSearch :size="16" aria-hidden="true" />
             </template>
             搜索
           </NButton>
-        </div>
+        </form>
 
         <div v-if="batchMode" class="history-batch">
-          <span class="history-selected">已选 {{ selectedCount }} 条</span>
+          <span class="history-selected tabular-nums" aria-live="polite">已选 {{ selectedCount }} 条</span>
           <NButton size="small" :disabled="!selectedCount || busy" @click="removeSelected">删除</NButton>
           <NButton size="small" quaternary @click="exitBatchMode">取消</NButton>
         </div>
@@ -255,7 +269,7 @@ useNoIndexPage();
       <section v-for="group in groups" :key="group.key" class="history-group">
         <div class="history-group__axis">
           <span class="history-group__dot" aria-hidden="true" />
-          <span class="history-group__label">{{ group.label }}</span>
+          <h2 class="history-group__label">{{ group.label }}</h2>
         </div>
 
         <div class="article-history-grid">

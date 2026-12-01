@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { useDialog, useMessage } from "naive-ui";
 
 import InboxChatView from "~/components/inbox/InboxChatView.vue";
@@ -51,12 +51,19 @@ const emptyCopy = computed(() => {
   }
 });
 
+const markingRead = ref(false);
+const clearingGroup = ref(false);
+
 async function handleMarkAllRead() {
+  if (markingRead.value || !items.value.length) return;
+  markingRead.value = true;
   try {
     await markAllRead();
     message.success("已全部标记为已读");
   } catch (reason) {
     message.error(errorMessage(reason, "标记已读失败"));
+  } finally {
+    markingRead.value = false;
   }
 }
 
@@ -67,6 +74,7 @@ async function handleMarkAllRead() {
  * 点确认才调用 `clearCurrentGroup`；取消不动状态、一个请求都不发。
  */
 function handleClearGroup() {
+  if (clearingGroup.value || !items.value.length) return;
   confirmDestructive(dialog, {
     title: "清空分组",
     content: "清空后当前分组的消息将不可恢复。确定清空？",
@@ -76,11 +84,15 @@ function handleClearGroup() {
 }
 
 async function clearGroupMessages() {
+  if (clearingGroup.value) return;
+  clearingGroup.value = true;
   try {
     await clearCurrentGroup();
     message.success("已清空当前分组");
   } catch (reason) {
     message.error(errorMessage(reason, "清空分组失败"));
+  } finally {
+    clearingGroup.value = false;
   }
 }
 
@@ -129,6 +141,8 @@ useNoIndexPage();
           v-else
           :items="items"
           :pending="pending"
+          :marking-read="markingRead"
+          :clearing-group="clearingGroup"
           :has-more="hasMore"
           :active-tab="activeTab"
           :empty-title="emptyCopy.title"

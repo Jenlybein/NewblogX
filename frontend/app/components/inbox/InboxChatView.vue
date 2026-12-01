@@ -32,6 +32,7 @@ const {
   chatDraft,
   chatDraftType,
   imagePending,
+  sendPending,
   sessionPending,
   messagePending,
   hasMoreHistory,
@@ -156,6 +157,7 @@ watch(
     :draft="chatDraft"
     :draft-type="chatDraftType"
     :image-pending="imagePending"
+    :send-pending="sendPending"
     :session-pending="sessionPending"
     :message-pending="messagePending"
     :has-more-history="hasMoreHistory"

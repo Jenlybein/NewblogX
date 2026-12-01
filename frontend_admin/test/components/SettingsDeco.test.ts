@@ -71,28 +71,56 @@ vi.mock("naive-ui", async () => {
     setup(props, { slots, attrs }) {
       return () =>
         h("div", { ...attrs, "data-stub": "NFormItem", "data-label": props.label }, [
-          h("span", { "data-role": "label" }, props.label),
+          h("span", { "data-role": "label" }, slots.label ? slots.label() : props.label),
           slots.default ? slots.default() : null,
-          h("span", { "data-role": "feedback" }, props.feedback),
+          h("span", { "data-role": "feedback" }, slots.feedback ? slots.feedback() : props.feedback),
         ]);
     },
   });
 
-    const switchStub = defineComponent({
-      name: "NSwitch",
-      inheritAttrs: false,
-      props: { value: { type: Boolean, default: false } },
-      setup(props, { attrs }) {
-        return () => h("div", { ...attrs, "data-stub": "NSwitch", "data-value": String(props.value) });
-      },
-    });
+  const cardStub = defineComponent({
+    name: "NCard",
+    inheritAttrs: false,
+    setup(_, { slots, attrs }) {
+      return () =>
+        h("div", { ...attrs, "data-stub": "NCard" }, [
+          slots.header ? slots.header() : null,
+          slots["header-extra"] ? slots["header-extra"]() : null,
+          ...(slots.default ? slots.default() : []),
+        ]);
+    },
+  });
+
+  const popoverStub = defineComponent({
+    name: "NPopover",
+    inheritAttrs: false,
+    setup(_, { slots, attrs }) {
+      return () =>
+        h("span", { ...attrs, "data-stub": "NPopover" }, [
+          slots.trigger ? slots.trigger() : null,
+          slots.default ? slots.default() : null,
+        ]);
+    },
+  });
+
+  const switchStub = defineComponent({
+    name: "NSwitch",
+    inheritAttrs: false,
+    props: { value: { type: Boolean, default: false } },
+    emits: ["update:value"],
+    setup(props, { attrs }) {
+      return () => h("div", { ...attrs, "data-stub": "NSwitch", "data-value": String(props.value) });
+    },
+  });
 
   return {
     NAlert: passthrough("NAlert"),
     NButton: passthrough("NButton"),
+    NCard: cardStub,
     NForm: passthrough("NForm"),
     NFormItem: formItemStub,
     NInputNumber: inputStub("NInputNumber"),
+    NPopover: popoverStub,
     NRadio: passthrough("NRadio"),
     NRadioGroup: passthrough("NRadioGroup"),
     NSlider: inputStub("NSlider"),

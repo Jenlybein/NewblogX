@@ -23,7 +23,7 @@ const { messageMock } = vi.hoisted(() => ({
 }))
 
 vi.mock('naive-ui', async () => {
-  const { defineComponent: dc, h: vh } = await import('vue')
+  const { defineComponent: dc, h: vh, inject: vInject, provide: vProvide } = await import('vue')
 
   const passthrough = (name: string) =>
     dc({
@@ -139,10 +139,58 @@ vi.mock('naive-ui', async () => {
     },
   })
 
+  const checkboxGroupKey = Symbol('NCheckboxGroup')
+  const checkboxGroupStub = dc({
+    name: 'NCheckboxGroup',
+    inheritAttrs: false,
+    props: { value: { type: Array, default: () => [] } },
+    emits: ['update:value'],
+    setup(props, { slots, emit, attrs }) {
+      const toggle = (item: string, checked: boolean) => {
+        const cur = (props.value as string[]).map(String)
+        const next = checked
+          ? Array.from(new Set([...cur, item]))
+          : cur.filter((v) => v !== item)
+        emit('update:value', next)
+      }
+      const isChecked = (item: string) => (props.value as string[]).map(String).includes(item)
+      vProvide(checkboxGroupKey, { toggle, isChecked })
+      return () => vh('div', { ...attrs, 'data-stub': 'NCheckboxGroup' }, slots.default ? slots.default() : [])
+    },
+  })
+
+  const checkboxStub = dc({
+    name: 'NCheckbox',
+    inheritAttrs: false,
+    props: { value: { type: String, default: '' } },
+    setup(props, { slots, attrs }) {
+      const group = vInject(checkboxGroupKey, null) as null | {
+        toggle: (item: string, checked: boolean) => void
+        isChecked: (item: string) => boolean
+      }
+      return () =>
+        vh('label', { 'data-stub': 'NCheckboxLabel' }, [
+          vh('input', {
+            ...attrs,
+            type: 'checkbox',
+            value: props.value,
+            checked: group ? group.isChecked(props.value) : false,
+            'data-stub': 'NCheckbox',
+            onChange: (event: Event) => {
+              group?.toggle(props.value, (event.target as HTMLInputElement).checked)
+            },
+          }),
+          ...(slots.default ? slots.default() : []),
+        ])
+    },
+  })
+
   return {
     NAlert: passthrough('NAlert'),
     NButton: buttonStub,
     NCard: passthrough('NCard'),
+    NCheckbox: checkboxStub,
+    NCheckboxGroup: checkboxGroupStub,
     NDivider: passthrough('NDivider'),
     NForm: passthrough('NForm'),
     NFormItem: dc({
@@ -216,6 +264,7 @@ Object.assign(globalThis, {
 const { RUNTIME_CONFIG_TRANSPORT_KEY } = await import('~/composables/useRuntimeSectionEditor')
 const { default: SettingsAi } = await import('~/components/settings/SettingsAi.vue')
 const { default: SettingsAiModels } = await import('~/components/settings/SettingsAiModels.vue')
+const { default: SettingsAiAgent } = await import('~/components/settings/SettingsAiAgent.vue')
 const { default: SettingsAiQuotas } = await import('~/components/settings/SettingsAiQuotas.vue')
 const { default: SettingsHitDisposition } = await import(
   '~/components/settings/SettingsHitDisposition.vue'
@@ -355,6 +404,61 @@ describe('SettingsAiModels 组件行为（三层模型路由管理）', () => {
     expect(saved.profiles.fast).toBeUndefined()
     expect(saved.scene_routes.overwrite).toBeUndefined()
     expect(saved.enable).toBe(true)
+  })
+})
+
+describe('SettingsAiAgent 组件行为（智能体与工具）', () => {
+  it('可切换能力开关、勾选/取消工具、调整最大步数与编辑 FAQ，保存时互不覆盖兄弟切片', async () => {
+    const store = createMemoryRuntimeConfigTransport({
+      ai: {
+        ...defaultAiFixture(),
+        nickname: '捏捏原名',
+        max_concurrent_runs: 25,
+      },
+    })
+    const host = await mountWithStore(SettingsAiAgent, store)
+
+    const companionSwitch = host.querySelector(
+      'input[data-agent-switch="companion_enabled"]',
+    ) as HTMLInputElement
+    expect(companionSwitch.checked).toBe(true)
+    companionSwitch.checked = false
+    companionSwitch.dispatchEvent(new Event('change', { bubbles: true }))
+
+    const hotToolCheckbox = host.querySelector(
+      'input[data-tool-checkbox="get_hot_articles"]',
+    ) as HTMLInputElement
+    expect(hotToolCheckbox.checked).toBe(true)
+    hotToolCheckbox.checked = false
+    hotToolCheckbox.dispatchEvent(new Event('change', { bubbles: true }))
+
+    const stepsInput = host.querySelector(
+      'input[data-role="agent-max-tool-steps"]',
+    ) as HTMLInputElement
+    stepsInput.value = '4'
+    stepsInput.dispatchEvent(new Event('input', { bubbles: true }))
+
+    const faqInput = host.querySelector(
+      'input[data-role="agent-site-faq"]',
+    ) as HTMLInputElement
+    faqInput.value = '投稿规范：原创技术文章审核通过即可公开展示。'
+    faqInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+
+    findButton(host, '保存智能体与工具配置').click()
+    await vi.waitFor(() => {
+      expect(messageMock.success).toHaveBeenCalledWith('智能体与工具配置已保存')
+    })
+
+    const saved = store.snapshot('ai')
+    expect(saved.agent.companion_enabled).toBe(false)
+    expect(saved.agent.enabled_tools).not.toContain('get_hot_articles')
+    expect(saved.agent.enabled_tools).toContain('search_articles')
+    expect(saved.agent.max_tool_steps).toBe(4)
+    expect(saved.agent.site_faq).toBe('投稿规范：原创技术文章审核通过即可公开展示。')
+    // 兄弟切片保持原样
+    expect(saved.nickname).toBe('捏捏原名')
+    expect(saved.max_concurrent_runs).toBe(25)
   })
 })
 

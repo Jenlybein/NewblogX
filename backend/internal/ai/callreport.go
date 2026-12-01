@@ -47,3 +47,9 @@ func reportCall(ctx context.Context, usage llm.CallUsage, err error, stream bool
 		Err:    err,
 	})
 }
+
+// ReportCall 允许内部编排子包（如 eino Graph Runner）把单次上游模型调用的用量与错误
+// 统一上报到 ClickHouse / 日志管道，而不重复扣减动作级每日额度。
+func ReportCall(ctx context.Context, usage llm.CallUsage, err error, stream bool) {
+	reportCall(ctx, usage, err, stream)
+}

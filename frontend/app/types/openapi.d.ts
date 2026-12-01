@@ -8550,6 +8550,15 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        "conf.AIAgentConfig": {
+            client_actions_enabled?: boolean;
+            companion_enabled?: boolean;
+            enabled_tools?: string[];
+            explore_enabled?: boolean;
+            faq_enabled?: boolean;
+            max_tool_steps?: number;
+            site_faq?: string;
+        };
         "conf.AIProfile": {
             effort?: string;
             fallback_provider_id?: string;
@@ -10187,6 +10196,11 @@ export interface components {
         "internal_site_adapter_http.SiteSectionAiRequest": {
             abstract?: string;
             /**
+             * @description Agent 是全站智能体的能力开关、只读工具白名单、最大工具步数与站点客服 FAQ（#538）。
+             *     直接落进 runtime_config_models 的 ai 段 JSON，零 DDL、热更新立即可用。
+             */
+            agent?: components["schemas"]["conf.AIAgentConfig"];
+            /**
              * @description AssistantEnabled 是「右下角 AI 助手浮窗」开关（默认 true）。
              *
              *     只管读者站右下角那个浮窗要不要出现；关掉它不影响任何后端 AI 能力
@@ -10249,6 +10263,11 @@ export interface components {
         };
         "internal_site_adapter_http.SiteSectionAiResponse": {
             abstract?: string;
+            /**
+             * @description Agent 是全站智能体的能力开关、只读工具白名单、最大工具步数与站点客服 FAQ（#538）。
+             *     直接落进 runtime_config_models 的 ai 段 JSON，零 DDL、热更新立即可用。
+             */
+            agent?: components["schemas"]["conf.AIAgentConfig"];
             /**
              * @description AssistantEnabled 是「右下角 AI 助手浮窗」开关（默认 true）。
              *

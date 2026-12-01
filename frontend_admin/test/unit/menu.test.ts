@@ -94,7 +94,7 @@ describe('后台单源路由注册表总对账（reconcileAdminRoutes）', () =>
       'group:站点配置 / 内容修改与发布 / 文章审核设置',
     ])
 
-    // 关键层级：站点配置 → AI 助手 三单组件子页，且站点基础不再持有 ai.enable（#535）
+    // 关键层级：站点配置 → AI 助手 四单组件子页，且站点基础不再持有 ai.enable（#535 / #538）
     expect(navItemByPath('/site')).toMatchObject({
       label: '站点基础',
       settingsComponent: 'SettingsSiteBasics',
@@ -113,6 +113,13 @@ describe('后台单源路由注册表总对账（reconcileAdminRoutes）', () =>
       depth: 2,
       settingsComponent: 'SettingsAiModels',
       slices: ['ai.routing'],
+    })
+    expect(navItemByPath('/site/ai/agent')).toMatchObject({
+      label: '智能体与工具',
+      parentLabel: 'AI 助手',
+      depth: 2,
+      settingsComponent: 'SettingsAiAgent',
+      slices: ['ai.agent'],
     })
     expect(navItemByPath('/site/ai/quotas')).toMatchObject({
       label: '额度与策略',

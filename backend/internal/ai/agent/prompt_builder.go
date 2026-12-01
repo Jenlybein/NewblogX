@@ -2,12 +2,16 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"regexp"
 	"sort"
 	"strings"
 
+	"github.com/cloudwego/eino/schema"
+
 	"myblogx/internal/ai"
+	"myblogx/internal/ai/agent/tools"
 )
 
 const (
@@ -72,6 +76,58 @@ type PromptBuilder struct{}
 // NewPromptBuilder 构造无状态 PromptBuilder 实例。
 func NewPromptBuilder() *PromptBuilder {
 	return &PromptBuilder{}
+}
+
+var _ CompanionPromptBuilder = (*PromptBuilder)(nil)
+
+// BuildCompanionMessages 实现 GraphRunner 的 CompanionPromptBuilder 扩展点，
+// 把 T3 的严格 KV Cache 字节稳定前缀、防注入边界与整对问答滑窗无缝接入 eino Graph 伴读分支。
+func (b *PromptBuilder) BuildCompanionMessages(
+	_ context.Context,
+	systemBase string,
+	art *tools.PublicArticle,
+	req RunRequest,
+	maxInputChars int,
+) ([]*schema.Message, error) {
+	systemPrompt := strings.TrimSpace(systemBase)
+	if systemPrompt == "" {
+		systemPrompt = DefaultArticleCompanionSystemPrompt("", "")
+	} else if !strings.Contains(systemPrompt, "<article_context>") {
+		systemPrompt = systemPrompt + "\n\n" + articleAntiInjectionRule
+	}
+
+	var pub *PublicArticle
+	if art != nil {
+		pub = &PublicArticle{
+			ID:       art.ID,
+			Title:    art.Title,
+			Abstract: art.Abstract,
+			Content:  art.Content,
+			Author:   art.AuthorName,
+			Tags:     art.Tags,
+		}
+	}
+	built := b.Build(PromptInput{
+		SystemPrompt:       systemPrompt,
+		ReferenceBlock:     FormatArticleContextBlock(pub, DefaultMaxArticleContentRunes),
+		Messages:           req.Messages,
+		SelectedText:       req.PageContext.SelectedText,
+		IntentHint:         req.IntentHint,
+		HistoryMaxRunes:    maxInputChars,
+		MaxHistoryMessages: maxHistoryMessages,
+	})
+
+	out := make([]*schema.Message, 0, len(built.Messages))
+	for _, msg := range built.Messages {
+		role := schema.RoleType(strings.ToLower(strings.TrimSpace(msg.Role)))
+		switch role {
+		case schema.System, schema.User, schema.Assistant, schema.Tool:
+		default:
+			role = schema.User
+		}
+		out = append(out, &schema.Message{Role: role, Content: msg.Content})
+	}
+	return out, nil
 }
 
 // DefaultArticleCompanionSystemPrompt 生成阅读页伴读场景的静态系统提示词。

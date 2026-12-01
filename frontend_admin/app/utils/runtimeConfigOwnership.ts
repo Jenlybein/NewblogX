@@ -244,7 +244,7 @@ export const RUNTIME_CONFIG_SLICES = {
     resync: 'response',
   },
 
-  // ── ai 段（三片：基础与外观 / 模型与路由 / 额度与策略；scene_skills 只读展示原样往返） ──
+  // ── ai 段（四片：基础与外观 / 模型与路由 / 智能体与工具 / 额度与策略；scene_skills 只读展示原样往返） ──
   'ai.basics': {
     section: 'ai',
     mode: 'fields',
@@ -254,6 +254,11 @@ export const RUNTIME_CONFIG_SLICES = {
     section: 'ai',
     mode: 'fields',
     fields: ['profiles', 'scene_routes'],
+  },
+  'ai.agent': {
+    section: 'ai',
+    mode: 'fields',
+    fields: ['agent'],
   },
   'ai.quotas': {
     section: 'ai',

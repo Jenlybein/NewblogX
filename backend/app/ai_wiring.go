@@ -12,6 +12,7 @@ import (
 	aimysql "myblogx/internal/ai/adapter/mysql"
 	airedis "myblogx/internal/ai/adapter/redis"
 	"myblogx/internal/ai/agent"
+	"myblogx/internal/ai/agent/tools"
 	aiapp "myblogx/internal/ai/app"
 	"myblogx/internal/ai/domain"
 	"myblogx/internal/apperr"
@@ -78,21 +79,23 @@ func WireAI(infra *Infra, lc *Lifecycle) *aihttp.Handler {
 		// 额度在此归一化（越界值回落到默认值）：出站口每调用一次都要用
 		// 它做判定，不该让一个手改的负数变成"全站 AI 立刻不可用"。
 		cfg.DailyLimits = infra.Effective.AIDailyLimits()
+		cfg.Agent = infra.Effective.AIAgent()
 		return cfg
 	}
 
 	skillReader := sceneSkillCatalog{catalog: infra.Skills}
+	searcher := &aiSearcher{
+		counters: searchredis.NewCounters(redisOptions),
+		esClient: infra.ESClient,
+		index:    infra.Config.ES.Index,
+		// AI 搜索复用 type 1，因此同样受「显示非管理员发布文章」开关约束。
+		onlyAdminAuthors: onlyAdminAuthors(infra.Effective),
+	}
 	svc := aiapp.New(
 		aimysql.New(infra.DB),
 		catalog,
 		catalog, // 同一个适配器同时实现候选读取与标签标题
-		&aiSearcher{
-			counters: searchredis.NewCounters(redisOptions),
-			esClient: infra.ESClient,
-			index:    infra.Config.ES.Index,
-			// AI 搜索复用 type 1，因此同样受「显示非管理员发布文章」开关约束。
-			onlyAdminAuthors: onlyAdminAuthors(infra.Effective),
-		},
+		searcher,
 		aiConfLoader,
 		infra.Logger,
 	).WithRawLogger(infra.Logger).
@@ -120,9 +123,27 @@ func WireAI(infra *Infra, lc *Lifecycle) *aihttp.Handler {
 			},
 		},
 	)
+
+	toolkit := tools.NewToolkit(buildAgentReadPorts(infra, searcher, catalog), 0)
+	var agentRunner agent.Runner
+	graphRunner, err := agent.NewGraphRunner(agent.GraphRunnerOptions{
+		ModelFactory:    llm.SharedFactory(),
+		Toolkit:         toolkit,
+		SceneSkills:     skillReader,
+		CompanionPrompt: agent.NewPromptBuilder(),
+	})
+	if err != nil {
+		if infra.Logger != nil {
+			infra.Logger.Errorf("初始化智能体 eino Graph 失败，回落直答执行器: %v", err)
+		}
+		agentRunner = agent.NewDirectRunner(skillReader).WithArticleReader(articleLoader)
+	} else {
+		agentRunner = graphRunner
+	}
+
 	runManager := agent.NewRunManager(agent.ManagerOptions{
 		Store:         runStore,
-		Runner:        agent.NewDirectRunner(skillReader).WithArticleReader(articleLoader),
+		Runner:        agentRunner,
 		ArticleReader: articleLoader,
 		AIConfig:      aiConfLoader,
 		MaxConcurrent: infra.Effective.AIMaxConcurrentRunsFunc(),

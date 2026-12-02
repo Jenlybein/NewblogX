@@ -177,6 +177,25 @@ function handleDismissActionCard(messageId: string, actionId: string) {
   panel.dismissActionCard?.(messageId, actionId);
 }
 
+function effectiveMessageArticleId(index: number): string {
+  const msg = messages.value[index];
+  if (!msg) return "";
+  if (msg.articleId?.trim()) return msg.articleId.trim();
+  if (msg.role === "assistant" && index > 0 && messages.value[index - 1]?.role === "user") {
+    return messages.value[index - 1]?.articleId?.trim() || "";
+  }
+  return "";
+}
+
+function articleDividerLabel(index: number): string {
+  const msg = messages.value[index];
+  const currentId = msg?.articleId?.trim() || "";
+  if (!currentId) return "";
+  const prevId = index > 0 ? effectiveMessageArticleId(index - 1) : "";
+  if (currentId === prevId) return "";
+  return `正在阅读：《${msg?.articleTitle?.trim() || currentId}》`;
+}
+
 const assistantName = computed(() => brandAiName(props.aiInfo?.nickname));
 const assistantTagline = computed(
   () => props.aiInfo?.abstract || "问文章、问写法、问站内内容都可以；回答支持 Markdown。",
@@ -333,7 +352,7 @@ onBeforeUnmount(() => {
             :disabled="!messages.length && !pending"
             @click="clear()"
           >
-            清空对话
+            新对话
           </button>
           <button type="button" class="jelly-panel__close" aria-label="关闭 AI 面板" @click="closePanel()">
             ×
@@ -343,16 +362,18 @@ onBeforeUnmount(() => {
 
       <div ref="threadRef" class="jelly-panel__thread" role="log" aria-live="polite">
         <template v-if="messages.length">
-          <article
-            v-for="message in messages"
-            :key="message.id"
-            class="jelly-panel__message"
-            :class="{
-              'jelly-panel__message--user': message.role === 'user',
-              'jelly-panel__message--assistant': message.role === 'assistant',
-              'jelly-panel__message--error': message.errorKind,
-            }"
-          >
+          <template v-for="(message, index) in messages" :key="message.id">
+            <div v-if="articleDividerLabel(index)" class="jelly-panel__article-divider" role="separator">
+              <span class="jelly-panel__article-divider-text">{{ articleDividerLabel(index) }}</span>
+            </div>
+            <article
+              class="jelly-panel__message"
+              :class="{
+                'jelly-panel__message--user': message.role === 'user',
+                'jelly-panel__message--assistant': message.role === 'assistant',
+                'jelly-panel__message--error': message.errorKind,
+              }"
+            >
             <div v-if="message.role === 'user'" class="jelly-panel__bubble jelly-panel__bubble--user">
               {{ message.content }}
             </div>
@@ -438,6 +459,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </article>
+          </template>
         </template>
 
         <div v-else-if="showEmptyState" class="jelly-panel__empty">
@@ -570,8 +592,9 @@ onBeforeUnmount(() => {
 /* 颜色只用语义 token（check:design-tokens 会卡住裸色值）；圆角按阶梯取值（浮层 28）。 */
 .jelly-panel {
   position: fixed;
-  /* 低于角色(#40)：打开时捏捏仍是面板右下角的可见把手。 */
-  z-index: 39;
+  /* 严格高于 SimulatorMask(2147483641) 与文章栏侧边页签(60)：虚拟光标遮罩显示时，
+     用户仍可随时点击「停止回答」与「确认执行」，且在 800px 窄文章页不被「文章栏」页签遮挡。 */
+  z-index: 2147483645;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -720,6 +743,31 @@ onBeforeUnmount(() => {
   .jelly-panel__thread::-webkit-scrollbar-thumb:hover {
     background: var(--color-ink-faint);
   }
+}
+
+.jelly-panel__article-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+  color: var(--color-ink-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.jelly-panel__article-divider::before,
+.jelly-panel__article-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--color-line);
+}
+
+.jelly-panel__article-divider-text {
+  max-width: 78%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .jelly-panel__message {
@@ -1229,6 +1277,12 @@ onBeforeUnmount(() => {
 
 :deep(.jelly-panel__markdown pre) {
   overflow-x: auto;
+}
+
+@media (max-width: 860px) {
+  .jelly-panel:not(.jelly-panel--mobile) {
+    max-width: calc(100vw - 24px);
+  }
 }
 
 @media (max-width: 640px) {

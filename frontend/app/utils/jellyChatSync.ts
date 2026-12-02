@@ -14,6 +14,7 @@ export const JELLY_CHAT_CHANNEL_NAME = "jelly:chat";
 export const JELLY_MAX_MESSAGES_PER_SCOPE = 20;
 export const JELLY_MAX_ARTICLE_SCOPES = 15;
 export const JELLY_RUN_TTL_MS = 5 * 60 * 1000;
+export const JELLY_SESSION_IDLE_RESET_MS = 3 * 60 * 60 * 1000;
 export const JELLY_TAB_HEARTBEAT_TTL_MS = 12_000;
 export const JELLY_TAB_HEARTBEAT_INTERVAL_MS = 4_000;
 export const JELLY_PERSIST_THROTTLE_MS = 800;
@@ -55,6 +56,10 @@ export interface JellyPersistedMessage {
   retryPrompt?: string;
   /** 挂载在该条助手消息下的写操作确认卡片（持久化并跨标签页同步状态）。 */
   actions?: JellyActionCard[];
+  /** 发送/生成该条消息时读者所在的文章 ID（用于统一会话跨篇来源标记与阅读分隔线）。 */
+  articleId?: string;
+  /** 发送/生成该条消息时读者所在的文章标题。 */
+  articleTitle?: string;
 }
 
 export interface JellyActiveRunState {
@@ -71,6 +76,7 @@ export interface JellyActiveRunState {
 export interface JellyChatBucket {
   rev: number;
   updatedAt: number;
+  lastActivityAt?: number;
   messages: JellyPersistedMessage[];
   activeRun: JellyActiveRunState | null;
   executedActionIds: string[];
@@ -172,6 +178,7 @@ export function createEmptyJellyBucket(rev = 0): JellyChatBucket {
   return {
     rev,
     updatedAt: 0,
+    lastActivityAt: 0,
     messages: [],
     activeRun: null,
     executedActionIds: [],
@@ -332,6 +339,16 @@ export function readJellyChatBucket(
             } else {
               delete copy.actions;
             }
+            if (typeof item.articleId === "string" && item.articleId.trim()) {
+              copy.articleId = item.articleId.trim();
+            } else {
+              delete copy.articleId;
+            }
+            if (typeof item.articleTitle === "string" && item.articleTitle.trim()) {
+              copy.articleTitle = item.articleTitle.trim();
+            } else {
+              delete copy.articleTitle;
+            }
             return copy;
           })
       : [];
@@ -359,9 +376,16 @@ export function readJellyChatBucket(
       ? parsed.executedActionIds.filter((id): id is string => typeof id === "string").slice(-100)
       : [];
 
+    const updatedAt = typeof parsed.updatedAt === "number" && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0;
+    const lastActivityAt =
+      typeof parsed.lastActivityAt === "number" && Number.isFinite(parsed.lastActivityAt)
+        ? parsed.lastActivityAt
+        : updatedAt;
+
     return {
       rev: typeof parsed.rev === "number" && Number.isFinite(parsed.rev) ? parsed.rev : 0,
-      updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : 0,
+      updatedAt,
+      lastActivityAt,
       messages,
       activeRun,
       executedActionIds,
@@ -379,10 +403,18 @@ export function writeJellyChatBucket(
   nowMs = Date.now(),
 ): JellyChatBucket {
   const normalizedScope = normalizeJellyScope(scope);
+  const trimmedMessages = trimMessagesToCap(bucket.messages);
+  const lastActivityAt =
+    typeof bucket.lastActivityAt === "number" && Number.isFinite(bucket.lastActivityAt)
+      ? bucket.lastActivityAt
+      : trimmedMessages.length > 0
+        ? nowMs
+        : 0;
   const next: JellyChatBucket = {
     rev: bucket.rev,
     updatedAt: nowMs,
-    messages: trimMessagesToCap(bucket.messages),
+    lastActivityAt,
+    messages: trimmedMessages,
     activeRun: bucket.activeRun ? { ...bucket.activeRun } : null,
     executedActionIds: bucket.executedActionIds.slice(-100),
   };
@@ -443,6 +475,47 @@ export function isRemoteRunLockFresh(activeRun: JellyActiveRunState | null, curr
 export function isRunWindowExpired(activeRun: JellyActiveRunState | null, nowMs = Date.now()): boolean {
   if (!activeRun || !activeRun.startedAt) return false;
   return nowMs - activeRun.startedAt > JELLY_RUN_TTL_MS;
+}
+
+/** 仅在无进行中 run、存在历史消息且距上次活跃达到 3 小时时判定静默超期，触发自动新会话。 */
+export function isJellySessionIdleExpired(
+  bucket: Pick<JellyChatBucket, "activeRun" | "messages" | "lastActivityAt" | "updatedAt">,
+  nowMs = Date.now(),
+): boolean {
+  if (bucket.activeRun || bucket.messages.length === 0) return false;
+  const lastActive = bucket.lastActivityAt || bucket.updatedAt || 0;
+  return nowMs - lastActive >= JELLY_SESSION_IDLE_RESET_MS;
+}
+
+/**
+ * 组装跨文章统一会话的对话历史：
+ *   - 保留全部有效近期消息（绝不因切换文章丢弃历史，便于跨篇对比与追问）；
+ *   - 仅对来自其它文章（`msg.articleId && msg.articleId !== currentArticleId`）的历史 user 消息
+ *     前置 `[当时阅读：《${msg.articleTitle || msg.articleId}》] ` 来源标记。
+ */
+export function formatCrossArticleConversationHistory(
+  messages: readonly JellyPersistedMessage[],
+  currentArticleId?: string,
+): Array<{ role: "user" | "assistant"; content: string }> {
+  const activeArticleId = String(currentArticleId ?? "").trim();
+  const out: Array<{ role: "user" | "assistant"; content: string }> = [];
+  for (const msg of messages) {
+    if (msg.streaming || msg.expired || !msg.content.trim()) continue;
+    const msgArticleId = String(msg.articleId ?? "").trim();
+    if (msg.role === "user" && msgArticleId && msgArticleId !== activeArticleId) {
+      const label = String(msg.articleTitle ?? "").trim() || msgArticleId;
+      out.push({
+        role: "user",
+        content: `[当时阅读：《${label}》] ${msg.content}`,
+      });
+      continue;
+    }
+    out.push({
+      role: msg.role,
+      content: msg.content,
+    });
+  }
+  return out;
 }
 
 /** 按 Redis Stream ID (`<ms>-<seq>`) 数值序比较两条游标，与后端 CompareStreamCursor 同口径。 */

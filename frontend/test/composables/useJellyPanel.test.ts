@@ -28,6 +28,7 @@ import {
   JELLY_MAX_ARTICLE_SCOPES,
   JELLY_MAX_MESSAGES_PER_SCOPE,
   JELLY_RUN_TTL_MS,
+  JELLY_SESSION_IDLE_RESET_MS,
   createMemoryJellySyncBus,
   jellyChatBucketKey,
   readJellyChatBucket,
@@ -587,40 +588,140 @@ describe("useJellyPanel · 多标签页 BroadcastChannel 实时同步与并发�
   });
 });
 
-describe("useJellyPanel · 账号/作用域分桶隔离与 LRU 淘汰", () => {
-  it("按「用户 + 作用域」隔离：切文章 / 切账号 / 退出登录立即隔离，不串话", async () => {
+describe("useJellyPanel · 账号隔离、统一单会话与 3 小时自动新会话", () => {
+  it("同账号全站与文章页共用统一 global 会话不断流，切账号/退出登录立即隔离", async () => {
     const storage = memoryStorage();
     const userId = ref("user-1");
     const scope = ref<JellyScopeInfo>({ scope: "global" });
+    const readerContext = createJellyReaderContext();
+    const ctrl = controllableAgentApi();
 
-    const { panel, dispose } = harness({ storage, userId, scope });
+    const { panel, dispose } = harness({ storage, userId, scope, readerContext, agentApi: ctrl.api });
 
-    await panel.send("全站问题");
-    expect(panel.messages.value).toHaveLength(2);
+    // 1. 首页发问期间直接跳转到文章 101：绝不切分桶、绝不断流！
+    const sending = panel.send("全站问题");
+    await flushPromises();
+    ctrl.emitDelta("正在处理…", "1-1");
+    await nextTick();
 
-    // 切到文章 101 作用域：空会话，不带入全站历史。
+    readerContext.setActiveArticle("101", "Go 调度器原理");
     scope.value = { scope: "article:101", articleId: "101" };
     await nextTick();
-    expect(panel.messages.value).toHaveLength(0);
-    await panel.send("文章 101 问题");
-    expect(panel.messages.value).toHaveLength(2);
 
-    // 切回全站：恢复全站历史。
+    // 活跃 SSE 流完好无损，页面感知已动态切到文章 101
+    expect(ctrl.streamCalls[0]?.signal?.aborted).toBe(false);
+    expect(panel.isArticleScope.value).toBe(true);
+    expect(panel.currentArticleId.value).toBe("101");
+    expect(panel.currentArticleTitle.value).toBe("Go 调度器原理");
+
+    ctrl.emitDelta("已答完", "1-2");
+    ctrl.emitDone("1-3");
+    await sending;
+    await flushPromises();
+
+    expect(panel.messages.value).toHaveLength(2);
+    expect(panel.messages.value[1]?.content).toBe("正在处理…已答完");
+
+    // 2. 在文章 101 继续提问：保留首页历史，且用户消息打上文章 101 元数据
+    const sending2 = panel.send("这篇文章讲什么？");
+    await flushPromises();
+    ctrl.emitDelta("文章 101 讲 GMP。", "2-1");
+    ctrl.emitDone("2-2");
+    await sending2;
+    await flushPromises();
+
+    expect(panel.messages.value).toHaveLength(4);
+    expect(panel.messages.value[2]).toMatchObject({
+      role: "user",
+      content: "这篇文章讲什么？",
+      articleId: "101",
+      articleTitle: "Go 调度器原理",
+    });
+
+    // 3. 切回全站：仍保留统一会话全部 4 条消息
     scope.value = { scope: "global" };
     await nextTick();
-    expect(panel.messages.value[0]?.content).toBe("全站问题");
+    expect(panel.isArticleScope.value).toBe(false);
+    expect(panel.messages.value).toHaveLength(4);
 
-    // 切换账号到 user-2：立即隔离。
+    // 4. 切换账号到 user-2：立即隔离
     userId.value = "user-2";
     await nextTick();
     expect(panel.messages.value).toHaveLength(0);
 
-    // 退出登录：内存清空。
+    // 5. 退出登录：内存清空
     userId.value = "";
     await nextTick();
     expect(panel.messages.value).toHaveLength(0);
 
     dispose();
+  });
+
+  it("静默满 3 小时后打开面板或发送前自动开启新会话并同步其它标签页；有进行中 run 时绝不重置", async () => {
+    const storage = memoryStorage();
+    const bus = createMemoryJellySyncBus();
+    let clock = 1_700_000_000_000;
+    const ctrlA = controllableAgentApi();
+
+    const tabA = harness({
+      storage,
+      syncTransport: bus.createTabTransport(),
+      agentApi: ctrlA.api,
+      tabId: "tab-idle-a",
+      now: () => clock,
+    });
+    const tabB = harness({
+      storage,
+      syncTransport: bus.createTabTransport(),
+      agentApi: controllableAgentApi().api,
+      tabId: "tab-idle-b",
+      now: () => clock,
+    });
+
+    const p1 = tabA.panel.send("三小时前的问题");
+    await flushPromises();
+    ctrlA.emitDelta("三小时前的回答");
+    ctrlA.emitDone();
+    await p1;
+    await flushPromises();
+
+    expect(tabA.panel.messages.value).toHaveLength(2);
+    expect(tabB.panel.messages.value).toHaveLength(2);
+
+    // 推进 3 小时后重新打开面板 -> 自动清空旧会话并广播给 tabB
+    tabA.panel.closePanel();
+    await nextTick();
+    clock += JELLY_SESSION_IDLE_RESET_MS;
+    tabA.panel.openPanel();
+    await nextTick();
+
+    expect(tabA.panel.messages.value).toHaveLength(0);
+    expect(tabB.panel.messages.value).toHaveLength(0);
+
+    // 再发一轮并在流进行中推进超过 3 小时 -> activeRun 活跃期间绝不自动重置
+    const p2 = tabA.panel.send("长任务");
+    await flushPromises();
+    ctrlA.emitDelta("前半段");
+    tabA.panel.closePanel();
+    clock += JELLY_SESSION_IDLE_RESET_MS + 60_000;
+    tabA.panel.openPanel();
+    await nextTick();
+    expect(tabA.panel.messages.value).toHaveLength(2);
+    expect(tabA.panel.pending.value).toBe(true);
+
+    ctrlA.emitDone();
+    await p2;
+
+    // 完成后再推进 3 小时直接 send() -> 发送前自动清空旧历史，不把 3 小时前对话带进新 run
+    clock += JELLY_SESSION_IDLE_RESET_MS;
+    const p3 = tabA.panel.send("全新话题");
+    await flushPromises();
+    expect(ctrlA.createCalls.at(-1)?.messages).toEqual([{ role: "user", content: "全新话题" }]);
+    ctrlA.emitDone();
+    await p3;
+
+    tabA.dispose();
+    tabB.dispose();
   });
 
   it("单分桶最多保留 20 条消息，文章分桶 LRU 最多保留 15 篇", () => {
@@ -763,7 +864,7 @@ describe("useJellyPanel：T3 阅读页上下文伴读、划词引用与文章分
 
     expect(ctrl.createCalls).toHaveLength(1);
     const call = ctrl.createCalls[0]!;
-    expect(call.scope).toBe("article:375326834096607232");
+    expect(call.scope).toBe("global");
     expect(call.intent_hint).toBe("article_summary");
     expect(call.page_context).toEqual({
       kind: "article",
@@ -809,10 +910,11 @@ describe("useJellyPanel：T3 阅读页上下文伴读、划词引用与文章分
     dispose();
   });
 
-  it("从文章 A 切换到文章 B 时自动隔离本地会话分桶并清空残留划词", async () => {
+  it("从文章 A 切换到文章 B 时保留统一会话历史、清空残留划词，并在发往后端的历史中为文章 A 提问自动打上来源标记", async () => {
     const ctrl = controllableAgentApi();
     const store = memoryStorage();
     const readerContext = createJellyReaderContext();
+    readerContext.setActiveArticle("A", "第一篇：Go 调度器");
     const scopeRef = ref<JellyScopeInfo>({ scope: "article:A", articleId: "A" });
     const { panel, dispose } = harness({
       agentApi: ctrl.api,
@@ -837,28 +939,41 @@ describe("useJellyPanel：T3 阅读页上下文伴读、划词引用与文章分
     await nextTick();
     expect(panel.selectedText.value).toBe("尚未发送的文章 A 摘录");
 
+    readerContext.setActiveArticle("B", "第二篇：Rust 异步");
     scopeRef.value = { scope: "article:B", articleId: "B" };
     await nextTick();
 
-    // 文章 B 应为干净的新分桶，且残留划词已清空
-    expect(panel.messages.value).toHaveLength(0);
+    // 统一会话保留文章 A 的历史（便于跨篇对比），但残留划词已清空
+    expect(panel.messages.value).toHaveLength(2);
     expect(panel.selectedText.value).toBe("");
 
-    const sendB = panel.send("文章 B 的问题");
+    const sendB = panel.send("对比两篇文章的调度思路");
     await flushPromises();
-    ctrl.emitDelta("文章 B 的回答");
+
+    expect(ctrl.createCalls[1]?.page_context).toEqual({
+      kind: "article",
+      article_id: "B",
+    });
+    expect(ctrl.createCalls[1]?.messages).toEqual([
+      { role: "user", content: "[当时阅读：《第一篇：Go 调度器》] 文章 A 的问题" },
+      { role: "assistant", content: "文章 A 的回答" },
+      { role: "user", content: "对比两篇文章的调度思路" },
+    ]);
+
+    ctrl.emitDelta("文章 B 的对比回答");
     ctrl.emitDone();
     await sendB;
     await flushPromises();
 
-    expect(readJellyChatBucket(store, "user-1", "article:A").messages.map((m) => m.content)).toEqual([
+    const persisted = readJellyChatBucket(store, "user-1", "global");
+    expect(persisted.messages.map((m) => m.content)).toEqual([
       "文章 A 的问题",
       "文章 A 的回答",
+      "对比两篇文章的调度思路",
+      "文章 B 的对比回答",
     ]);
-    expect(readJellyChatBucket(store, "user-1", "article:B").messages.map((m) => m.content)).toEqual([
-      "文章 B 的问题",
-      "文章 B 的回答",
-    ]);
+    expect(persisted.messages[0]).toMatchObject({ articleId: "A", articleTitle: "第一篇：Go 调度器" });
+    expect(persisted.messages[2]).toMatchObject({ articleId: "B", articleTitle: "第二篇：Rust 异步" });
     dispose();
   });
 
@@ -1184,6 +1299,8 @@ describe("useJellyPanel · 页面 DOM 操控开关、懒加载与挂起恢复闭
     click: ReturnType<typeof vi.fn>;
     input: ReturnType<typeof vi.fn>;
     scroll: ReturnType<typeof vi.fn>;
+    showMask: ReturnType<typeof vi.fn>;
+    hideMask: ReturnType<typeof vi.fn>;
     cleanup: ReturnType<typeof vi.fn>;
     dispose: ReturnType<typeof vi.fn>;
   } {
@@ -1214,6 +1331,8 @@ describe("useJellyPanel · 页面 DOM 操控开关、懒加载与挂起恢复闭
         message: "已向下滚动",
         snapshot: { ...baseSnapshot, snapshot_id: "snap-after-scroll" },
       })),
+      showMask: vi.fn(async () => undefined),
+      hideMask: vi.fn(async () => undefined),
       cleanup: vi.fn(async () => undefined),
       dispose: vi.fn(),
     };
@@ -1271,10 +1390,11 @@ describe("useJellyPanel · 页面 DOM 操控开关、懒加载与挂起恢复闭
 
     expect(loadDomController).toHaveBeenCalledTimes(1);
     expect(domCtrl.observe).toHaveBeenCalledWith("full");
+    expect(domCtrl.showMask).toHaveBeenCalledTimes(1);
     expect(ctrlApi.createCalls[0]?.dom_mode).toBe(true);
     expect(ctrlApi.createCalls[0]?.dom_snapshot?.snapshot_id).toBe("snap-1");
 
-    // 1. 收到 confirm=false 的只读点击：自动执行并回传 /tool-result
+    // 1. 收到 confirm=false 的只读点击：自动执行（保持展示虚拟光标遮罩）并回传 /tool-result
     ctrlApi.emitDomToolCall({
       call_id: "call-auto-1",
       tool: "dom_click",
@@ -1285,6 +1405,8 @@ describe("useJellyPanel · 页面 DOM 操控开关、懒加载与挂起恢复闭
     });
     await flushPromises();
 
+    expect(domCtrl.showMask).toHaveBeenCalledTimes(2);
+    expect(domCtrl.hideMask).not.toHaveBeenCalled();
     expect(domCtrl.click).toHaveBeenCalledWith(0, "full", "snap-1");
     expect(ctrlApi.toolResultCalls).toHaveLength(1);
     expect(ctrlApi.toolResultCalls[0]).toMatchObject({
@@ -1299,7 +1421,7 @@ describe("useJellyPanel · 页面 DOM 操控开关、懒加载与挂起恢复闭
       },
     });
 
-    // 2. 收到 confirm=true 的高危写点击：绝不自动点击，必须先生成确认卡片
+    // 2. 收到 confirm=true 的高危写点击：立即收起虚拟光标遮罩，绝不自动点击，必须先生成确认卡片
     ctrlApi.emitDomToolCall({
       call_id: "call-confirm-1",
       tool: "dom_click",
@@ -1310,6 +1432,7 @@ describe("useJellyPanel · 页面 DOM 操控开关、懒加载与挂起恢复闭
     });
     await flushPromises();
 
+    expect(domCtrl.hideMask).toHaveBeenCalledTimes(1);
     expect(domCtrl.click).toHaveBeenCalledTimes(1);
     const assistantMsg = h.panel.messages.value.find((m) => m.role === "assistant")!;
     expect(assistantMsg.actions).toHaveLength(1);
@@ -1320,9 +1443,10 @@ describe("useJellyPanel · 页面 DOM 操控开关、懒加载与挂起恢复闭
       status: "pending",
     });
 
-    // 用户点击「确认执行」→ 触发点击并回传 /tool-result
+    // 用户点击「确认执行」→ 重新展示虚拟光标遮罩、触发点击并回传 /tool-result
     await h.panel.confirmActionCard(assistantMsg.id, "call-confirm-1");
     await flushPromises();
+    expect(domCtrl.showMask).toHaveBeenCalledTimes(3);
     expect(domCtrl.click).toHaveBeenCalledWith(1, "full", "snap-after-click-0");
     expect(ctrlApi.toolResultCalls).toHaveLength(2);
     expect(ctrlApi.toolResultCalls[1]?.input).toMatchObject({
@@ -1335,7 +1459,7 @@ describe("useJellyPanel · 页面 DOM 操控开关、懒加载与挂起恢复闭
     });
     expect(assistantMsg.actions![0]?.status).toBe("confirmed");
 
-    // 3. 再收到一个 confirm=true 卡片，用户点「取消」→ 不点击，回传 ok=false 唤醒后端
+    // 3. 再收到一个 confirm=true 卡片，用户点「取消」→ 收起遮罩、不点击，回传 ok=false 唤醒后端
     ctrlApi.emitDomToolCall({
       call_id: "call-cancel-1",
       tool: "dom_click",
@@ -1345,6 +1469,7 @@ describe("useJellyPanel · 页面 DOM 操控开关、懒加载与挂起恢复闭
       params: { index: 1, risk: "high", target_label: "删除" },
     });
     await flushPromises();
+    expect(domCtrl.hideMask).toHaveBeenCalledTimes(2);
     h.panel.dismissActionCard(assistantMsg.id, "call-cancel-1");
     await flushPromises();
 
@@ -1361,6 +1486,7 @@ describe("useJellyPanel · 页面 DOM 操控开关、懒加载与挂起恢复闭
     await sendPromise;
     await flushPromises();
 
+    expect(domCtrl.hideMask.mock.calls.length).toBeGreaterThanOrEqual(3);
     expect(domCtrl.cleanup).toHaveBeenCalled();
     h.dispose();
   });

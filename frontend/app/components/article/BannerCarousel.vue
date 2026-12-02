@@ -6,6 +6,7 @@ import {
   IconPlayerPause,
   IconPlayerPlay,
 } from "@tabler/icons-vue";
+import { useNuxtApp } from "#imports";
 import ProfileEmptyState from "~/components/profile/ProfileEmptyState.vue";
 import { useMotionPreference } from "~/composables/useMotionPreference";
 import type { BannerItem } from "~/types/api";
@@ -226,10 +227,22 @@ function onVisibilityChange() {
   }
 }
 
+function isSsrOrHydrating(): boolean {
+  if (import.meta.server) return true;
+  try {
+    return Boolean(useNuxtApp().isHydrating);
+  } catch {
+    return false;
+  }
+}
+
+const hydrated = ref(!isSsrOrHydrating());
+const effectiveReducedMotion = computed(() => hydrated.value && prefersReducedMotion.value);
+
 /** 播放/暂停按钮的文案随状态变化；减少动态下说明"自动轮播已按系统偏好关闭"。 */
-const playbackDisabled = computed(() => prefersReducedMotion.value);
+const playbackDisabled = computed(() => effectiveReducedMotion.value);
 const playbackLabel = computed(() => {
-  if (prefersReducedMotion.value) return "已按系统偏好关闭自动轮播";
+  if (effectiveReducedMotion.value) return "已按系统偏好关闭自动轮播";
   return userPaused.value ? "继续轮播" : "暂停轮播";
 });
 
@@ -331,6 +344,7 @@ watch(bannersFingerprint, () => {
 });
 
 onMounted(() => {
+  hydrated.value = true;
   // 水合安全：`userPaused` 初始恒为 true（SSR 与客户端首帧一致，按钮文案不会跳变），
   // 客户端的默认播放在这里再打开；「减少动态」下保持暂停，由读者显式点「继续轮播」。
   // 此时 `prefersReducedMotion` 已经由 useMotionPreference 在客户端读到了真实值。

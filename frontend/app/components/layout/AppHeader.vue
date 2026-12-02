@@ -23,6 +23,7 @@ import { useScrollChrome } from "~/composables/useScrollChrome";
 import { useWriteEntry } from "~/composables/useWriteEntry";
 import { useAuthStore } from "~/stores/auth";
 import { useMessageStore } from "~/stores/message";
+import { useSiteStore } from "~/stores/site";
 import { useUiStore } from "~/stores/ui";
 import { BRAND } from "~/utils/brand";
 import {
@@ -35,16 +36,18 @@ import {
 } from "~/utils/chrome";
 import { messageCenterNavItems, shouldShowUnreadCount } from "~/utils/messageCenter";
 import { headerNavIcon } from "~/utils/navIcon";
+import { articleWritePolicy, writeEntryVisible } from "~/utils/writePolicy";
 
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
 const uiStore = useUiStore();
+const siteStore = useSiteStore();
 const messageStore = useMessageStore();
 const { openWriteEntry } = useWriteEntry();
 // 站点「发布与展示」开关：发布关闭时「写文章」入口不出现（ADR-0015 决策 2）。
 // 服务端判定仍是唯一边界，这里只保证界面不说谎。
-const { entryVisible } = useArticleWritePolicy();
+const { entryVisible: rawEntryVisible, isAdmin } = useArticleWritePolicy();
 
 const searchKeyword = ref("");
 const menuOpen = ref(false);
@@ -63,6 +66,11 @@ function isSsrOrHydrating(): boolean {
 
 const authHydrated = ref(!isSsrOrHydrating());
 const headerLoggedIn = computed(() => authHydrated.value && authStore.isLoggedIn);
+// 管理员在「关闭发布」下的豁免可见同样依赖客户端登录态，水合首帧须按匿名口径（isAdmin=false）对齐 SSR。
+const entryVisible = computed(() => {
+  if (authHydrated.value || !isAdmin.value) return rawEntryVisible.value;
+  return writeEntryVisible(articleWritePolicy(siteStore.runtimeConfig, { isAdmin: false }));
+});
 
 // 面板状态外移到 composable：200ms 宽限 + 透明桥接带（页头已撞 800 行上限）。
 const panel = useHeaderMessagesPanel();

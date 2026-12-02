@@ -8,6 +8,11 @@ export interface JellySelectedSnippet {
   seq: number;
 }
 
+export interface JellyActiveArticleMeta {
+  articleId: string;
+  title: string;
+}
+
 export interface JellyHeadingTarget {
   headingId?: string;
   headingText?: string;
@@ -21,12 +26,33 @@ export type JellyScrollHeadingHandler = (target: JellyHeadingTarget) => boolean;
  * `/article/[id].vue` 渲染在 `<NuxtLayout>` 内，`<JellyAiPanel />` 挂在 `app.vue` 根壳层外；
  * 两者通过应用根层 provide/inject 共享本桥接：
  *   1. 划选文章正文/代码/公式点击「问捏捏」后，仅传递 `articleId` 与划选文本片段；
- *   2. 收到 `scroll_to_heading` 前端动作后，经本桥接调用阅读页 ShadowRoot 暴露的滚章节并高亮方法。
+ *   2. 收到 `scroll_to_heading` 前端动作后，经本桥接调用阅读页 ShadowRoot 暴露的滚章节并高亮方法；
+ *   3. 同步当前正在阅读的文章 ID 与标题，供统一会话跨篇来源标记与分隔线使用。
  */
 export function createJellyReaderContext() {
   const pendingSelection = ref<JellySelectedSnippet | null>(null);
+  const activeArticle = ref<JellyActiveArticleMeta | null>(null);
   let seq = 0;
   let activeScroller: { articleId: string; handler: JellyScrollHeadingHandler } | null = null;
+
+  function setActiveArticle(articleId: string, title = "") {
+    const normalizedId = String(articleId || "").trim();
+    if (!normalizedId) {
+      activeArticle.value = null;
+      return;
+    }
+    activeArticle.value = {
+      articleId: normalizedId,
+      title: String(title || "").trim(),
+    };
+  }
+
+  function clearActiveArticle(expectedArticleId?: string) {
+    const expected = String(expectedArticleId || "").trim();
+    if (!expected || activeArticle.value?.articleId === expected) {
+      activeArticle.value = null;
+    }
+  }
 
   function setSelection(articleId: string, rawText: string): boolean {
     const normalizedArticleId = String(articleId || "").trim();
@@ -68,6 +94,9 @@ export function createJellyReaderContext() {
 
   return {
     pendingSelection,
+    activeArticle,
+    setActiveArticle,
+    clearActiveArticle,
     setSelection,
     clearSelection,
     registerHeadingScroller,

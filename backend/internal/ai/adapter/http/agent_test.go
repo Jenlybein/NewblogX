@@ -344,7 +344,7 @@ func TestAgentHTTPCapabilitiesAndToolResult(t *testing.T) {
 		Code int                       `json:"code"`
 		Data AgentCapabilitiesResponse `json:"data"`
 	}
-	if err := json.Unmarshal(wAdminCap.Body.Bytes(), &capEnv); err != nil || !capEnv.Data.DOMAgentAllowed || capEnv.Data.DOMAgentMode != "full" {
+	if err := json.Unmarshal(wAdminCap.Body.Bytes(), &capEnv); err != nil || !capEnv.Data.DOMAgentAllowed || capEnv.Data.DOMAgentMode != "full" || len(capEnv.Data.DOMAllowedActions) != len(conf.DefaultDOMAgentActions()) {
 		t.Fatalf("admin capabilities = %s (err=%v)", wAdminCap.Body.String(), err)
 	}
 
@@ -354,20 +354,20 @@ func TestAgentHTTPCapabilitiesAndToolResult(t *testing.T) {
 		Code int                       `json:"code"`
 		Data AgentCapabilitiesResponse `json:"data"`
 	}
-	if err := json.Unmarshal(wUserCap.Body.Bytes(), &userCapEnv); err != nil || userCapEnv.Data.DOMAgentAllowed || userCapEnv.Data.DOMAgentMode != "none" {
+	if err := json.Unmarshal(wUserCap.Body.Bytes(), &userCapEnv); err != nil || userCapEnv.Data.DOMAgentAllowed || userCapEnv.Data.DOMAgentMode != "none" || len(userCapEnv.Data.DOMAllowedActions) != 0 {
 		t.Fatalf("user capabilities in admin_only = %s (err=%v)", wUserCap.Body.String(), err)
 	}
 
-	// 2. 禁区快照在 POST /runs 时被拒绝
+	// 2. 禁区快照（/admin）在 POST /runs 时被拒绝
 	cBadSnap, wBadSnap := authedGinContextWithRole(http.MethodPost, "/api/ai/agent/runs", adminID, enum.RoleAdmin)
 	cBadSnap.Set("requestJson", AgentRunCreateRequest{
 		Scope:    "global",
-		Messages: []AgentMessage{{Role: "user", Content: "帮我点开设置"}},
+		Messages: []AgentMessage{{Role: "user", Content: "帮我点开后台"}},
 		DOMMode:  true,
 		DOMSnapshot: &AgentDOMSnapshot{
 			SnapshotID: "snap_forbidden",
-			URL:        "/studio/settings",
-			Summary:    "settings",
+			URL:        "/admin/site/ai",
+			Summary:    "admin",
 		},
 	})
 	h.AgentRunCreate(cBadSnap)

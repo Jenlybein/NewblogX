@@ -292,7 +292,7 @@ func (d *domToolDispatcher) runInput(ctx context.Context, rawArgs string) (strin
 		d.reportAudit(ctx, DOMToolInput, time.Now(), apperr.New(apperr.CodeAIDOMSnapshotInvalid))
 		return domToolRejected(DOMToolInput, staleReason), nil
 	}
-	eval := EvaluateDOMInputPolicy(d.bridge.Mode(), snap, *args.Index, args.Text)
+	eval := EvaluateDOMInputPolicyWithActions(d.bridge.Mode(), d.bridge.AllowedActions(), snap, *args.Index, args.Text)
 	if eval.Decision == DOMDecisionDeny {
 		d.reportAudit(ctx, DOMToolInput, time.Now(), apperr.New(apperr.CodeAIDOMForbidden))
 		return domToolRejected(DOMToolInput, eval.Reason), nil
@@ -332,7 +332,7 @@ func (d *domToolDispatcher) runClick(ctx context.Context, rawArgs string) (strin
 		d.reportAudit(ctx, DOMToolClick, time.Now(), apperr.New(apperr.CodeAIDOMSnapshotInvalid))
 		return domToolRejected(DOMToolClick, staleReason), nil
 	}
-	eval := EvaluateDOMClickPolicy(d.bridge.Mode(), snap, *args.Index)
+	eval := EvaluateDOMClickPolicyWithActions(d.bridge.Mode(), d.bridge.AllowedActions(), snap, *args.Index)
 	if eval.Decision == DOMDecisionDeny {
 		d.reportAudit(ctx, DOMToolClick, time.Now(), apperr.New(apperr.CodeAIDOMForbidden))
 		return domToolRejected(DOMToolClick, eval.Reason), nil

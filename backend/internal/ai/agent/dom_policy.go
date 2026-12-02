@@ -111,14 +111,23 @@ func ResolveDOMAgentCapability(aiConf conf.AI, userID ctype.ID, isAdmin bool) (b
 	}
 }
 
-// forbiddenDOMRoutePrefixes 定义页面 DOM 操控的绝对安全隔离禁区：
-// 仅禁止修改个人资料与账号安全设置（/studio/settings）以及管理后台（/admin）、裸接口（/api）；
-// 个人主页（/users/...）、我的文章（/studio/profile）、登录设备（/studio/recent-logins）、
-// 写作页（/studio/write）等均已放开，其中的写/高危按钮按角色走确认槽或只读拦截。
+// forbiddenDOMRoutePrefixes 定义页面 DOM 操控的绝对路由禁区（不可观察、不可进入）：
+// 仅拦截管理后台（/admin）与裸接口（/api）；
+// 个人中心账号设置（/studio/settings）改为「只读指引路由」（可访问并切换分栏指引用户，但页内一切输入与修改操作前后端双端硬禁止）。
 var forbiddenDOMRoutePrefixes = []string{
-	"/studio/settings",
 	"/admin",
 	"/api",
+}
+
+// IsReadOnlyGuideDOMRoute 判定路径是否属于「只读指引区」（/studio/settings）：
+// 允许观察页面和点击分栏导航链接来指引用户，但严格禁止任何输入、上传、保存或修改资料/安全设置。
+func IsReadOnlyGuideDOMRoute(rawURL string) bool {
+	_, unescaped, ok := parseDOMURLPath(rawURL)
+	if !ok {
+		return false
+	}
+	pathname := strings.ToLower(strings.TrimSpace(unescaped))
+	return pathname == "/studio/settings" || strings.HasPrefix(pathname, "/studio/settings/")
 }
 
 // parseDOMURLPath 统一提取并反转义页面 URL 的路径部分，供禁区路由与写作页判定共用。
@@ -249,19 +258,205 @@ type DOMPolicyEvaluation struct {
 	Element  *DOMElementMeta
 }
 
+var domLogoutOrRevokeKeywords = []string{
+	"退出登录", "退出", "登出", "注销", "下线",
+	"logout", "log out", "sign out", "revoke",
+}
+
+var domBulkDestructiveKeywords = []string{
+	"批量取关", "批量取消关注", "全部取消关注", "全部取关", "一键取关",
+	"批量移除", "批量删除", "清空", "全选删除",
+	"batch unfollow", "unfollow all", "bulk delete", "clear all",
+}
+
+var domProfileOrSecurityKeywords = []string{
+	"保存资料", "修改资料", "编辑资料", "更换头像", "上传头像",
+	"修改密码", "重置密码", "绑定手机", "换绑手机", "解绑手机",
+	"绑定邮箱", "换绑邮箱", "解绑邮箱", "解绑",
+	"封禁", "禁言", "禁用", "驳回", "下架", "退回",
+	"ban", "mute", "unbind", "reject", "demote",
+}
+
 var domHighRiskKeywords = []string{
 	"发布", "提交", "保存", "发送", "删除", "退回", "退出", "登出", "注销",
 	"清空", "确认", "驳回", "禁用", "封禁", "禁言", "修改密码", "重置密码",
-	"解绑", "绑定", "重置", "移除", "撤销", "回收", "下架", "评论", "回复",
-	"点赞", "收藏", "关注", "取消关注", "私信",
+	"解绑", "绑定", "重置", "移除", "移出", "撤销", "回收", "下架", "评论", "回复",
+	"点赞", "收藏", "关注", "取关", "取消关注", "私信", "新建", "创建", "重命名", "改名", "编辑", "下线",
 	"publish", "submit", "save", "send", "delete", "remove", "demote",
 	"logout", "log out", "sign out", "clear", "confirm", "reject", "ban",
-	"mute", "reset", "revoke", "unbind", "bind", "post", "reply",
+	"mute", "reset", "revoke", "unbind", "bind", "post", "reply", "follow", "unfollow", "like", "bookmark", "favorite",
 }
 
 var domSensitiveInputKeywords = []string{
 	"密码", "口令", "验证码", "图形码", "校验码", "密钥", "私钥", "令牌",
 	"password", "passwd", "passcode", "otp", "captcha", "verify", "token", "secret",
+}
+
+var domCommentActionKeywords = []string{
+	"发表评论", "去发表评论", "发布评论", "提交评论", "写评论", "写下你的评论", "删除评论", "回复评论", "回复",
+	"post comment", "submit comment", "reply",
+}
+
+var domDirectMessageKeywords = []string{
+	"发私信", "发送私信", "发送消息", "私信", "send message",
+}
+
+var domFolderEntityKeywords = []string{
+	"收藏夹", "文件夹", "分类", "folder", "category",
+}
+
+var domMutateVerbKeywords = []string{
+	"新建", "创建", "添加", "新增", "编辑", "修改", "重命名", "改名", "删除", "移除", "移出", "保存", "确认", "提交", "管理",
+	"create", "add", "edit", "rename", "delete", "remove", "save", "submit", "confirm",
+}
+
+var domLikeFavoriteKeywords = []string{
+	"取消点赞", "点赞", "取消收藏", "收藏", "like", "unlike", "bookmark", "favorite",
+}
+
+var domRelationSingleKeywords = []string{
+	"取消关注", "取关", "移除粉丝", "互相关注", "已关注", "回关", "关注", "follow", "unfollow",
+}
+
+var domArticleWriteKeywords = []string{
+	"发布文章", "删除文章", "保存草稿", "存草稿", "编辑文章", "更新文章", "新建文章", "发布", "更新", "保存", "删除",
+	"publish", "save draft",
+}
+
+func containsAnyKeyword(combined string, keywords []string) bool {
+	for _, kw := range keywords {
+		if strings.Contains(combined, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDOMAllowedAction(allowed []string, target string) bool {
+	for _, item := range allowed {
+		if strings.TrimSpace(item) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizedRoutePath(rawURL string) string {
+	_, unescaped, ok := parseDOMURLPath(rawURL)
+	if !ok {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(unescaped))
+}
+
+func isRoutePrefix(pathname, prefix string) bool {
+	return pathname == prefix || strings.HasPrefix(pathname, prefix+"/")
+}
+
+func isHardForbiddenDOMClick(elem *DOMElementMeta, pageURL string) (bool, string) {
+	if elem == nil {
+		return true, "目标元素不存在"
+	}
+	combined := strings.ToLower(strings.TrimSpace(elem.Text + " " + elem.AriaLabel + " " + elem.Placeholder))
+
+	if elem.Type == "file" {
+		return true, "禁止通过页面操作触发文件上传"
+	}
+	if containsAnyKeyword(combined, domLogoutOrRevokeKeywords) {
+		return true, "禁止通过页面操作执行退出登录、注销或下线设备"
+	}
+	if containsAnyKeyword(combined, domBulkDestructiveKeywords) {
+		return true, "禁止通过页面操作执行批量取关、批量删除或清空等批量破坏性操作"
+	}
+	if containsAnyKeyword(combined, domProfileOrSecurityKeywords) {
+		return true, "禁止通过页面操作修改个人资料或账号安全设置"
+	}
+	if IsReadOnlyGuideDOMRoute(pageURL) {
+		// /studio/settings 为只读指引区：仅放行安全站内导航/分栏切换链接，严禁点击表单按钮、开关、保存或修改控件。
+		isSafeNavLink := (elem.Tag == "a" || elem.Role == "link" || elem.Role == "tab") &&
+			elem.Href != "" &&
+			!IsForbiddenDOMRoute(elem.Href) &&
+			!strings.Contains(elem.Href, "://") &&
+			!strings.HasPrefix(elem.Href, "//") &&
+			!containsAnyKeyword(combined, domMutateVerbKeywords)
+		if !isSafeNavLink {
+			return true, "账号设置页仅允许浏览与切换分栏指引，禁止修改任何个人资料或账号安全设置"
+		}
+	}
+	return false, ""
+}
+
+// ClassifyDOMActionCategory 将页面交互元素归类到后台可配置的 6 项 PageAgent 能力之一；
+// 返回空字符串表示普通只读导览或未归类的常规元素。
+func ClassifyDOMActionCategory(elem *DOMElementMeta, pageURL string) string {
+	if elem == nil {
+		return ""
+	}
+	combined := strings.ToLower(strings.TrimSpace(elem.Text + " " + elem.AriaLabel + " " + elem.Placeholder))
+	pathname := normalizedRoutePath(pageURL)
+	isNavLink := elem.Tag == "a" && elem.Href != ""
+
+	// 1. 发表/回复/删除评论（默认关）
+	if containsAnyKeyword(combined, domCommentActionKeywords) {
+		return conf.DOMActionCommentPost
+	}
+
+	// 2. 发送私信（默认关）
+	if !isNavLink && containsAnyKeyword(combined, domDirectMessageKeywords) {
+		return conf.DOMActionDirectMessage
+	}
+	if (isRoutePrefix(pathname, "/messages") || isRoutePrefix(pathname, "/studio/inbox")) &&
+		!isNavLink &&
+		(elem.Type == "submit" || containsAnyKeyword(combined, []string{"发送", "提交", "回复", "send", "post"})) {
+		return conf.DOMActionDirectMessage
+	}
+
+	// 3. 收藏夹与分类管理（增删改文件夹及内容；必须在 like_favorite 之前判，避免「删除收藏夹」误判为收藏）
+	if !isNavLink {
+		isFolderRoute := isRoutePrefix(pathname, "/studio/favorites") || isRoutePrefix(pathname, "/studio/categories")
+		isMutate := elem.Type == "submit" || containsAnyKeyword(combined, domMutateVerbKeywords)
+		if (containsAnyKeyword(combined, domFolderEntityKeywords) && isMutate) || (isFolderRoute && isMutate) {
+			return conf.DOMActionFolderManage
+		}
+	}
+
+	// 4. 点赞与收藏（简单互动：默认开且直接执行）
+	if !isNavLink && containsAnyKeyword(combined, domLikeFavoriteKeywords) {
+		return conf.DOMActionLikeFavorite
+	}
+
+	// 5. 单个关注 / 取关作者或粉丝（批量取关已在硬红线拦截）
+	if !isNavLink && containsAnyKeyword(combined, domRelationSingleKeywords) {
+		return conf.DOMActionRelationSingle
+	}
+
+	// 6. 写作与文章管理
+	isWriteOrManageRoute := isRoutePrefix(pathname, "/studio/write") || isRoutePrefix(pathname, "/studio/profile")
+	if !isNavLink && (containsAnyKeyword(combined, []string{"发布文章", "删除文章", "保存草稿", "存草稿", "编辑文章", "更新文章", "新建文章"}) ||
+		(isWriteOrManageRoute && (elem.Type == "submit" || containsAnyKeyword(combined, domArticleWriteKeywords)))) {
+		return conf.DOMActionArticleWrite
+	}
+
+	return ""
+}
+
+func domActionDeniedReason(category string) string {
+	switch category {
+	case conf.DOMActionCommentPost:
+		return "站点未开启「发表/回复评论」页面操作权限，请由读者本人亲自发表评论"
+	case conf.DOMActionDirectMessage:
+		return "站点未开启「发送私信」页面操作权限"
+	case conf.DOMActionLikeFavorite:
+		return "站点未开启「点赞与收藏」页面操作权限"
+	case conf.DOMActionFolderManage:
+		return "站点未开启「收藏夹与分类管理」页面操作权限"
+	case conf.DOMActionRelationSingle:
+		return "站点未开启「单个关注/取关」页面操作权限"
+	case conf.DOMActionArticleWrite:
+		return "站点未开启「写作与文章管理」页面操作权限"
+	default:
+		return "当前页面操作未在站点允许的能力范围内"
+	}
 }
 
 func findElementByIndex(snap *DOMSnapshot, index int) *DOMElementMeta {
@@ -349,9 +544,15 @@ func isElementWriteOrHighRisk(elem *DOMElementMeta) bool {
 	return false
 }
 
-// EvaluateDOMClickPolicy 基于后端缓存的快照对 dom_click(index) 进行强制反查与分级风控裁决。
-// 绝不采信模型传入的按钮名称，所有展示标签与风险级别均来自服务端缓存快照。
+// EvaluateDOMClickPolicy 基于默认可配置能力集合对 dom_click(index) 进行快照反查与风控裁决。
 func EvaluateDOMClickPolicy(mode DOMAgentMode, snap *DOMSnapshot, index int) DOMPolicyEvaluation {
+	return EvaluateDOMClickPolicyWithActions(mode, conf.DefaultDOMAgentActions(), snap, index)
+}
+
+// EvaluateDOMClickPolicyWithActions 基于后端缓存快照与站点配置的 dom_allowed_actions 对 dom_click(index) 进行强制反查与分级风控裁决。
+// 绝不采信模型传入的按钮名称，所有展示标签与风险级别均来自服务端缓存快照。
+// 已登录普通用户（DOMAgentModeReadOnly）与站长（DOMAgentModeFull）遵循同一套后台可配置能力集合。
+func EvaluateDOMClickPolicyWithActions(mode DOMAgentMode, allowedActions []string, snap *DOMSnapshot, index int) DOMPolicyEvaluation {
 	if mode == DOMAgentModeNone {
 		return DOMPolicyEvaluation{Decision: DOMDecisionDeny, Reason: "当前角色未获得页面操作权限"}
 	}
@@ -383,25 +584,51 @@ func EvaluateDOMClickPolicy(mode DOMAgentMode, snap *DOMSnapshot, index int) DOM
 		displayLabel = fmt.Sprintf("%s #%d（未标注名称）", elem.Tag, elem.Index)
 	}
 
-	highOrWrite := isElementWriteOrHighRisk(elem)
-	if mode == DOMAgentModeReadOnly {
-		if highOrWrite {
-			return DOMPolicyEvaluation{
-				Decision: DOMDecisionDeny,
-				Label:    displayLabel,
-				Reason:   "当前为普通用户只读导览模式，禁止点击任何写操作、提交、发布、删除或语义不明按钮",
-				Element:  elem,
-			}
-		}
+	// 1. 绝对红线：修改个人资料/账号安全、/studio/settings 页内修改、退出登录/下线设备、批量取关/批量删除、文件上传等恒定硬拒绝。
+	if blocked, reason := isHardForbiddenDOMClick(elem, snap.URL); blocked {
 		return DOMPolicyEvaluation{
-			Decision: DOMDecisionAuto,
-			Label:    "点击页面元素：" + displayLabel,
+			Decision: DOMDecisionDeny,
+			Label:    displayLabel,
+			Reason:   reason,
 			Element:  elem,
 		}
 	}
 
-	// 站长态（DOMAgentModeFull）：读/筛选/导航自动执行，任何写操作/高危/语义不明按钮强制确认卡片！
+	// 2. 命中后台可配置的 6 项能力分类之一：按站点 dom_allowed_actions 裁决（点赞/收藏开启时直接执行，其余写操作走确认槽）。
+	if category := ClassifyDOMActionCategory(elem, snap.URL); category != "" {
+		if !hasDOMAllowedAction(allowedActions, category) {
+			return DOMPolicyEvaluation{
+				Decision: DOMDecisionDeny,
+				Label:    displayLabel,
+				Reason:   domActionDeniedReason(category),
+				Element:  elem,
+			}
+		}
+		if category == conf.DOMActionLikeFavorite {
+			return DOMPolicyEvaluation{
+				Decision: DOMDecisionAuto,
+				Label:    "点击简单互动按钮：「" + displayLabel + "」",
+				Element:  elem,
+			}
+		}
+		return DOMPolicyEvaluation{
+			Decision: DOMDecisionConfirm,
+			Label:    "点击高危/写操作按钮：「" + displayLabel + "」",
+			Element:  elem,
+		}
+	}
+
+	// 3. 其它未归类的写/高危/无语义按钮：若站点完全未勾选任何写能力则拒绝，否则强制走确认槽兜底。
+	highOrWrite := isElementWriteOrHighRisk(elem)
 	if highOrWrite {
+		if len(allowedActions) == 0 {
+			return DOMPolicyEvaluation{
+				Decision: DOMDecisionDeny,
+				Label:    displayLabel,
+				Reason:   "站点当前仅允许只读页面导览，禁止点击写操作或语义不明按钮",
+				Element:  elem,
+			}
+		}
 		return DOMPolicyEvaluation{
 			Decision: DOMDecisionConfirm,
 			Label:    "点击高危/写操作按钮：「" + displayLabel + "」",
@@ -415,8 +642,13 @@ func EvaluateDOMClickPolicy(mode DOMAgentMode, snap *DOMSnapshot, index int) DOM
 	}
 }
 
-// EvaluateDOMInputPolicy 基于后端缓存的快照对 dom_input(index, text) 进行安全护栏裁决。
+// EvaluateDOMInputPolicy 基于默认可配置能力集合对 dom_input(index, text) 进行安全护栏裁决。
 func EvaluateDOMInputPolicy(mode DOMAgentMode, snap *DOMSnapshot, index int, text string) DOMPolicyEvaluation {
+	return EvaluateDOMInputPolicyWithActions(mode, conf.DefaultDOMAgentActions(), snap, index, text)
+}
+
+// EvaluateDOMInputPolicyWithActions 基于后端缓存快照与站点配置的 dom_allowed_actions 对 dom_input(index, text) 进行安全护栏裁决。
+func EvaluateDOMInputPolicyWithActions(mode DOMAgentMode, allowedActions []string, snap *DOMSnapshot, index int, text string) DOMPolicyEvaluation {
 	if mode == DOMAgentModeNone {
 		return DOMPolicyEvaluation{Decision: DOMDecisionDeny, Reason: "当前角色未获得页面操作权限"}
 	}
@@ -425,6 +657,9 @@ func EvaluateDOMInputPolicy(mode DOMAgentMode, snap *DOMSnapshot, index int, tex
 	}
 	if IsForbiddenDOMRoute(snap.URL) {
 		return DOMPolicyEvaluation{Decision: DOMDecisionDeny, Reason: "当前页面属于安全隔离禁区，禁止页面输入"}
+	}
+	if IsReadOnlyGuideDOMRoute(snap.URL) {
+		return DOMPolicyEvaluation{Decision: DOMDecisionDeny, Reason: "账号设置页仅允许浏览与切换分栏指引，禁止填写或修改任何个人资料与安全设置"}
 	}
 	if utf8.RuneCountInString(text) > MaxDOMInputTextRunes {
 		return DOMPolicyEvaluation{
@@ -449,6 +684,31 @@ func EvaluateDOMInputPolicy(mode DOMAgentMode, snap *DOMSnapshot, index int, tex
 	for _, kw := range domSensitiveInputKeywords {
 		if strings.Contains(combined, kw) {
 			return DOMPolicyEvaluation{Decision: DOMDecisionDeny, Reason: "禁止向敏感凭证或验证码输入框写入内容", Element: elem}
+		}
+	}
+
+	// 按输入框归属能力检查站点白名单（搜索/筛选框不受写能力限制，恒放行）。
+	pathname := normalizedRoutePath(snap.URL)
+	if containsAnyKeyword(combined, []string{"评论", "回复", "comment", "reply"}) {
+		if !hasDOMAllowedAction(allowedActions, conf.DOMActionCommentPost) {
+			return DOMPolicyEvaluation{Decision: DOMDecisionDeny, Reason: domActionDeniedReason(conf.DOMActionCommentPost), Element: elem}
+		}
+	}
+	if isRoutePrefix(pathname, "/messages") || isRoutePrefix(pathname, "/studio/inbox") || containsAnyKeyword(combined, domDirectMessageKeywords) {
+		if !hasDOMAllowedAction(allowedActions, conf.DOMActionDirectMessage) {
+			return DOMPolicyEvaluation{Decision: DOMDecisionDeny, Reason: domActionDeniedReason(conf.DOMActionDirectMessage), Element: elem}
+		}
+	}
+	if isRoutePrefix(pathname, "/studio/write") {
+		if !hasDOMAllowedAction(allowedActions, conf.DOMActionArticleWrite) {
+			return DOMPolicyEvaluation{Decision: DOMDecisionDeny, Reason: domActionDeniedReason(conf.DOMActionArticleWrite), Element: elem}
+		}
+	}
+	if isRoutePrefix(pathname, "/studio/favorites") || isRoutePrefix(pathname, "/studio/categories") {
+		if elem.Type != "search" && !containsAnyKeyword(combined, []string{"搜索", "筛选", "search", "filter"}) {
+			if !hasDOMAllowedAction(allowedActions, conf.DOMActionFolderManage) {
+				return DOMPolicyEvaluation{Decision: DOMDecisionDeny, Reason: domActionDeniedReason(conf.DOMActionFolderManage), Element: elem}
+			}
 		}
 	}
 

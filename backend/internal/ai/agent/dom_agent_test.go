@@ -57,9 +57,6 @@ func TestResolveDOMAgentCapability(t *testing.T) {
 
 func TestValidateDOMSnapshotAndForbiddenRoutes(t *testing.T) {
 	forbidden := []string{
-		"/studio/settings",
-		"/studio/settings/security",
-		"/studio/settings?section=profile",
 		"/admin",
 		"/admin/site/ai/agent",
 		"/api/users/detail",
@@ -80,8 +77,14 @@ func TestValidateDOMSnapshotAndForbiddenRoutes(t *testing.T) {
 		}
 	}
 
-	// 我的文章（/studio/profile）、登录设备（/studio/recent-logins）、写作页与个人主页均已放开，仅锁个人资料/账号设置与后台。
+	// /studio/settings 为只读指引路由（允许访问与观察，页内写/输入由动作级护栏硬拒）；
+	// 我的文章、登录设备、写作页与个人主页均放开观察。
+	if !agent.IsReadOnlyGuideDOMRoute("/studio/settings") || !agent.IsReadOnlyGuideDOMRoute("/studio/settings?section=profile") {
+		t.Fatalf("/studio/settings 应识别为只读指引路由")
+	}
 	allowedRoutes := []string{
+		"/studio/settings",
+		"/studio/settings?section=security",
 		"/studio/profile",
 		"/studio/recent-logins",
 		"/studio/write",
@@ -90,7 +93,7 @@ func TestValidateDOMSnapshotAndForbiddenRoutes(t *testing.T) {
 	}
 	for _, u := range allowedRoutes {
 		if agent.IsForbiddenDOMRoute(u) {
-			t.Fatalf("应放行非个人资料修改路由 %q", u)
+			t.Fatalf("应放行可观察路由 %q", u)
 		}
 	}
 
@@ -140,47 +143,120 @@ func TestDOMClickAndInputPolicyGuardrails(t *testing.T) {
 		URL:        "/articles",
 		Elements: []agent.DOMElementMeta{
 			{Index: 0, Tag: "button", Text: "最新", Risk: "read"},
-			{Index: 1, Tag: "button", Text: "发布文章", Risk: "read"}, // 即使客户端伪造 risk=read，后端反查关键词也必拦截！
+			{Index: 1, Tag: "button", Text: "发布文章", Risk: "read"},
 			{Index: 2, Tag: "button", Text: "", AriaLabel: "", Risk: "read"},
 			{Index: 3, Tag: "a", Text: "账号设置", Href: "/studio/settings", Risk: "read"},
 			{Index: 4, Tag: "input", Type: "password", Placeholder: "请输入密码"},
 			{Index: 5, Tag: "input", Type: "text", Placeholder: "搜索文章关键词"},
+			{Index: 6, Tag: "button", Text: "0", AriaLabel: "点赞，当前 0 次点赞", Risk: "write"},
+			{Index: 7, Tag: "button", Text: "去发表评论", Risk: "write"},
+			{Index: 8, Tag: "button", Text: "退出登录", Risk: "high"},
+			{Index: 9, Tag: "button", Text: "批量取关粉丝", Risk: "high"},
+			{Index: 10, Tag: "button", Text: "取消关注", Risk: "write"},
+			{Index: 11, Tag: "button", Text: "新建收藏夹", Risk: "write"},
+			{Index: 12, Tag: "a", Text: "后台管理", Href: "/admin", Risk: "read"},
 		},
 	}
 
-	// 1. 普通用户 readonly：允许读筛选，拒绝发布/匿名按钮/禁区链接
-	if ev := agent.EvaluateDOMClickPolicy(agent.DOMAgentModeReadOnly, snap, 0); ev.Decision != agent.DOMDecisionAuto {
-		t.Fatalf("普通用户点击只读筛选应自动放行，得到 %+v", ev)
-	}
-	if ev := agent.EvaluateDOMClickPolicy(agent.DOMAgentModeReadOnly, snap, 1); ev.Decision != agent.DOMDecisionDeny {
-		t.Fatalf("普通用户点击发布按钮应拒绝，得到 %+v", ev)
-	}
-	if ev := agent.EvaluateDOMClickPolicy(agent.DOMAgentModeReadOnly, snap, 2); ev.Decision != agent.DOMDecisionDeny {
-		t.Fatalf("普通用户点击无文案语义不明按钮应拒绝，得到 %+v", ev)
-	}
-	if ev := agent.EvaluateDOMClickPolicy(agent.DOMAgentModeReadOnly, snap, 3); ev.Decision != agent.DOMDecisionDeny {
-		t.Fatalf("指向 /studio/settings 的链接必须拒绝，得到 %+v", ev)
+	// 1. 已登录普通用户与站长共用后台可配置能力集合：
+	//    - 默认开启点赞与收藏（直接执行，不弹确认槽）、文件夹管理（确认槽）、单个关注/取关（确认槽）、写作发布（确认槽）；
+	//    - 默认关闭发表/回复评论；红线（退出登录、批量取关、/admin 链接）恒定硬拒绝；
+	//    - 允许导航到 /studio/settings 指引用户。
+	for _, mode := range []agent.DOMAgentMode{agent.DOMAgentModeReadOnly, agent.DOMAgentModeFull} {
+		if ev := agent.EvaluateDOMClickPolicy(mode, snap, 0); ev.Decision != agent.DOMDecisionAuto {
+			t.Fatalf("mode=%s 只读筛选应自动放行，得到 %+v", mode, ev)
+		}
+		if ev := agent.EvaluateDOMClickPolicy(mode, snap, 6); ev.Decision != agent.DOMDecisionAuto {
+			t.Fatalf("mode=%s 点赞简单互动开启时应直接执行，得到 %+v", mode, ev)
+		}
+		if ev := agent.EvaluateDOMClickPolicy(mode, snap, 3); ev.Decision != agent.DOMDecisionAuto {
+			t.Fatalf("mode=%s 指向 /studio/settings 的只读指引链接应允许访问，得到 %+v", mode, ev)
+		}
+		if ev := agent.EvaluateDOMClickPolicy(mode, snap, 12); ev.Decision != agent.DOMDecisionDeny {
+			t.Fatalf("mode=%s 指向 /admin 的链接必须硬拒绝，得到 %+v", mode, ev)
+		}
+		if ev := agent.EvaluateDOMClickPolicy(mode, snap, 7); ev.Decision != agent.DOMDecisionDeny {
+			t.Fatalf("mode=%s 默认关闭发表评论应硬拒绝，得到 %+v", mode, ev)
+		}
+		if ev := agent.EvaluateDOMClickPolicy(mode, snap, 8); ev.Decision != agent.DOMDecisionDeny {
+			t.Fatalf("mode=%s 退出登录属于红线必须硬拒绝，得到 %+v", mode, ev)
+		}
+		if ev := agent.EvaluateDOMClickPolicy(mode, snap, 9); ev.Decision != agent.DOMDecisionDeny {
+			t.Fatalf("mode=%s 批量取关粉丝属于红线必须硬拒绝，得到 %+v", mode, ev)
+		}
+		if ev := agent.EvaluateDOMClickPolicy(mode, snap, 10); ev.Decision != agent.DOMDecisionConfirm {
+			t.Fatalf("mode=%s 单个取关开启时应走确认槽，得到 %+v", mode, ev)
+		}
+		if ev := agent.EvaluateDOMClickPolicy(mode, snap, 11); ev.Decision != agent.DOMDecisionConfirm {
+			t.Fatalf("mode=%s 新建收藏夹开启时应走确认槽，得到 %+v", mode, ev)
+		}
+		evWrite := agent.EvaluateDOMClickPolicy(mode, snap, 1)
+		if evWrite.Decision != agent.DOMDecisionConfirm || !strings.Contains(evWrite.Label, "发布文章") {
+			t.Fatalf("mode=%s 发布文章应走确认槽并携带后端反查文案，得到 %+v", mode, evWrite)
+		}
 	}
 
-	// 2. 站长 full：读筛选自动执行，发布/语义不明按钮强制确认卡片且标签来自后端快照
-	if ev := agent.EvaluateDOMClickPolicy(agent.DOMAgentModeFull, snap, 0); ev.Decision != agent.DOMDecisionAuto {
-		t.Fatalf("站长点击只读筛选应自动执行，得到 %+v", ev)
+	// 2. 后台将 dom_allowed_actions 置空（纯只读）：所有互动与写按钮均被拒绝，仅保留只读导览
+	if ev := agent.EvaluateDOMClickPolicyWithActions(agent.DOMAgentModeReadOnly, []string{}, snap, 6); ev.Decision != agent.DOMDecisionDeny {
+		t.Fatalf("关闭点赞与收藏后应拒绝点击，得到 %+v", ev)
 	}
-	evWrite := agent.EvaluateDOMClickPolicy(agent.DOMAgentModeFull, snap, 1)
-	if evWrite.Decision != agent.DOMDecisionConfirm || !strings.Contains(evWrite.Label, "发布文章") {
-		t.Fatalf("站长点击写操作按钮必须强制确认卡并携带后端反查文案，得到 %+v", evWrite)
+	if ev := agent.EvaluateDOMClickPolicyWithActions(agent.DOMAgentModeFull, []string{}, snap, 2); ev.Decision != agent.DOMDecisionDeny {
+		t.Fatalf("关闭所有写能力后语义不明按钮应拒绝，得到 %+v", ev)
 	}
-	if evAmbig := agent.EvaluateDOMClickPolicy(agent.DOMAgentModeFull, snap, 2); evAmbig.Decision != agent.DOMDecisionConfirm {
-		t.Fatalf("站长点击语义不明按钮必须强制确认卡，得到 %+v", evAmbig)
+	// 后台显式开启 comment_post 后，发表评论走确认槽；即便全开，退出登录与批量取关仍硬拒绝
+	if ev := agent.EvaluateDOMClickPolicyWithActions(agent.DOMAgentModeReadOnly, conf.AllDOMAgentActions(), snap, 7); ev.Decision != agent.DOMDecisionConfirm {
+		t.Fatalf("开启 comment_post 后发表评论应走确认槽，得到 %+v", ev)
+	}
+	if ev := agent.EvaluateDOMClickPolicyWithActions(agent.DOMAgentModeFull, conf.AllDOMAgentActions(), snap, 8); ev.Decision != agent.DOMDecisionDeny {
+		t.Fatalf("即便全开能力，退出登录仍必须硬拒绝，得到 %+v", ev)
+	}
+	if ev := agent.EvaluateDOMClickPolicyWithActions(agent.DOMAgentModeFull, conf.AllDOMAgentActions(), snap, 9); ev.Decision != agent.DOMDecisionDeny {
+		t.Fatalf("即便全开能力，批量取关仍必须硬拒绝，得到 %+v", ev)
 	}
 
-	// 3. 输入框护栏：禁止密码框，放行搜索框；写作页放开正文输入且发布按钮走确认卡（普通用户仍拒绝发布）
+	// 3. /studio/settings 只读指引区：允许切换分栏链接，严格禁止页内保存按钮与任何表单输入
+	settingsSnap := &agent.DOMSnapshot{
+		SnapshotID: "snap_settings",
+		URL:        "/studio/settings?section=profile",
+		Elements: []agent.DOMElementMeta{
+			{Index: 0, Tag: "a", Text: "账号安全", Href: "/studio/settings?section=security", Risk: "read"},
+			{Index: 1, Tag: "button", Text: "保存资料", Risk: "write"},
+			{Index: 2, Tag: "input", Type: "text", Placeholder: "昵称"},
+			{Index: 3, Tag: "button", Text: "修改密码", Risk: "high"},
+		},
+	}
+	if ev := agent.EvaluateDOMClickPolicyWithActions(agent.DOMAgentModeFull, conf.AllDOMAgentActions(), settingsSnap, 0); ev.Decision != agent.DOMDecisionAuto {
+		t.Fatalf("/studio/settings 分栏导航链接应放行用于指引用户，得到 %+v", ev)
+	}
+	if ev := agent.EvaluateDOMClickPolicyWithActions(agent.DOMAgentModeFull, conf.AllDOMAgentActions(), settingsSnap, 1); ev.Decision != agent.DOMDecisionDeny {
+		t.Fatalf("/studio/settings 保存资料按钮必须硬拒绝，得到 %+v", ev)
+	}
+	if ev := agent.EvaluateDOMInputPolicyWithActions(agent.DOMAgentModeFull, conf.AllDOMAgentActions(), settingsSnap, 2, "新昵称"); ev.Decision != agent.DOMDecisionDeny {
+		t.Fatalf("/studio/settings 任何输入框都必须硬拒绝，得到 %+v", ev)
+	}
+	if ev := agent.EvaluateDOMClickPolicyWithActions(agent.DOMAgentModeFull, conf.AllDOMAgentActions(), settingsSnap, 3); ev.Decision != agent.DOMDecisionDeny {
+		t.Fatalf("/studio/settings 修改密码按钮必须硬拒绝，得到 %+v", ev)
+	}
+
+	// 4. 输入框护栏：禁止密码框，放行搜索框；评论框受 comment_post 开关控制；写作页受 article_write 开关控制
 	if ev := agent.EvaluateDOMInputPolicy(agent.DOMAgentModeFull, snap, 4, "secret"); ev.Decision != agent.DOMDecisionDeny {
 		t.Fatalf("密码框必须禁止 dom_input，得到 %+v", ev)
 	}
 	if ev := agent.EvaluateDOMInputPolicy(agent.DOMAgentModeReadOnly, snap, 5, "Go 并发"); ev.Decision != agent.DOMDecisionAuto {
 		t.Fatalf("搜索框预填应放行，得到 %+v", ev)
 	}
+	commentSnap := &agent.DOMSnapshot{
+		SnapshotID: "snap_comment",
+		URL:        "/article/1001",
+		Elements:   []agent.DOMElementMeta{{Index: 0, Tag: "textarea", Placeholder: "写下你的评论..."}},
+	}
+	if ev := agent.EvaluateDOMInputPolicy(agent.DOMAgentModeFull, commentSnap, 0, "好文章"); ev.Decision != agent.DOMDecisionDeny {
+		t.Fatalf("默认关闭 comment_post 时评论输入框必须拒绝，得到 %+v", ev)
+	}
+	if ev := agent.EvaluateDOMInputPolicyWithActions(agent.DOMAgentModeFull, conf.AllDOMAgentActions(), commentSnap, 0, "好文章"); ev.Decision != agent.DOMDecisionAuto {
+		t.Fatalf("开启 comment_post 后评论输入框应放行，得到 %+v", ev)
+	}
+
 	writeSnap := &agent.DOMSnapshot{
 		SnapshotID: "snap_write",
 		URL:        "/studio/write",
@@ -190,13 +266,13 @@ func TestDOMClickAndInputPolicyGuardrails(t *testing.T) {
 		},
 	}
 	if ev := agent.EvaluateDOMInputPolicy(agent.DOMAgentModeFull, writeSnap, 0, "补充正文段落"); ev.Decision != agent.DOMDecisionAuto {
-		t.Fatalf("站长在写作页输入正文应放行，得到 %+v", ev)
+		t.Fatalf("默认开启 article_write 时写作页输入正文应放行，得到 %+v", ev)
 	}
 	if ev := agent.EvaluateDOMClickPolicy(agent.DOMAgentModeFull, writeSnap, 1); ev.Decision != agent.DOMDecisionConfirm {
-		t.Fatalf("站长在写作页点击发布按钮应弹出确认卡而非硬拒绝，得到 %+v", ev)
+		t.Fatalf("默认开启 article_write 时点击发布按钮应走确认槽，得到 %+v", ev)
 	}
-	if ev := agent.EvaluateDOMClickPolicy(agent.DOMAgentModeReadOnly, writeSnap, 1); ev.Decision != agent.DOMDecisionDeny {
-		t.Fatalf("普通用户点击写作页发布按钮仍应拒绝，得到 %+v", ev)
+	if ev := agent.EvaluateDOMInputPolicyWithActions(agent.DOMAgentModeFull, []string{conf.DOMActionLikeFavorite}, writeSnap, 0, "正文"); ev.Decision != agent.DOMDecisionDeny {
+		t.Fatalf("关闭 article_write 时写作页输入应拒绝，得到 %+v", ev)
 	}
 }
 
@@ -214,18 +290,23 @@ func TestEvaluateDOMClickPolicyPrefersAriaLabelForCounterButtons(t *testing.T) {
 	}
 
 	evFavor := agent.EvaluateDOMClickPolicy(agent.DOMAgentModeFull, snap, 0)
-	if evFavor.Decision != agent.DOMDecisionConfirm || !strings.Contains(evFavor.Label, "收藏，当前 0 次收藏") || strings.Contains(evFavor.Label, "「0」") {
-		t.Fatalf("纯数字计数按钮应优先展示 aria-label，得到 %+v", evFavor)
+	if evFavor.Decision != agent.DOMDecisionAuto || !strings.Contains(evFavor.Label, "收藏，当前 0 次收藏") || strings.Contains(evFavor.Label, "「0」") {
+		t.Fatalf("点赞/收藏纯数字计数按钮开启时应直接执行并优先展示 aria-label，得到 %+v", evFavor)
 	}
 
 	evDigg := agent.EvaluateDOMClickPolicy(agent.DOMAgentModeFull, snap, 1)
-	if evDigg.Decision != agent.DOMDecisionConfirm || !strings.Contains(evDigg.Label, "点赞，当前 1.2k 次点赞") {
-		t.Fatalf("紧凑计数按钮(1.2k)应优先展示 aria-label，得到 %+v", evDigg)
+	if evDigg.Decision != agent.DOMDecisionAuto || !strings.Contains(evDigg.Label, "点赞，当前 1.2k 次点赞") {
+		t.Fatalf("紧凑计数按钮(1.2k)应直接执行并优先展示 aria-label，得到 %+v", evDigg)
 	}
 
-	evSym := agent.EvaluateDOMClickPolicy(agent.DOMAgentModeFull, snap, 2)
-	if evSym.Decision != agent.DOMDecisionConfirm || !strings.Contains(evSym.Label, "删除评论") {
-		t.Fatalf("纯符号按钮(×)应优先展示 aria-label，得到 %+v", evSym)
+	evSymDenied := agent.EvaluateDOMClickPolicy(agent.DOMAgentModeFull, snap, 2)
+	if evSymDenied.Decision != agent.DOMDecisionDeny || evSymDenied.Label != "删除评论" {
+		t.Fatalf("默认关闭评论能力时删除评论应拒绝并保留 aria-label，得到 %+v", evSymDenied)
+	}
+
+	evSymAllowed := agent.EvaluateDOMClickPolicyWithActions(agent.DOMAgentModeFull, conf.AllDOMAgentActions(), snap, 2)
+	if evSymAllowed.Decision != agent.DOMDecisionConfirm || !strings.Contains(evSymAllowed.Label, "删除评论") {
+		t.Fatalf("开启评论能力后纯符号按钮(×)应优先展示 aria-label，得到 %+v", evSymAllowed)
 	}
 
 	evNamed := agent.EvaluateDOMClickPolicy(agent.DOMAgentModeFull, snap, 3)

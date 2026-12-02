@@ -21,6 +21,13 @@
                         ],
                         "type": "string"
                     },
+                    "dom_allowed_actions": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
                     "dom_daily_user_limit": {
                         "type": "integer"
                     },
@@ -321,6 +328,13 @@
                             "full"
                         ],
                         "type": "string"
+                    },
+                    "dom_allowed_actions": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
                     }
                 },
                 "type": "object"

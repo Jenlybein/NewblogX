@@ -1,8 +1,10 @@
 import {
+  DEFAULT_DOM_ALLOWED_ACTIONS,
   DOM_SNAPSHOT_MAX_ELEMENTS,
   classifyDomElementRisk,
   isDeniedElementForMode,
   isForbiddenDomRoute,
+  isReadOnlyGuideDomRoute,
   isSensitiveInputMeta,
   sanitizeDomSnapshot,
   sanitizeDomText,
@@ -29,18 +31,25 @@ export interface JellyDomActionResult {
 }
 
 export interface JellyDomController {
-  observe: (mode: DomAgentMode) => Promise<DomSnapshotPayload>;
+  observe: (mode: DomAgentMode, allowedActions?: readonly string[]) => Promise<DomSnapshotPayload>;
   getLatestSnapshotId?: () => string;
-  click: (index: number, mode: DomAgentMode, expectedSnapshotId?: string) => Promise<JellyDomActionResult>;
+  click: (
+    index: number,
+    mode: DomAgentMode,
+    expectedSnapshotId?: string,
+    allowedActions?: readonly string[],
+  ) => Promise<JellyDomActionResult>;
   input: (
     index: number,
     text: string,
     mode: DomAgentMode,
     expectedSnapshotId?: string,
+    allowedActions?: readonly string[],
   ) => Promise<JellyDomActionResult>;
   scroll: (
     options: { direction: "up" | "down"; pages?: number; index?: number },
     mode: DomAgentMode,
+    allowedActions?: readonly string[],
   ) => Promise<JellyDomActionResult>;
   showMask: () => Promise<void>;
   hideMask: () => Promise<void>;
@@ -103,10 +112,15 @@ function readElementCandidate(el: Element): DomElementCandidate {
 /**
  * 在调用 `@page-agent/page-controller` 脱水前，向 DOM 写入物理隔离属性：
  *   - 绝对禁区（捏捏面板、登录弹窗、密码/验证码框、`[data-agent-ignore]`）标 `data-page-agent-ignore="true"`（整棵子树零采集）；
- *   - 当前角色禁止交互的按钮/编辑器（`[data-agent-deny]`、写作页正文/发布、普通用户写按钮）标 `data-page-agent-not-interactive="true"`（不分配编号）。
+ *   - 当前权限与站点 `dom_allowed_actions` 禁止交互的元素标 `data-page-agent-not-interactive="true"`（不分配编号）。
  */
-export function syncDomGuardAttributes(doc: Document, mode: DomAgentMode, pathname: string): HTMLElement[] {
-  // 先清理上一轮动态打上的瞬态拒绝标，允许角色切换后正确刷新。
+export function syncDomGuardAttributes(
+  doc: Document,
+  mode: DomAgentMode,
+  pathname: string,
+  allowedActions: readonly string[] = DEFAULT_DOM_ALLOWED_ACTIONS,
+): HTMLElement[] {
+  // 先清理上一轮动态打上的瞬态拒绝标，允许角色或配置切换后正确刷新。
   for (const prev of doc.querySelectorAll(`[${TRANSIENT_DENY_ATTR}="true"]`)) {
     prev.removeAttribute("data-page-agent-not-interactive");
     prev.removeAttribute(TRANSIENT_DENY_ATTR);
@@ -139,10 +153,10 @@ export function syncDomGuardAttributes(doc: Document, mode: DomAgentMode, pathna
     }
   }
 
-  // 2. 角色差异化与写操作物理隐身（不分配交互编号）。
+  // 2. 红线规则、只读指引区与站点能力白名单物理隐身（不分配交互编号）。
   const blacklist: HTMLElement[] = [];
   const candidates = doc.querySelectorAll(
-    "button, a, input, textarea, select, [role='button'], [role='link'], [role='tab'], [role='textbox'], [contenteditable], [data-agent-deny]",
+    "button, a, input, textarea, select, [role='button'], [role='link'], [role='tab'], [role='textbox'], [role='switch'], [role='checkbox'], [role='radio'], [contenteditable], [data-agent-deny]",
   );
   for (const el of candidates) {
     const candidate = readElementCandidate(el);
@@ -154,7 +168,7 @@ export function syncDomGuardAttributes(doc: Document, mode: DomAgentMode, pathna
       markNotInteractive(el);
       continue;
     }
-    if (isDeniedElementForMode(candidate, mode, pathname)) {
+    if (isDeniedElementForMode(candidate, mode, pathname, allowedActions)) {
       el.setAttribute("data-page-agent-not-interactive", "true");
       el.setAttribute(TRANSIENT_DENY_ATTR, "true");
       if (el instanceof HTMLElement) {
@@ -164,6 +178,34 @@ export function syncDomGuardAttributes(doc: Document, mode: DomAgentMode, pathna
   }
 
   return blacklist;
+}
+
+/**
+ * 仅在 PageAgent 做 DOM 命中探测（`getBrowserState`）或派发点击/输入期间，
+ * 临时令捏捏悬浮面板与浮球透传指针事件（`pointer-events: none`），
+ * 防止高 z-index 悬浮面板遮挡右上角账户下拉菜单或侧栏互动按钮导致 `elementFromPoint` 命中面板本身。
+ */
+export async function withJellyOverlayPassThrough<T>(doc: Document, fn: () => Promise<T>): Promise<T> {
+  const overlays = Array.from(doc.querySelectorAll<HTMLElement>(".jelly-panel, .jelly-launcher"));
+  const previous = overlays.map((el) => ({
+    el,
+    value: el.style.getPropertyValue("pointer-events"),
+    priority: el.style.getPropertyPriority("pointer-events"),
+  }));
+  for (const { el } of previous) {
+    el.style.setProperty("pointer-events", "none", "important");
+  }
+  try {
+    return await fn();
+  } finally {
+    for (const { el, value, priority } of previous) {
+      if (value) {
+        el.style.setProperty("pointer-events", value, priority);
+      } else {
+        el.style.removeProperty("pointer-events");
+      }
+    }
+  }
 }
 
 function extractElementsFromController(
@@ -262,7 +304,10 @@ export async function loadPageAgentDomController(): Promise<JellyDomController> 
   let latestElementsByIndex = new Map<number, DomElementMeta>();
   let latestSnapshotId = "";
 
-  async function observe(mode: DomAgentMode): Promise<DomSnapshotPayload> {
+  async function observe(
+    mode: DomAgentMode,
+    allowedActions: readonly string[] = DEFAULT_DOM_ALLOWED_ACTIONS,
+  ): Promise<DomSnapshotPayload> {
     const relUrl = currentRelativeUrl();
     if (mode === "none" || isForbiddenDomRoute(relUrl)) {
       latestElementsByIndex = new Map();
@@ -270,8 +315,8 @@ export async function loadPageAgentDomController(): Promise<JellyDomController> 
       throw new Error("当前页面属于安全隔离禁区，禁止页面操作。");
     }
 
-    syncDomGuardAttributes(document, mode, relUrl);
-    const state = await controller.getBrowserState();
+    syncDomGuardAttributes(document, mode, relUrl, allowedActions);
+    const state = await withJellyOverlayPassThrough(document, () => controller.getBrowserState());
     await controller.cleanUpHighlights();
     const rawElements = extractElementsFromController(controller, state.content || "");
     const snapshot = sanitizeDomSnapshot(
@@ -283,6 +328,7 @@ export async function loadPageAgentDomController(): Promise<JellyDomController> 
         elements: rawElements,
       },
       mode,
+      allowedActions,
     );
 
     latestElementsByIndex = new Map(snapshot.elements.map((el) => [el.index, el]));
@@ -290,10 +336,13 @@ export async function loadPageAgentDomController(): Promise<JellyDomController> 
     return snapshot;
   }
 
-  async function rejectStaleSnapshot(mode: DomAgentMode): Promise<JellyDomActionResult> {
+  async function rejectStaleSnapshot(
+    mode: DomAgentMode,
+    allowedActions: readonly string[] = DEFAULT_DOM_ALLOWED_ACTIONS,
+  ): Promise<JellyDomActionResult> {
     let freshSnapshot: DomSnapshotPayload | undefined;
     try {
-      freshSnapshot = await observe(mode);
+      freshSnapshot = await observe(mode, allowedActions);
     } catch {
       // 禁区页面无法采集新快照，仅返回过期提示。
     }
@@ -308,6 +357,7 @@ export async function loadPageAgentDomController(): Promise<JellyDomController> 
     index: number,
     mode: DomAgentMode,
     expectedSnapshotId?: string,
+    allowedActions: readonly string[] = DEFAULT_DOM_ALLOWED_ACTIONS,
   ): Promise<JellyDomActionResult> {
     const relUrl = currentRelativeUrl();
     if (mode === "none" || isForbiddenDomRoute(relUrl)) {
@@ -316,15 +366,15 @@ export async function loadPageAgentDomController(): Promise<JellyDomController> 
     if (expectedSnapshotId !== undefined) {
       const expected = expectedSnapshotId.trim();
       if (!expected || !latestSnapshotId || expected !== latestSnapshotId) {
-        return rejectStaleSnapshot(mode);
+        return rejectStaleSnapshot(mode, allowedActions);
       }
     }
     const target = latestElementsByIndex.get(index);
-    if (!target || isDeniedElementForMode(target, mode, relUrl)) {
+    if (!target || isDeniedElementForMode(target, mode, relUrl, allowedActions)) {
       return { ok: false, message: `元素编号 [${index}] 不可操作或已失效，请重新观察页面。` };
     }
 
-    const res = await controller.clickElement(index);
+    const res = await withJellyOverlayPassThrough(document, () => controller.clickElement(index));
     await waitDomSettle();
     const nextUrl = currentRelativeUrl();
     if (isForbiddenDomRoute(nextUrl)) {
@@ -336,7 +386,7 @@ export async function loadPageAgentDomController(): Promise<JellyDomController> 
         message: "已跳转到安全敏感页面，页面操作已自动停止观察。",
       };
     }
-    const snapshot = await observe(mode);
+    const snapshot = await observe(mode, allowedActions);
     return {
       ok: Boolean(res?.success),
       message: res?.message || (res?.success ? "已点击目标元素" : "点击目标元素失败"),
@@ -349,25 +399,32 @@ export async function loadPageAgentDomController(): Promise<JellyDomController> 
     text: string,
     mode: DomAgentMode,
     expectedSnapshotId?: string,
+    allowedActions: readonly string[] = DEFAULT_DOM_ALLOWED_ACTIONS,
   ): Promise<JellyDomActionResult> {
     const relUrl = currentRelativeUrl();
     if (mode === "none" || isForbiddenDomRoute(relUrl)) {
       return { ok: false, message: "当前页面属于安全隔离禁区，已拒绝输入。" };
     }
+    if (isReadOnlyGuideDomRoute(relUrl)) {
+      return {
+        ok: false,
+        message: "账号设置页仅允许浏览与切换分栏指引，禁止输入或修改个人资料与安全设置。",
+      };
+    }
     if (expectedSnapshotId !== undefined) {
       const expected = expectedSnapshotId.trim();
       if (!expected || !latestSnapshotId || expected !== latestSnapshotId) {
-        return rejectStaleSnapshot(mode);
+        return rejectStaleSnapshot(mode, allowedActions);
       }
     }
     const target = latestElementsByIndex.get(index);
-    if (!target || isDeniedElementForMode(target, mode, relUrl)) {
+    if (!target || isDeniedElementForMode(target, mode, relUrl, allowedActions)) {
       return { ok: false, message: `输入框编号 [${index}] 不可操作或受保护，已拒绝输入。` };
     }
 
-    const res = await controller.inputText(index, text);
+    const res = await withJellyOverlayPassThrough(document, () => controller.inputText(index, text));
     await waitDomSettle();
-    const snapshot = await observe(mode);
+    const snapshot = await observe(mode, allowedActions);
     return {
       ok: Boolean(res?.success),
       message: res?.message || (res?.success ? "已填入文本" : "输入文本失败"),
@@ -378,6 +435,7 @@ export async function loadPageAgentDomController(): Promise<JellyDomController> 
   async function scroll(
     options: { direction: "up" | "down"; pages?: number; index?: number },
     mode: DomAgentMode,
+    allowedActions: readonly string[] = DEFAULT_DOM_ALLOWED_ACTIONS,
   ): Promise<JellyDomActionResult> {
     const relUrl = currentRelativeUrl();
     if (mode === "none" || isForbiddenDomRoute(relUrl)) {
@@ -390,7 +448,7 @@ export async function loadPageAgentDomController(): Promise<JellyDomController> 
       ...(typeof options.index === "number" ? { index: options.index } : {}),
     });
     await waitDomSettle();
-    const snapshot = await observe(mode);
+    const snapshot = await observe(mode, allowedActions);
     return {
       ok: Boolean(res?.success),
       message: res?.message || "已滚动页面",

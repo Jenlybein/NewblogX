@@ -87,29 +87,50 @@ const isArticleScope = computed(() => Boolean(panel.isArticleScope?.value));
 const selectedText = computed(() => panel.selectedText?.value ?? "");
 const domAgentAllowed = computed(() => Boolean(panel.domAgentAllowed?.value));
 const domAgentMode = computed(() => panel.domAgentMode?.value ?? "none");
+const domAllowedActions = computed<readonly string[]>(() => unref(panel.domAllowedActions) ?? []);
 const domModeEnabled = computed(() => Boolean(panel.domModeEnabled?.value));
 const isForbiddenDomPage = computed(() => Boolean(panel.isForbiddenDomPage?.value));
+const isReadOnlyGuideDomPage = computed(() => Boolean(panel.isReadOnlyGuideDomPage?.value));
 const canToggleDomMode = computed(() => Boolean(panel.canToggleDomMode?.value));
+
+const DOM_ACTION_SUMMARY_LABELS: Record<string, string> = {
+  like_favorite: "点赞/收藏（直接执行）",
+  folder_manage: "收藏夹与分类",
+  relation_single: "单次关注/取关",
+  article_write: "写作与草稿",
+  comment_post: "发评论",
+  direct_message: "发私信",
+};
 
 const domTierLabel = computed(() => {
   if (isForbiddenDomPage.value) return "安全禁区";
+  if (isReadOnlyGuideDomPage.value) return "只读指引";
   if (domAgentMode.value === "full") return "站长全控";
-  if (domAgentMode.value === "readonly") return "只读导览";
+  if (domAgentMode.value === "readonly") return "已登录可用";
   return "未授权";
 });
 
 const domPermissionDescription = computed(() => {
   if (isForbiddenDomPage.value) {
-    return "当前页面涉及个人资料或账号敏感设置，已自动禁用页面操控。";
+    return "当前页面属于安全隔离禁区，已自动禁用页面操控。";
   }
-  if (domAgentMode.value === "readonly") {
-    return "开启后仅用虚拟指针做浏览、滚动与筛选，写/删除按钮已物理屏蔽。";
+  if (isReadOnlyGuideDomPage.value) {
+    return "当前位于账号设置页：仅允许浏览与切换分栏指引，禁止修改任何个人资料或安全设置。";
   }
-  return "开启后全程使用虚拟指针操作页面；点赞、收藏、提交等写操作需你点击确认。";
+  const labels = domAllowedActions.value
+    .map((key) => DOM_ACTION_SUMMARY_LABELS[key])
+    .filter((label): label is string => Boolean(label));
+  if (!labels.length) {
+    return "开启后仅允许虚拟指针浏览、滚动与站内导航，所有页面写操作已在后台关闭。";
+  }
+  return `开启后由虚拟指针操作页面；当前开放：${labels.join("、")}（其它写操作需确认，改资料/退登/批量取关恒禁止）。`;
 });
 
 const domTriggerTooltip = computed(() => {
   if (isForbiddenDomPage.value) return "页面操作权限（当前页禁用）";
+  if (isReadOnlyGuideDomPage.value) {
+    return domModeEnabled.value ? "页面操作权限（只读指引已开启）" : "页面操作权限（仅只读指引）";
+  }
   return domModeEnabled.value ? "页面操作权限（已开启）" : "页面操作权限（未开启）";
 });
 
@@ -979,6 +1000,10 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-xl);
   color: var(--color-ink);
   font-family: var(--font-sans);
+}
+
+.jelly-panel:not(.jelly-panel--mobile) {
+  max-height: calc(100dvh - var(--site-header-height) - 96px);
 }
 
 .jelly-panel--resizing {

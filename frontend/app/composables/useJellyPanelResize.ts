@@ -7,6 +7,8 @@ export const JELLY_PANEL_MIN_WIDTH = 360;
 export const JELLY_PANEL_MAX_WIDTH = 760;
 export const JELLY_PANEL_MIN_HEIGHT = 420;
 export const JELLY_PANEL_MAX_HEIGHT_RATIO = 0.86;
+/** 桌面端顶部安全留白（高于吸顶顶栏 60px + 16px 呼吸间距），防止紧凑视口下面板遮挡右上角账户菜单。 */
+export const JELLY_PANEL_TOP_CLEARANCE_PX = 76;
 
 export type JellyResizeEdge = "w" | "n" | "nw";
 
@@ -29,7 +31,7 @@ export function clampJellyPanelSize(
   const vh = Math.max(480, bounds.viewportHeight || 768);
   const maxWidth = Math.max(JELLY_PANEL_MIN_WIDTH, Math.min(JELLY_PANEL_MAX_WIDTH, vw - 24));
   const minWidth = Math.min(JELLY_PANEL_MIN_WIDTH, maxWidth);
-  const availableHeight = Math.max(240, vh - bounds.bottomOffset - 12);
+  const availableHeight = Math.max(240, vh - bounds.bottomOffset - JELLY_PANEL_TOP_CLEARANCE_PX);
   const maxHeight = Math.max(
     240,
     Math.min(Math.round(vh * JELLY_PANEL_MAX_HEIGHT_RATIO), availableHeight),

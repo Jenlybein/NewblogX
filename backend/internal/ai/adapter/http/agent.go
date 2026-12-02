@@ -65,8 +65,9 @@ type AgentRunCreateRequest struct {
 
 // AgentCapabilitiesResponse 返回当前登录用户的智能体能力（不暴露任何后台敏感配置）。
 type AgentCapabilitiesResponse struct {
-	DOMAgentAllowed bool   `json:"dom_agent_allowed"`
-	DOMAgentMode    string `json:"dom_agent_mode" enums:"none,readonly,full"`
+	DOMAgentAllowed   bool     `json:"dom_agent_allowed"`
+	DOMAgentMode      string   `json:"dom_agent_mode" enums:"none,readonly,full"`
+	DOMAllowedActions []string `json:"dom_allowed_actions"`
 }
 
 // AgentRunToolResultRequest 对应 POST /api/ai/agent/runs/:id/tool-result。
@@ -131,8 +132,9 @@ type AgentRunIDRequest struct {
 func (h *Handler) AgentCapabilities(c *gin.Context) {
 	if h.runs == nil {
 		res.OkWithData(AgentCapabilitiesResponse{
-			DOMAgentAllowed: false,
-			DOMAgentMode:    string(agent.DOMAgentModeNone),
+			DOMAgentAllowed:   false,
+			DOMAgentMode:      string(agent.DOMAgentModeNone),
+			DOMAllowedActions: []string{},
 		}, c)
 		return
 	}
@@ -142,9 +144,14 @@ func (h *Handler) AgentCapabilities(c *gin.Context) {
 		isAdmin = claims.IsAdmin()
 	}
 	allowed, mode := h.runs.ResolveDOMCapability(uid, isAdmin)
+	allowedActions := []string{}
+	if allowed {
+		allowedActions = h.runs.ResolveDOMAllowedActions()
+	}
 	res.OkWithData(AgentCapabilitiesResponse{
-		DOMAgentAllowed: allowed,
-		DOMAgentMode:    string(mode),
+		DOMAgentAllowed:   allowed,
+		DOMAgentMode:      string(mode),
+		DOMAllowedActions: allowedActions,
 	}, c)
 }
 

@@ -47,14 +47,15 @@ type pendingToolCall struct {
 }
 
 type activeRun struct {
-	runID          ctype.ID
-	userID         ctype.ID
-	isDOM          bool
-	domMode        DOMAgentMode
-	isAdmin        bool
-	cancel         context.CancelFunc
-	canceledByUser atomic.Bool
-	done           chan struct{}
+	runID             ctype.ID
+	userID            ctype.ID
+	isDOM             bool
+	domMode           DOMAgentMode
+	domAllowedActions []string
+	isAdmin           bool
+	cancel            context.CancelFunc
+	canceledByUser    atomic.Bool
+	done              chan struct{}
 
 	domMu          sync.Mutex
 	domClosed      bool
@@ -256,6 +257,15 @@ func (m *RunManager) ResolveDOMCapability(userID ctype.ID, isAdmin bool) (bool, 
 	return ResolveDOMAgentCapability(m.aiConf(), userID, isAdmin)
 }
 
+// ResolveDOMAllowedActions 返回当前实时站点配置下已开启的 PageAgent 可配置能力列表（已归一化）。
+func (m *RunManager) ResolveDOMAllowedActions() []string {
+	if m == nil || m.aiConf == nil {
+		return conf.DefaultDOMAgentActions()
+	}
+	norm := config.NormalizeAIAgentConfig(m.aiConf().Agent)
+	return append([]string(nil), norm.DOMAllowedActions...)
+}
+
 // CreateRun 校验开关/路由/并发闸门/单用户锁/日额度，经 safego.Go 启动后台运行并立即返回 run_id。
 func (m *RunManager) CreateRun(ctx context.Context, userID ctype.ID, isAdmin bool, req RunRequest) (ctype.ID, error) {
 	if userID.IsZero() {
@@ -324,7 +334,7 @@ func (m *RunManager) CreateRun(ctx context.Context, userID ctype.ID, isAdmin boo
 
 	// 1. 全站有界并发闸门（DOM 操控走独立并发子池，慢 DOM 任务绝不拖垮常规对话）。
 	domLimit := config.NormalizeDOMMaxConcurrentRuns(aiConf.Agent.DOMMaxConcurrentRuns)
-	if err := m.reserveGlobalSlot(runID, userID, req.DOMMode, domMode, isAdmin, domLimit); err != nil {
+	if err := m.reserveGlobalSlot(runID, userID, req.DOMMode, domMode, aiConf.Agent.DOMAllowedActions, isAdmin, domLimit); err != nil {
 		return "", err
 	}
 	releaseSlot := func() {
@@ -601,6 +611,7 @@ func (m *RunManager) reserveGlobalSlot(
 	runID, userID ctype.ID,
 	isDOM bool,
 	domMode DOMAgentMode,
+	domAllowedActions []string,
 	isAdmin bool,
 	domLimit int,
 ) error {
@@ -625,12 +636,13 @@ func (m *RunManager) reserveGlobalSlot(
 	}
 
 	m.activeRuns[runID] = &activeRun{
-		runID:   runID,
-		userID:  userID,
-		isDOM:   isDOM,
-		domMode: domMode,
-		isAdmin: isAdmin,
-		done:    make(chan struct{}),
+		runID:             runID,
+		userID:            userID,
+		isDOM:             isDOM,
+		domMode:           domMode,
+		domAllowedActions: append([]string(nil), domAllowedActions...),
+		isAdmin:           isAdmin,
+		done:              make(chan struct{}),
 	}
 	return nil
 }

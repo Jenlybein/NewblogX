@@ -184,6 +184,45 @@ func TestDOMClickAndInputPolicyGuardrails(t *testing.T) {
 	}
 }
 
+func TestEvaluateDOMClickPolicyPrefersAriaLabelForCounterButtons(t *testing.T) {
+	snap := &agent.DOMSnapshot{
+		SnapshotID: "snap_article",
+		URL:        "/article/1001",
+		Elements: []agent.DOMElementMeta{
+			{Index: 0, Tag: "button", Text: "0", AriaLabel: "收藏，当前 0 次收藏", Risk: "write"},
+			{Index: 1, Tag: "button", Text: "1.2k", AriaLabel: "点赞，当前 1.2k 次点赞", Risk: "write"},
+			{Index: 2, Tag: "button", Text: "×", AriaLabel: "删除评论", Risk: "high"},
+			{Index: 3, Tag: "button", Text: "发布文章", AriaLabel: "发布一篇新文章", Risk: "write"},
+			{Index: 4, Tag: "button", Text: "99+", AriaLabel: "", Risk: "write"},
+		},
+	}
+
+	evFavor := agent.EvaluateDOMClickPolicy(agent.DOMAgentModeFull, snap, 0)
+	if evFavor.Decision != agent.DOMDecisionConfirm || !strings.Contains(evFavor.Label, "收藏，当前 0 次收藏") || strings.Contains(evFavor.Label, "「0」") {
+		t.Fatalf("纯数字计数按钮应优先展示 aria-label，得到 %+v", evFavor)
+	}
+
+	evDigg := agent.EvaluateDOMClickPolicy(agent.DOMAgentModeFull, snap, 1)
+	if evDigg.Decision != agent.DOMDecisionConfirm || !strings.Contains(evDigg.Label, "点赞，当前 1.2k 次点赞") {
+		t.Fatalf("紧凑计数按钮(1.2k)应优先展示 aria-label，得到 %+v", evDigg)
+	}
+
+	evSym := agent.EvaluateDOMClickPolicy(agent.DOMAgentModeFull, snap, 2)
+	if evSym.Decision != agent.DOMDecisionConfirm || !strings.Contains(evSym.Label, "删除评论") {
+		t.Fatalf("纯符号按钮(×)应优先展示 aria-label，得到 %+v", evSym)
+	}
+
+	evNamed := agent.EvaluateDOMClickPolicy(agent.DOMAgentModeFull, snap, 3)
+	if evNamed.Decision != agent.DOMDecisionConfirm || !strings.Contains(evNamed.Label, "「发布文章」") {
+		t.Fatalf("具备清晰中文文案的按钮应保留可见 text，得到 %+v", evNamed)
+	}
+
+	evFallback := agent.EvaluateDOMClickPolicy(agent.DOMAgentModeFull, snap, 4)
+	if evFallback.Decision != agent.DOMDecisionConfirm || !strings.Contains(evFallback.Label, "「99+」") {
+		t.Fatalf("无 aria-label 时仍应回落展示 text，得到 %+v", evFallback)
+	}
+}
+
 func TestFoldOldDOMSnapshotsKeepsOnlyLatest(t *testing.T) {
 	snap1 := agent.FormatDOMSnapshotBlock(&agent.DOMSnapshot{
 		SnapshotID: "snap_1", URL: "/articles", Summary: "FIRST_BODY_SECRET_TOKEN",

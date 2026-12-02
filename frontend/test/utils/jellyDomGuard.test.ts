@@ -182,7 +182,7 @@ describe("jellyDomGuard · 角色差异化物理隐身与快照硬上限", () =>
     expect(readonlySnap.summary).toContain("[0]<button role=tab risk=read>按最新排序");
     expect(readonlySnap.summary).not.toContain("发布文章");
 
-    // 硬上限：>120 元素裁剪为 120，>8000 字符摘要裁剪为 8000
+    // 硬上限：>120 元素裁剪为 120，>8000 字符摘要压缩并严格不超过 8000
     const manyElements = Array.from({ length: 150 }, (_, idx) => ({
       index: idx,
       tag: "button",
@@ -198,7 +198,70 @@ describe("jellyDomGuard · 角色差异化物理隐身与快照硬上限", () =>
       "full",
     );
     expect(capped.elements).toHaveLength(DOM_SNAPSHOT_MAX_ELEMENTS);
-    expect(Array.from(capped.summary)).toHaveLength(DOM_SNAPSHOT_MAX_CHARS);
+    expect(Array.from(capped.summary).length).toBeLessThanOrEqual(DOM_SNAPSHOT_MAX_CHARS);
+    expect(capped.summary).toContain("[0]<button risk=read>筛选标签 0");
+    expect(capped.summary).toContain("[119]<button risk=read>筛选标签 119");
     expect(capped.url).toBe("/");
+
+    // 无交互元素时仍严格按 8000 字符硬截断
+    const pureTextCapped = sanitizeDomSnapshot(
+      {
+        snapshot_id: "s-pure-text",
+        url: "/article/1",
+        summary: "文".repeat(DOM_SNAPSHOT_MAX_CHARS + 500),
+        elements: [],
+      },
+      "full",
+    );
+    expect(Array.from(pureTextCapped.summary)).toHaveLength(DOM_SNAPSHOT_MAX_CHARS);
+  });
+
+  it("长文章超过 8000 字符时折叠非交互正文，完整保留后半段点赞/收藏/评论按钮", () => {
+    const proseParagraphs = Array.from(
+      { length: 240 },
+      (_, i) => `第 ${i + 1} 段技术正文：这是一段非常长的非交互式代码块与原理说明，用于模拟两万字深度文章正文。`,
+    ).join("\n");
+    const rawSummary = [
+      "[0]<a href=/>首页 />",
+      "[1]<button aria-label=切换到浅色主题 />",
+      proseParagraphs,
+      "[52]<button aria-label=点赞，当前 3 次点赞>3 />",
+      "[53]<button aria-label=收藏，当前 0 次收藏>0 />",
+      "[54]<button aria-label=打开文章栏>文章栏 />",
+      "[55]<textarea placeholder=写下你的评论...> />",
+      "[56]<button>发布评论 />",
+    ].join("\n");
+
+    expect(Array.from(rawSummary).length).toBeGreaterThan(DOM_SNAPSHOT_MAX_CHARS);
+
+    const compacted = sanitizeDomSnapshot(
+      {
+        snapshot_id: "s-long-article",
+        url: "/article/378605791193600000",
+        title: "超长技术文章",
+        summary: rawSummary,
+        elements: [
+          { index: 0, tag: "a", text: "首页", href: "/" },
+          { index: 1, tag: "button", aria_label: "切换到浅色主题" },
+          { index: 52, tag: "button", text: "3", aria_label: "点赞，当前 3 次点赞" },
+          { index: 53, tag: "button", text: "0", aria_label: "收藏，当前 0 次收藏" },
+          { index: 54, tag: "button", text: "文章栏", aria_label: "打开文章栏" },
+          { index: 55, tag: "textarea", placeholder: "写下你的评论..." },
+          { index: 56, tag: "button", text: "发布评论" },
+          { index: 57, tag: "button", text: "0", aria_label: "关注作者" },
+        ],
+      },
+      "full",
+    );
+
+    expect(Array.from(compacted.summary).length).toBeLessThanOrEqual(DOM_SNAPSHOT_MAX_CHARS);
+    expect(compacted.summary).toContain("非交互正文已省略");
+    expect(compacted.summary).toContain("[0]<a href=/>首页");
+    expect(compacted.summary).toContain("[52]<button aria-label=点赞，当前 3 次点赞>3");
+    expect(compacted.summary).toContain("[53]<button aria-label=收藏，当前 0 次收藏>0");
+    expect(compacted.summary).toContain("[54]<button aria-label=打开文章栏>文章栏");
+    expect(compacted.summary).toContain("[56]<button>发布评论");
+    // rawSummary 里未出现的 elements[57] 也应自动补齐，且纯数字按钮优先展示 aria_label
+    expect(compacted.summary).toContain("[57]<button risk=write>关注作者");
   });
 });

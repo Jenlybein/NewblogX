@@ -352,6 +352,128 @@ export function isDeniedElementForMode(
   return false;
 }
 
+const INTERACTIVE_SUMMARY_LINE_RE = /^\s*\*?\[(\d+)\]<[a-zA-Z0-9-]+/;
+const COMPACT_SUMMARY_OMIT_MARKER = "...（非交互正文已省略）...";
+const COMPACT_SUMMARY_LINE_MAX_CHARS = 220;
+
+/**
+ * 判断元素可见文本是否仅为计数（如 "0"、"12"、"1.2k"、"3.5w"、"99+"）或纯标点/符号。
+ * 与后端 `dom_policy.go#isCounterOrSymbolOnly` 保持一致，便于摘要在数字按钮上优先展示 `aria_label`。
+ */
+function isCounterOrSymbolText(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  const chars = Array.from(trimmed);
+  let hasDigit = false;
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i]!;
+    if (/\p{Nd}/u.test(ch)) {
+      hasDigit = true;
+      continue;
+    }
+    if (ch === "." || ch === "," || ch === "+" || ch === "-" || ch === "/" || ch === "%" || ch === " ") {
+      continue;
+    }
+    if (/[kKmMwW]/.test(ch) && hasDigit && i === chars.length - 1) {
+      continue;
+    }
+    if (/\p{L}/u.test(ch)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function formatDomElementSummaryLine(el: DomElementMeta): string {
+  const text = (el.text ?? "").trim();
+  const aria = (el.aria_label ?? "").trim();
+  const placeholder = (el.placeholder ?? "").trim();
+  const label = aria && (!text || isCounterOrSymbolText(text)) ? aria : text || aria || placeholder;
+  const attrs = [
+    el.role ? `role=${el.role}` : "",
+    el.type ? `type=${el.type}` : "",
+    el.href ? `href=${el.href}` : "",
+    el.risk ? `risk=${el.risk}` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return `[${el.index}]<${el.tag}${attrs ? ` ${attrs}` : ""}>${label}`;
+}
+
+function truncateChars(value: string, maxChars: number): string {
+  const chars = Array.from(value);
+  if (chars.length <= maxChars) return value;
+  return chars.slice(0, maxChars).join("");
+}
+
+/**
+ * 长文页面 DOM 快照压缩：当 `@page-agent/page-controller` 产出的 `summary` 超出 8000 字上限时，
+ * 折叠连续的非交互正文/代码块行，保留所有允许的 `[index]<tag ...>` 交互控件并补齐遗漏元素，
+ * 避免长文章正文把后半段的侧栏、点赞、收藏、关注与评论按钮截断出快照窗口。
+ */
+export function compactDomSummary(
+  rawSummary: string,
+  elements: DomElementMeta[],
+  maxChars = DOM_SNAPSHOT_MAX_CHARS,
+): string {
+  const trimmed = rawSummary.trim();
+  const fallbackFromElements = () =>
+    truncateChars(elements.map(formatDomElementSummaryLine).join("\n"), maxChars);
+
+  if (!trimmed) {
+    return elements.length > 0 ? fallbackFromElements() : "";
+  }
+  if (Array.from(trimmed).length <= maxChars) {
+    return trimmed;
+  }
+
+  const allowedIndices = new Set(elements.map((el) => el.index));
+  const seenIndices = new Set<number>();
+  const compactedLines: string[] = [];
+  let keptInteractiveLines = 0;
+  let omittingProse = false;
+
+  for (const rawLine of trimmed.split(/\r?\n/u)) {
+    const match = rawLine.match(INTERACTIVE_SUMMARY_LINE_RE);
+    if (match) {
+      const idx = Number.parseInt(match[1] ?? "", 10);
+      if (elements.length > 0 && !allowedIndices.has(idx)) {
+        continue;
+      }
+      omittingProse = false;
+      seenIndices.add(idx);
+      keptInteractiveLines += 1;
+      compactedLines.push(truncateChars(rawLine.trimEnd(), COMPACT_SUMMARY_LINE_MAX_CHARS));
+      continue;
+    }
+
+    if (rawLine.trim() === "") {
+      continue;
+    }
+    if (!omittingProse) {
+      compactedLines.push(COMPACT_SUMMARY_OMIT_MARKER);
+      omittingProse = true;
+    }
+  }
+
+  if (keptInteractiveLines === 0) {
+    return elements.length > 0 ? fallbackFromElements() : truncateChars(trimmed, maxChars);
+  }
+
+  for (const el of elements) {
+    if (!seenIndices.has(el.index)) {
+      compactedLines.push(formatDomElementSummaryLine(el));
+      seenIndices.add(el.index);
+    }
+  }
+
+  const compacted = compactedLines.join("\n");
+  if (Array.from(compacted).length <= maxChars) {
+    return compacted;
+  }
+  return elements.length > 0 ? fallbackFromElements() : truncateChars(compacted, maxChars);
+}
+
 /** 对采集到的 DOM 快照做脱敏、角色过滤与体积硬上限裁剪（<= 120 元素、<= 8000 字）。 */
 export function sanitizeDomSnapshot(
   raw: {
@@ -412,28 +534,11 @@ export function sanitizeDomSnapshot(
     });
   }
 
-  let summary = typeof raw.summary === "string" ? raw.summary.trim() : "";
-  if (!summary && filtered.length > 0) {
-    summary = filtered
-      .map((el) => {
-        const label = el.text || el.aria_label || el.placeholder || "";
-        const attrs = [
-          el.role ? `role=${el.role}` : "",
-          el.type ? `type=${el.type}` : "",
-          el.href ? `href=${el.href}` : "",
-          el.risk ? `risk=${el.risk}` : "",
-        ]
-          .filter(Boolean)
-          .join(" ");
-        return `[${el.index}]<${el.tag}${attrs ? ` ${attrs}` : ""}>${label}`;
-      })
-      .join("\n");
-  }
-
-  const summaryChars = Array.from(summary);
-  if (summaryChars.length > DOM_SNAPSHOT_MAX_CHARS) {
-    summary = summaryChars.slice(0, DOM_SNAPSHOT_MAX_CHARS).join("");
-  }
+  const summary = compactDomSummary(
+    typeof raw.summary === "string" ? raw.summary : "",
+    filtered,
+    DOM_SNAPSHOT_MAX_CHARS,
+  );
 
   return {
     snapshot_id: snapshotId,

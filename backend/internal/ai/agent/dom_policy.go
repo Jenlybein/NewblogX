@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"myblogx/conf"
@@ -274,18 +275,51 @@ func findElementByIndex(snap *DOMSnapshot, index int) *DOMElementMeta {
 	return nil
 }
 
+// isCounterOrSymbolOnly 判断按钮可见文本是否仅由计数（如 "0"、"12"、"1.2k"、"3.5w"、"99+"）
+// 或标点/符号（如 "×"、"…"）构成，本身缺乏可读动作语义。
+// 这类图标计数按钮通常在 aria-label 中携带完整描述（如 "收藏，当前 0 次收藏"），应优先展示 aria-label。
+func isCounterOrSymbolOnly(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return true
+	}
+	runes := []rune(trimmed)
+	hasDigit := false
+	for i, r := range runes {
+		switch {
+		case unicode.IsDigit(r):
+			hasDigit = true
+		case r == '.' || r == ',' || r == '+' || r == '-' || r == '/' || r == '%' || r == ' ':
+			continue
+		case (r == 'k' || r == 'K' || r == 'm' || r == 'M' || r == 'w' || r == 'W') && hasDigit && i == len(runes)-1:
+			continue
+		case unicode.IsLetter(r):
+			return false
+		default:
+			continue
+		}
+	}
+	return true
+}
+
 func authoritativeElementLabel(elem *DOMElementMeta) string {
 	if elem == nil {
 		return ""
 	}
-	if elem.Text != "" {
-		return elem.Text
+	text := strings.TrimSpace(elem.Text)
+	aria := strings.TrimSpace(elem.AriaLabel)
+	placeholder := strings.TrimSpace(elem.Placeholder)
+	if aria != "" && (text == "" || isCounterOrSymbolOnly(text)) {
+		return aria
 	}
-	if elem.AriaLabel != "" {
-		return elem.AriaLabel
+	if text != "" {
+		return text
 	}
-	if elem.Placeholder != "" {
-		return elem.Placeholder
+	if aria != "" {
+		return aria
+	}
+	if placeholder != "" {
+		return placeholder
 	}
 	return ""
 }

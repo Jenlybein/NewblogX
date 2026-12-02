@@ -624,7 +624,16 @@ onMounted(() => {
   void articlePrivateSession.initialize();
 });
 
+watch(
+  [articleId, () => article.value?.title ?? ""],
+  ([nextArticleId, nextTitle]) => {
+    jellyReaderContext?.setActiveArticle(nextArticleId, nextTitle);
+  },
+  { immediate: true },
+);
+
 onUnmounted(() => {
+  jellyReaderContext?.clearActiveArticle(articleId.value);
   unregisterHeadingScroller?.();
   unregisterHeadingScroller = null;
   window.removeEventListener("keydown", handleArticleAsideKeydown);

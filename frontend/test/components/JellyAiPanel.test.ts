@@ -366,14 +366,37 @@ describe("JellyAiPanel · 消息与流式反馈", () => {
     wrapper.unmount();
   });
 
-  it("清空对话按钮调 clear()", async () => {
+  it("新对话按钮文案为「新对话」且点击调 clear()", async () => {
     const panel = makePanel({
       messages: ref<JellyChatMessage[]>([{ id: "u1", role: "user", content: "有内容" }]),
     });
     const { wrapper } = await setup({ panel });
 
-    await wrapper.find(".jelly-panel__clear").trigger("click");
+    const clearBtn = wrapper.find(".jelly-panel__clear");
+    expect(clearBtn.text().trim()).toBe("新对话");
+    await clearBtn.trigger("click");
     expect(panel.clear).toHaveBeenCalled();
+
+    wrapper.unmount();
+  });
+
+  it("跨文章消息流在 articleId 切换处展示「正在阅读：《...》」发丝分隔线，同篇连续消息不重复渲染", async () => {
+    const panel = makePanel({
+      messages: ref<JellyChatMessage[]>([
+        { id: "u1", role: "user", content: "第一篇第一问", articleId: "101", articleTitle: "Go 调度器" },
+        { id: "a1", role: "assistant", content: "第一篇第一答", articleId: "101", articleTitle: "Go 调度器" },
+        { id: "u2", role: "user", content: "第一篇追问", articleId: "101", articleTitle: "Go 调度器" },
+        { id: "a2", role: "assistant", content: "第一篇再答" },
+        { id: "u3", role: "user", content: "第二篇问题", articleId: "202", articleTitle: "Nuxt 水合实践" },
+        { id: "a3", role: "assistant", content: "第二篇回答", articleId: "202", articleTitle: "Nuxt 水合实践" },
+      ]),
+    });
+    const { wrapper } = await setup({ panel });
+
+    const dividers = wrapper.findAll(".jelly-panel__article-divider");
+    expect(dividers).toHaveLength(2);
+    expect(dividers[0]?.text()).toContain("正在阅读：《Go 调度器》");
+    expect(dividers[1]?.text()).toContain("正在阅读：《Nuxt 水合实践》");
 
     wrapper.unmount();
   });
@@ -556,12 +579,15 @@ describe("JellyAiPanel · T5 写操作确认卡片（人在回路）", () => {
 });
 
 describe("JellyAiPanel · 对话区暗色滚动条与表格防撑破", () => {
-  it("对话区使用语义 token 定制细滚动条（暗色下无刺眼原生白条）", () => {
+  it("对话区使用语义 token 定制细滚动条（暗色下无刺眼原生白条），且层级高于虚拟光标与 800px 文章侧栏页签", () => {
     const source = readFileSync(join(process.cwd(), "app/components/jelly/JellyAiPanel.vue"), "utf8");
     expect(source).toContain("scrollbar-width: thin;");
     expect(source).toContain("scrollbar-color: var(--color-line-strong) transparent;");
     expect(source).toContain(".jelly-panel__thread::-webkit-scrollbar-thumb");
     expect(source).toContain("min-width: 0;");
+    expect(source).toContain("z-index: 2147483645;");
+    expect(source).toContain("@media (max-width: 860px)");
+    expect(source).toContain("max-width: calc(100vw - 24px);");
   });
 
   it("创作页底栏避让模式同步抬高桌面面板底边，不压编辑器状态栏", async () => {

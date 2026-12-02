@@ -1,4 +1,5 @@
-import { computed, getCurrentScope, onScopeDispose, ref, watch, type Ref } from "vue";
+import { computed, getCurrentInstance, getCurrentScope, onMounted, onScopeDispose, ref, watch, type Ref } from "vue";
+import { useNuxtApp } from "#imports";
 
 import {
   useMotionPreference,
@@ -103,9 +104,22 @@ export function useScrollChrome(options: UseScrollChromeOptions = {}): ScrollChr
   }
 
   target?.addEventListener("scroll", sync, { passive: true });
-  // 首帧同步一次：刷新在页面中段/恢复滚动位置时，页头要立刻是"已滚过"的状态，
-  // 而不是等到用户第一次滚动才转玻璃。
-  sync();
+  // 首帧同步：若当前正处于 SSR 水合期（如浏览器自动恢复了非 0 的 scrollY），延迟到挂载后同步，
+  // 防止客户端首帧比 SSR 多出 is-scrolled / glass-thin 类引发水合错配；非水合场景立即同步。
+  const isHydrating = (() => {
+    try {
+      return Boolean(useNuxtApp().isHydrating);
+    } catch {
+      return false;
+    }
+  })();
+  if (isHydrating && getCurrentInstance()) {
+    onMounted(() => {
+      sync();
+    });
+  } else {
+    sync();
+  }
 
   function dispose() {
     target?.removeEventListener("scroll", sync);

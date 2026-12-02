@@ -324,5 +324,51 @@ describe("useHomePageSources：右栏卡片源（#111）", () => {
     );
 
     expect(sources.sidebarCardsData.value).toEqual({ list: [] });
+    expect(sources.sidebarPending.value).toBe(false);
+  });
+
+  it("首屏 hydration 复用 SSR 写入 payload 的 latestArticles 首屏数据，避免与 30s 缓存 HTML 水合错配", async () => {
+    installAwaitableAsyncData();
+    const payloadPage1 = {
+      items: [{ id: "ssr-article-1", title: "SSR 首屏文章" } as SearchArticleItem],
+      hasMore: true,
+    };
+    const payloadStore: Record<string, unknown> = {};
+    vi.stubGlobal("__useNuxtAppMock", () => ({
+      isHydrating: false,
+      payload: { data: payloadStore },
+    }));
+
+    try {
+      await runInScope(() =>
+        useHomePageSources({
+          mode: "server",
+          fetchBanners: async () => ({ list: [], has_more: false }),
+          fetchHotTop: async () => ({ list: [], count: 0 }),
+          fetchSidebarCards: async () => ({ list: [] }),
+          fetchLatest: async () => payloadPage1,
+        }),
+      );
+
+      const fetchLatestOnHydration = vi.fn(async () => ({
+        items: [{ id: "drifted-article", title: "漂移数据" } as SearchArticleItem],
+        hasMore: false,
+      }));
+      const hydrated = await runInScope(() =>
+        useHomePageSources({
+          mode: "hydration",
+          fetchBanners: async () => ({ list: [], has_more: false }),
+          fetchHotTop: async () => ({ list: [], count: 0 }),
+          fetchSidebarCards: async () => ({ list: [] }),
+          fetchLatest: fetchLatestOnHydration,
+        }),
+      );
+
+      expect(fetchLatestOnHydration).not.toHaveBeenCalled();
+      expect(hydrated.latestPager.currentItems.value).toEqual(payloadPage1.items);
+      expect(hydrated.latestPager.hasNextPage.value).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

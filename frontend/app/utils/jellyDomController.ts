@@ -42,6 +42,8 @@ export interface JellyDomController {
     options: { direction: "up" | "down"; pages?: number; index?: number },
     mode: DomAgentMode,
   ) => Promise<JellyDomActionResult>;
+  showMask: () => Promise<void>;
+  hideMask: () => Promise<void>;
   cleanup: () => Promise<void>;
   dispose: () => void;
 }
@@ -114,7 +116,15 @@ export function syncDomGuardAttributes(doc: Document, mode: DomAgentMode, pathna
     prev.removeAttribute(TRANSIENT_IGNORE_ATTR);
   }
 
-  // 1. 绝对禁区子树：物理跳过整棵子树（节点与文本全部不可见）。
+  // 1. 绝对禁区子树：@page-agent/page-controller 仅按元素精确匹配 `[data-page-agent-not-interactive]`
+  //    （不沿子树继承，也不识别 `data-page-agent-ignore`），因此必须对每个禁区根元素及全部后代
+  //    同时写入 `data-page-agent-not-interactive="true"` 与瞬态清理标记，彻底杜绝面板/浮球/登录弹窗被索引或高亮。
+  const markNotInteractive = (el: Element) => {
+    if (!el.hasAttribute("data-page-agent-not-interactive")) {
+      el.setAttribute("data-page-agent-not-interactive", "true");
+      el.setAttribute(TRANSIENT_DENY_ATTR, "true");
+    }
+  };
   const ignoreNodes = doc.querySelectorAll(
     "[data-agent-ignore], .jelly-panel, .jelly-launcher, [data-auth-modal], input[type='password'], input[type='hidden'], input[type='file']",
   );
@@ -122,6 +132,10 @@ export function syncDomGuardAttributes(doc: Document, mode: DomAgentMode, pathna
     if (!node.hasAttribute("data-page-agent-ignore")) {
       node.setAttribute("data-page-agent-ignore", "true");
       node.setAttribute(TRANSIENT_IGNORE_ATTR, "true");
+    }
+    markNotInteractive(node);
+    for (const descendant of node.querySelectorAll("*")) {
+      markNotInteractive(descendant);
     }
   }
 
@@ -137,6 +151,7 @@ export function syncDomGuardAttributes(doc: Document, mode: DomAgentMode, pathna
         el.setAttribute("data-page-agent-ignore", "true");
         el.setAttribute(TRANSIENT_IGNORE_ATTR, "true");
       }
+      markNotInteractive(el);
       continue;
     }
     if (isDeniedElementForMode(candidate, mode, pathname)) {
@@ -238,7 +253,9 @@ export async function loadPageAgentDomController(): Promise<JellyDomController> 
 
   const { PageController } = await import("@page-agent/page-controller");
   const controller = new PageController({
-    enableMask: false,
+    enableMask: true,
+    highlightOpacity: 0,
+    highlightLabelOpacity: 0,
     includeAttributes: ["role", "type", "aria-label", "placeholder", "href", "name"],
   });
 
@@ -255,6 +272,7 @@ export async function loadPageAgentDomController(): Promise<JellyDomController> 
 
     syncDomGuardAttributes(document, mode, relUrl);
     const state = await controller.getBrowserState();
+    await controller.cleanUpHighlights();
     const rawElements = extractElementsFromController(controller, state.content || "");
     const snapshot = sanitizeDomSnapshot(
       {
@@ -312,6 +330,7 @@ export async function loadPageAgentDomController(): Promise<JellyDomController> 
     if (isForbiddenDomRoute(nextUrl)) {
       latestSnapshotId = "";
       await controller.cleanUpHighlights();
+      await controller.hideMask();
       return {
         ok: true,
         message: "已跳转到安全敏感页面，页面操作已自动停止观察。",
@@ -379,6 +398,14 @@ export async function loadPageAgentDomController(): Promise<JellyDomController> 
     };
   }
 
+  async function showMask() {
+    await controller.showMask();
+  }
+
+  async function hideMask() {
+    await controller.hideMask();
+  }
+
   async function cleanup() {
     await controller.cleanUpHighlights();
   }
@@ -395,6 +422,8 @@ export async function loadPageAgentDomController(): Promise<JellyDomController> 
     click,
     input,
     scroll,
+    showMask,
+    hideMask,
     cleanup,
     dispose,
   };

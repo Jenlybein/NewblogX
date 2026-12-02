@@ -242,20 +242,14 @@ describe("JellyAiPanel · 形态与无障碍", () => {
   });
 });
 
-describe("JellyAiPanel · 空态快捷问句", () => {
-  it("空态给出 4 个可直接点的问句", async () => {
-    const { wrapper } = await setup();
-    const chips = wrapper.findAll(".jelly-panel__chip");
-
-    expect(chips).toHaveLength(4);
-    expect(chips[0].text()).toContain("Go 并发");
-
-    wrapper.unmount();
-  });
-
-  it("点快捷问句 = 填进输入框（不直接发送）", async () => {
+describe("JellyAiPanel · 空态与精简顶栏", () => {
+  it("顶栏不渲染多余欢迎语，空态给出至多 3 条简洁快捷问句，点击填进输入框不直接发送", async () => {
     const { wrapper, panel } = await setup();
+    expect(wrapper.find(".jelly-panel__tagline").exists()).toBe(false);
     const chips = wrapper.findAll(".jelly-panel__chip");
+
+    expect(chips).toHaveLength(3);
+    expect(chips[0].text()).toContain("Go 并发");
 
     await chips[1].trigger("click");
     await nextTick();
@@ -310,19 +304,21 @@ describe("JellyAiPanel · 消息与流式反馈", () => {
     wrapper.unmount();
   });
 
-  it("进行中显示「停止回答」，点了就调 stop()；关闭面板按钮调 closePanel()", async () => {
+  it("进行中在发送位切换为停止单图标按钮，点击调 stop()；关闭单图标按钮调 closePanel()", async () => {
     const panel = makePanel();
     const { wrapper } = await setup({ panel });
 
     panel.pending.value = true;
     await nextTick();
 
-    const stopButton = wrapper.findAll("button").find((button) => button.text().includes("停止回答"));
-    expect(stopButton).toBeTruthy();
-    await stopButton!.trigger("click");
+    const stopButton = wrapper.find(".jelly-panel__stop");
+    expect(stopButton.exists()).toBe(true);
+    expect(stopButton.attributes("aria-label")).toBe("停止回答");
+    await stopButton.trigger("click");
     expect(panel.stop).toHaveBeenCalled();
 
     const closeButton = wrapper.find(".jelly-panel__close");
+    expect(closeButton.attributes("aria-label")).toBe("关闭 AI 面板");
     await closeButton.trigger("click");
     expect(panel.closePanel).toHaveBeenCalled();
 
@@ -366,14 +362,14 @@ describe("JellyAiPanel · 消息与流式反馈", () => {
     wrapper.unmount();
   });
 
-  it("新对话按钮文案为「新对话」且点击调 clear()", async () => {
+  it("新对话为单图标按钮，aria-label 为「新对话」且点击调 clear()", async () => {
     const panel = makePanel({
       messages: ref<JellyChatMessage[]>([{ id: "u1", role: "user", content: "有内容" }]),
     });
     const { wrapper } = await setup({ panel });
 
     const clearBtn = wrapper.find(".jelly-panel__clear");
-    expect(clearBtn.text().trim()).toBe("新对话");
+    expect(clearBtn.attributes("aria-label")).toBe("新对话");
     await clearBtn.trigger("click");
     expect(panel.clear).toHaveBeenCalled();
 
@@ -441,26 +437,44 @@ describe("JellyAiPanel · 输入区", () => {
   });
 });
 
-describe("JellyAiPanel · T3 阅读页伴读快捷入口与划词引用胶囊", () => {
-  it("文章作用域下展示「本文伴读」标识与伴读快捷芯片，点击直接触发 sendQuickAction", async () => {
-    const panel = makePanel({ isArticleScope: ref(true) });
+describe("JellyAiPanel · T3 伴读单图标建议菜单与划词引用", () => {
+  it("文章作用域下展示「本文伴读」徽标；点击底栏单图标建议按钮展开上拉菜单，点选伴读项直接触发 sendQuickAction", async () => {
+    const panel = makePanel({
+      isArticleScope: ref(true),
+      messages: ref<JellyChatMessage[]>([{ id: "u1", role: "user", content: "已有历史" }]),
+    });
     const { wrapper } = await setup({ panel });
 
     expect(wrapper.find(".jelly-panel__scope-badge").text()).toBe("本文伴读");
-    const chips = wrapper.findAll(".jelly-panel__chip--companion");
-    expect(chips.map((c) => c.text())).toEqual(["30 秒看懂本文", "梳理核心观点", "帮我出 3 道理解题"]);
+    // 常驻芯片栏已收纳进单图标建议菜单
+    expect(wrapper.find('[data-role="jelly-suggestions-menu"]').exists()).toBe(false);
 
-    await chips[1]!.trigger("click");
+    const trigger = wrapper.find('[data-role="jelly-suggestions-trigger"]');
+    expect(trigger.attributes("aria-label")).toBe("快捷建议");
+    await trigger.trigger("click");
+    await nextTick();
+
+    const menu = wrapper.find('[data-role="jelly-suggestions-menu"]');
+    expect(menu.exists()).toBe(true);
+    const menuItems = menu.findAll(".jelly-popover__item");
+    expect(menuItems.slice(0, 3).map((c) => c.text())).toEqual([
+      "30 秒看懂本文",
+      "梳理核心观点",
+      "帮我出 3 道理解题",
+    ]);
+
+    await menuItems[1]!.trigger("click");
     expect(panel.sendQuickAction).toHaveBeenCalledWith({
       label: "梳理核心观点",
       prompt: "梳理核心观点",
       intentHint: "article_key_points",
     });
+    expect(wrapper.find('[data-role="jelly-suggestions-menu"]').exists()).toBe(false);
 
     wrapper.unmount();
   });
 
-  it("存在划词摘录时展示引用胶囊，点 × 调 clearSelectedText()", async () => {
+  it("存在划词摘录时展示引用胶囊，点移除按钮调 clearSelectedText()", async () => {
     const panel = makePanel({
       isArticleScope: ref(true),
       selectedText: ref("KV Cache 要求静态前缀字节级完全一致"),
@@ -477,8 +491,8 @@ describe("JellyAiPanel · T3 阅读页伴读快捷入口与划词引用胶囊", 
   });
 });
 
-describe("JellyAiPanel · T5 写操作确认卡片（人在回路）", () => {
-  it("渲染待确认写操作卡片，点「确认执行」与「取消」分别调用 confirmActionCard / dismissActionCard", async () => {
+describe("JellyAiPanel · T5 确认操作停靠条与消息回执（人在回路）", () => {
+  it("待确认写操作卡片抽离消息流并停靠在对话框正上方，点「确认执行」与「取消」分别调用 confirmActionCard / dismissActionCard", async () => {
     const panel = makePanel({
       messages: ref<JellyChatMessage[]>([
         {
@@ -506,7 +520,12 @@ describe("JellyAiPanel · T5 写操作确认卡片（人在回路）", () => {
     });
 
     const { wrapper } = await setup({ panel });
-    const cards = wrapper.findAll(".jelly-action-card");
+    // 不再放在消息流里，而是显眼停靠在输入区正上方
+    expect(wrapper.find(".jelly-panel__thread .jelly-action-card").exists()).toBe(false);
+    const dock = wrapper.find('[data-role="jelly-action-dock"]');
+    expect(dock.exists()).toBe(true);
+
+    const cards = dock.findAll(".jelly-action-card");
     expect(cards).toHaveLength(2);
     expect(cards[0]!.text()).toContain("点赞文章《Go 并发实战》");
     expect(cards[1]!.text()).toContain("智能体路由");
@@ -520,7 +539,7 @@ describe("JellyAiPanel · T5 写操作确认卡片（人在回路）", () => {
     wrapper.unmount();
   });
 
-  it("已确认、已取消与执行失败状态展示清晰状态标签，失败支持重试", async () => {
+  it("已确认/已取消在消息末尾渲染单行安静回执，执行失败保留在停靠条支持重试", async () => {
     const panel = makePanel({
       messages: ref<JellyChatMessage[]>([
         {
@@ -557,21 +576,19 @@ describe("JellyAiPanel · T5 写操作确认卡片（人在回路）", () => {
     });
 
     const { wrapper } = await setup({ panel });
-    const cards = wrapper.findAll(".jelly-action-card");
-    expect(cards).toHaveLength(3);
+    const receipts = wrapper.findAll(".jelly-action-receipt");
+    expect(receipts).toHaveLength(2);
+    expect(receipts[0]!.text()).toContain("已执行");
+    expect(receipts[0]!.text()).toContain("已收藏到默认收藏夹");
+    expect(receipts[1]!.text()).toContain("已取消");
 
-    expect(cards[0]!.text()).toContain("已执行");
-    expect(cards[0]!.text()).toContain("已收藏到默认收藏夹");
-    expect(cards[0]!.find(".jelly-action-card__confirm").exists()).toBe(false);
+    const dockCards = wrapper.findAll('[data-role="jelly-action-dock"] .jelly-action-card');
+    expect(dockCards).toHaveLength(1);
+    expect(dockCards[0]!.text()).toContain("执行失败");
+    expect(dockCards[0]!.text()).toContain("网络波动，请稍后重试");
+    expect(dockCards[0]!.find(".jelly-action-card__confirm").text()).toContain("重试");
 
-    expect(cards[1]!.text()).toContain("已取消");
-    expect(cards[1]!.find(".jelly-action-card__confirm").exists()).toBe(false);
-
-    expect(cards[2]!.text()).toContain("执行失败");
-    expect(cards[2]!.text()).toContain("网络波动，请稍后重试");
-    expect(cards[2]!.find(".jelly-action-card__confirm").text()).toContain("重试");
-
-    await cards[2]!.find(".jelly-action-card__confirm").trigger("click");
+    await dockCards[0]!.find(".jelly-action-card__confirm").trigger("click");
     expect(panel.confirmActionCard).toHaveBeenCalledWith("msg-a2", "act_fail");
 
     wrapper.unmount();
@@ -637,7 +654,7 @@ describe("JellyAiPanel · 页面 DOM 操控开关与物理隔离标记（票 #55
     wrapper.unmount();
   });
 
-  it("已授权用户可见「页面操作」开关，点击切换并展示角色徽标；dom_click 确认卡展示高危明细", async () => {
+  it("已授权用户可见页面操作权限单图标按钮，点击展开上拉菜单切换开关并展示权限档位；dom_click 高危确认停靠在输入框上方", async () => {
     const domModeEnabled = ref(false);
     const toggleDomMode = vi.fn(() => {
       domModeEnabled.value = !domModeEnabled.value;
@@ -671,17 +688,30 @@ describe("JellyAiPanel · 页面 DOM 操控开关与物理隔离标记（票 #55
     const toggle = wrapper.find('[data-role="jelly-dom-toggle"]');
     expect(toggle.exists()).toBe(true);
     expect(toggle.attributes("aria-pressed")).toBe("false");
+    expect(wrapper.find('[data-role="jelly-dom-menu"]').exists()).toBe(false);
 
     await toggle.trigger("click");
     await nextTick();
+    const domMenu = wrapper.find('[data-role="jelly-dom-menu"]');
+    expect(domMenu.exists()).toBe(true);
+    expect(domMenu.text()).toContain("站长全控");
+
+    const switchBtn = domMenu.find('[data-role="jelly-dom-switch"]');
+    await switchBtn.trigger("click");
+    await nextTick();
     expect(toggleDomMode).toHaveBeenCalledTimes(1);
     expect(toggle.attributes("aria-pressed")).toBe("true");
-    expect(toggle.text()).toContain("站长");
+    expect(switchBtn.attributes("aria-checked")).toBe("true");
 
-    const card = wrapper.find('[data-action-id="call-dom-high"]');
+    const card = wrapper.find('[data-role="jelly-action-dock"] [data-action-id="call-dom-high"]');
     expect(card.exists()).toBe(true);
     expect(card.text()).toContain("高危操作");
     expect(card.text()).toContain("发布文章");
+
+    // 桌面端渲染可拖拽调大小把手
+    expect(wrapper.find('[data-role="jelly-resize-left"]').exists()).toBe(true);
+    expect(wrapper.find('[data-role="jelly-resize-top"]').exists()).toBe(true);
+    expect(wrapper.find('[data-role="jelly-resize-corner"]').exists()).toBe(true);
 
     wrapper.unmount();
   });

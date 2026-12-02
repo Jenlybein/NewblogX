@@ -327,17 +327,24 @@ describe("useHomePageSources：右栏卡片源（#111）", () => {
     expect(sources.sidebarPending.value).toBe(false);
   });
 
-  it("首屏 hydration 复用 SSR 写入 payload 的 latestArticles 首屏数据，避免与 30s 缓存 HTML 水合错配", async () => {
+  it("首屏 hydration 复用 SSR 写入 payload 的 latestArticles 首屏数据，且 SSR 在 await 之前同步捕获 useNuxtApp", async () => {
     installAwaitableAsyncData();
     const payloadPage1 = {
       items: [{ id: "ssr-article-1", title: "SSR 首屏文章" } as SearchArticleItem],
       hasMore: true,
     };
     const payloadStore: Record<string, unknown> = {};
-    vi.stubGlobal("__useNuxtAppMock", () => ({
-      isHydrating: false,
-      payload: { data: payloadStore },
-    }));
+    // 模拟 Nuxt 4 真实行为：await 恢复后脱离 Nuxt 上下文再调 useNuxtApp() 会抛错。
+    let nuxtContextAlive = true;
+    vi.stubGlobal("__useNuxtAppMock", () => {
+      if (!nuxtContextAlive) {
+        throw new Error("[nuxt] composable called outside Nuxt context after await");
+      }
+      return {
+        isHydrating: false,
+        payload: { data: payloadStore },
+      };
+    });
 
     try {
       await runInScope(() =>
@@ -346,10 +353,17 @@ describe("useHomePageSources：右栏卡片源（#111）", () => {
           fetchBanners: async () => ({ list: [], has_more: false }),
           fetchHotTop: async () => ({ list: [], count: 0 }),
           fetchSidebarCards: async () => ({ list: [] }),
-          fetchLatest: async () => payloadPage1,
+          fetchLatest: async () => {
+            await Promise.resolve();
+            nuxtContextAlive = false;
+            return payloadPage1;
+          },
         }),
       );
 
+      expect(payloadStore["home-latest-articles"]).toEqual(payloadPage1);
+
+      nuxtContextAlive = true;
       const fetchLatestOnHydration = vi.fn(async () => ({
         items: [{ id: "drifted-article", title: "漂移数据" } as SearchArticleItem],
         hasMore: false,

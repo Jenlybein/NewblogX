@@ -336,16 +336,18 @@ func (r *GraphRunner) runCompanionBranch(ctx context.Context, st *graphState) (*
 
 	// 开启前端动作或 DOM 操控时，先构造对应工具集，以便伴读系统提示词按确定性静态前缀告知模型，
 	// 同时绝不泄露站内探索只读工具。
+	// 当用户显式开启 PageAgent 页面操控（bridge != nil）时，不再挂载后端白名单前端动作（client_actions），
+	// 防止模型用一次性 bookmark_article / like_article 等后端动作截胡多步虚拟指针页面操控闭环。
+	bridge := domBridgeFrom(ctx)
 	var actionTools []tool.BaseTool
 	var actionInfos []*schema.ToolInfo
-	if st.aiConf.Agent.ClientActionsEnabled && len(st.aiConf.Agent.EnabledClientActions) > 0 {
+	if bridge == nil && st.aiConf.Agent.ClientActionsEnabled && len(st.aiConf.Agent.EnabledClientActions) > 0 {
 		var buildErr error
 		actionTools, actionInfos, buildErr = BuildClientActionToolsSubset(st.emit, nil, st.aiConf.Agent.EnabledClientActions)
 		if buildErr != nil {
 			return st, buildErr
 		}
 	}
-	bridge := domBridgeFrom(ctx)
 	var domTools []tool.BaseTool
 	var domInfos []*schema.ToolInfo
 	if bridge != nil {
@@ -414,9 +416,12 @@ func (r *GraphRunner) runExploreBranch(ctx context.Context, st *graphState) (*gr
 		}
 	}
 
+	bridge := domBridgeFrom(ctx)
 	var actionTools []tool.BaseTool
 	var actionInfos []*schema.ToolInfo
-	if st.aiConf.Agent.ClientActionsEnabled && len(st.aiConf.Agent.EnabledClientActions) > 0 {
+	// 开启 PageAgent 页面操控时屏蔽后端白名单动作，确保模型全程通过虚拟鼠标 DOM 工具与页面交互，
+	// 不被 bookmark_article / navigate_page 等后端直调动作中断多步流程。
+	if bridge == nil && st.aiConf.Agent.ClientActionsEnabled && len(st.aiConf.Agent.EnabledClientActions) > 0 {
 		var err error
 		actionTools, actionInfos, err = BuildClientActionToolsSubset(st.emit, nil, st.aiConf.Agent.EnabledClientActions)
 		if err != nil {
@@ -425,7 +430,6 @@ func (r *GraphRunner) runExploreBranch(ctx context.Context, st *graphState) (*gr
 	}
 
 	activeTools, toolInfos := mergeAndSortTools(readTools, readInfos, actionTools, actionInfos)
-	bridge := domBridgeFrom(ctx)
 	var domTools []tool.BaseTool
 	var domInfos []*schema.ToolInfo
 	if bridge != nil {

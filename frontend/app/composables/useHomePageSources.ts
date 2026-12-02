@@ -77,6 +77,15 @@ export async function useHomePageSources(options: HomePageSourcesOptions = {}) {
   const mode = options.mode ?? detectReaderRenderMode();
   const latestRequestError = shallowRef<unknown>(null);
 
+  // 必须在任何 await 之前同步捕获 Nuxt 实例：Nuxt 4 在 async composable 的 await 之后
+  // 再调用 useNuxtApp() 会丢失上下文并抛错，导致 SSR 无法把首页分页第 1 页写进 __NUXT_DATA__。
+  let nuxtApp: { payload?: { data?: Record<string, unknown> } } | null = null;
+  try {
+    nuxtApp = useNuxtApp() as { payload?: { data?: Record<string, unknown> } };
+  } catch {
+    // 非 Nuxt 上下文（单测）回落正常请求。
+  }
+
   const fetchBanners = options.fetchBanners ?? (() => getBannerList());
   const fetchHotTop = options.fetchHotTop ?? (() => getHotTopArticles());
   const fetchSidebarCards = options.fetchSidebarCards ?? (() => getSidebarCards());
@@ -126,14 +135,9 @@ export async function useHomePageSources(options: HomePageSourcesOptions = {}) {
   // 杜绝 30s 匿名 SSR 缓存期内阅读数/列表变化导致首页信息流 Hydration Mismatch。
   const readHydratedLatestPage1 = (): HomeLatestPage | null => {
     if (mode !== "hydration") return null;
-    try {
-      const app = useNuxtApp() as { payload?: { data?: Record<string, unknown> } };
-      const cached = app?.payload?.data?.[READER_HOME_CACHE_KEYS.latestArticles] as HomeLatestPage | undefined;
-      if (cached && Array.isArray(cached.items)) {
-        return cached;
-      }
-    } catch {
-      // 非 Nuxt 上下文（单测）回落正常请求。
+    const cached = nuxtApp?.payload?.data?.[READER_HOME_CACHE_KEYS.latestArticles] as HomeLatestPage | undefined;
+    if (cached && Array.isArray(cached.items)) {
+      return cached;
     }
     return null;
   };
@@ -172,14 +176,9 @@ export async function useHomePageSources(options: HomePageSourcesOptions = {}) {
   if (mode === "server") {
     // 服务端等齐：除了分页首屏（上面 block 已经等过），还有三个 useAsyncData 源。
     await Promise.all([bannerSource, hotTopSource, sidebarSource, latestPager.ready]);
-    try {
-      const app = useNuxtApp() as { payload?: { data?: Record<string, unknown> } };
-      const page1 = latestPager.pages.value[1];
-      if (app?.payload?.data && page1) {
-        app.payload.data[READER_HOME_CACHE_KEYS.latestArticles] = page1;
-      }
-    } catch {
-      // 单测环境无 Nuxt payload 时忽略。
+    const page1 = latestPager.pages.value[1];
+    if (nuxtApp?.payload?.data && page1) {
+      nuxtApp.payload.data[READER_HOME_CACHE_KEYS.latestArticles] = page1;
     }
   }
 

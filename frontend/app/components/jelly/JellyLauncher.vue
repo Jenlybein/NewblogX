@@ -446,7 +446,8 @@ onBeforeUnmount(() => {
   position: fixed;
   right: max(var(--jelly-margin), env(safe-area-inset-right));
   bottom: calc(var(--jelly-margin) + env(safe-area-inset-bottom));
-  z-index: 40;
+  /* 严格高于 SimulatorMask(2147483641)：DOM 虚拟光标遮罩显示时，浮球把手与面板始终可点击交互。 */
+  z-index: 2147483645;
   /* 几何常量来自 composable（`rootStyle` 写成的 CSS 变量），样式表不再重抄像素值。 */
   width: var(--jelly-size);
   height: var(--jelly-size);

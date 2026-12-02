@@ -3,11 +3,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadPageAgentDomController, syncDomGuardAttributes } from "~/utils/jellyDomController";
 
 const mockControllerFns = vi.hoisted(() => ({
+  constructorArgs: [] as unknown[],
   getBrowserState: vi.fn(),
   clickElement: vi.fn(),
   inputText: vi.fn(),
   scroll: vi.fn(),
   cleanUpHighlights: vi.fn(),
+  showMask: vi.fn(),
+  hideMask: vi.fn(),
   dispose: vi.fn(),
   selectorMap: new Map<number, { ref?: HTMLElement; tagName?: string; attributes?: Record<string, string> }>(),
 }));
@@ -21,7 +24,13 @@ vi.mock("@page-agent/page-controller", () => {
       inputText = mockControllerFns.inputText;
       scroll = mockControllerFns.scroll;
       cleanUpHighlights = mockControllerFns.cleanUpHighlights;
+      showMask = mockControllerFns.showMask;
+      hideMask = mockControllerFns.hideMask;
       dispose = mockControllerFns.dispose;
+
+      constructor(config?: unknown) {
+        mockControllerFns.constructorArgs.push(config);
+      }
     },
   };
 });
@@ -30,6 +39,7 @@ afterEach(() => {
   document.body.innerHTML = "";
   window.history.replaceState({}, "", "/");
   mockControllerFns.selectorMap.clear();
+  mockControllerFns.constructorArgs.length = 0;
   vi.clearAllMocks();
 });
 
@@ -47,11 +57,19 @@ describe("jellyDomController · 物理隔离属性同步", () => {
     `;
 
     // 普通用户只读模式：发布按钮、data-agent-deny 按钮全部物理隐身；排序按钮保留
+    // 捏捏面板、登录弹窗与全部后代元素同时打上 data-page-agent-not-interactive="true" + data-jelly-guard-deny="true"
     const readonlyBlacklist = syncDomGuardAttributes(document, "readonly", "/articles");
     expect(document.querySelector(".jelly-panel")?.getAttribute("data-page-agent-ignore")).toBe("true");
+    expect(document.querySelector(".jelly-panel")?.getAttribute("data-page-agent-not-interactive")).toBe("true");
+    expect(document.querySelector(".jelly-panel")?.getAttribute("data-jelly-guard-deny")).toBe("true");
+    expect(document.getElementById("panel-btn")?.getAttribute("data-page-agent-not-interactive")).toBe("true");
+    expect(document.getElementById("panel-btn")?.getAttribute("data-jelly-guard-deny")).toBe("true");
     expect(document.querySelector("[data-auth-modal]")?.getAttribute("data-page-agent-ignore")).toBe("true");
+    expect(document.querySelector("[data-auth-modal]")?.getAttribute("data-page-agent-not-interactive")).toBe("true");
     expect(document.getElementById("pwd")?.getAttribute("data-page-agent-ignore")).toBe("true");
+    expect(document.getElementById("pwd")?.getAttribute("data-page-agent-not-interactive")).toBe("true");
     expect(document.getElementById("otp")?.getAttribute("data-page-agent-ignore")).toBe("true");
+    expect(document.getElementById("otp")?.getAttribute("data-page-agent-not-interactive")).toBe("true");
     expect(document.getElementById("sort-btn")?.getAttribute("data-page-agent-not-interactive")).toBeNull();
     expect(document.getElementById("submit-btn")?.getAttribute("data-page-agent-not-interactive")).toBe("true");
     expect(document.getElementById("deny-btn")?.getAttribute("data-page-agent-not-interactive")).toBe("true");
@@ -96,13 +114,30 @@ describe("jellyDomController · 懒加载 PageController 窄适配器", () => {
     mockControllerFns.inputText.mockResolvedValue({ success: true, message: "typed" });
     mockControllerFns.scroll.mockResolvedValue({ success: true, message: "scrolled" });
     mockControllerFns.cleanUpHighlights.mockResolvedValue(undefined);
+    mockControllerFns.showMask.mockResolvedValue(undefined);
+    mockControllerFns.hideMask.mockResolvedValue(undefined);
 
     const ctrl = await loadPageAgentDomController();
 
-    // readonly 模式观察：高危删除按钮 [2] 被过滤，仅保留 [0] 与 [1]
+    // 初始化启用 SimulatorMask 虚拟光标且关闭彩色调试高亮透明度
+    expect(mockControllerFns.constructorArgs[0]).toEqual({
+      enableMask: true,
+      highlightOpacity: 0,
+      highlightLabelOpacity: 0,
+      includeAttributes: ["role", "type", "aria-label", "placeholder", "href", "name"],
+    });
+
+    // readonly 模式观察：高危删除按钮 [2] 被过滤，仅保留 [0] 与 [1]；且立即清理编号高亮角标
     const snap = await ctrl.observe("readonly");
     expect(snap.url).toBe("/articles?page=1");
     expect(snap.elements.map((e) => e.index)).toEqual([0, 1]);
+    expect(mockControllerFns.cleanUpHighlights).toHaveBeenCalledTimes(1);
+
+    // 虚拟光标遮罩 showMask / hideMask 透传
+    await ctrl.showMask();
+    expect(mockControllerFns.showMask).toHaveBeenCalledTimes(1);
+    await ctrl.hideMask();
+    expect(mockControllerFns.hideMask).toHaveBeenCalledTimes(1);
 
     // 点击被过滤的删除按钮 [2] 被拒绝，绝不透传给 PageController
     const blockedClick = await ctrl.click(2, "readonly");
@@ -132,6 +167,7 @@ describe("jellyDomController · 懒加载 PageController 窄适配器", () => {
     expect((await ctrl.scroll({ direction: "down" }, "full")).ok).toBe(false);
 
     // cleanup & dispose 透传
+    mockControllerFns.cleanUpHighlights.mockClear();
     await ctrl.cleanup();
     expect(mockControllerFns.cleanUpHighlights).toHaveBeenCalledTimes(1);
     ctrl.dispose();

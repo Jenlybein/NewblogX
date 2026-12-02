@@ -103,7 +103,7 @@ const columns: DataTableColumns<DeadLetterItem> = [
   {
     title: '状态',
     key: 'status',
-    width: 84,
+    width: 76,
     render: (row) =>
       h(
         NTag,
@@ -114,19 +114,19 @@ const columns: DataTableColumns<DeadLetterItem> = [
   {
     title: '来源 · 源表',
     key: 'stream',
-    minWidth: 185,
+    minWidth: 155,
     render: (row) => renderStack(streamLabel(row.stream), `${row.source_table || '-'} · ${cdcActionLabel(row.action)}`),
   },
   {
     title: '任务 · 目标键',
     key: 'cdc_job_id',
-    minWidth: 200,
+    minWidth: 175,
     render: (row) => renderStack(row.cdc_job_id || '-', row.target_key, true),
   },
   {
     title: '重试 · 最后错误',
     key: 'error_msg',
-    minWidth: 190,
+    minWidth: 170,
     render: (row) =>
       renderStack(
         `${row.error_code || ''} ${row.error_msg || ''}`.trim() || '-',
@@ -136,13 +136,13 @@ const columns: DataTableColumns<DeadLetterItem> = [
   {
     title: '时间',
     key: 'updated_at',
-    width: 154,
+    width: 136,
     render: (row) => h('span', { class: 'dlq-ts tabular-nums' }, formatDateTime(row.updated_at || row.created_at)),
   },
   {
     title: '操作',
     key: 'actions',
-    width: 162,
+    width: 148,
     align: 'right',
     render: (row) =>
       h('div', { class: 'dlq-row-actions' }, [
@@ -486,6 +486,7 @@ onMounted(() => {
       :data="rows"
       :loading="loading"
       :bordered="false"
+      :scroll-x="900"
       :row-key="(row: DeadLetterItem) => String(row.id)"
     />
 
@@ -674,9 +675,14 @@ onMounted(() => {
 
 .dlq-row-actions {
   display: inline-flex;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: flex-end;
   gap: 4px;
+}
+
+.dlq-row-actions :deep(.n-button) {
+  padding: 0 6px;
 }
 
 .dlq-pagination {

@@ -1051,3 +1051,166 @@ type stubRunnerFunc func(ctx context.Context, aiConf conf.AI, req agent.RunReque
 func (f stubRunnerFunc) Run(ctx context.Context, aiConf conf.AI, req agent.RunRequest, emit agent.Emitter) error {
 	return f(ctx, aiConf, req, emit)
 }
+
+type recordingModelFactory struct {
+	mu      sync.Mutex
+	models  []string
+	scenes  []string
+	prompts [][]*schema.Message
+}
+
+func (f *recordingModelFactory) ToolCallingChatModel(ctx context.Context, spec llm.ProviderSpec) (model.ToolCallingChatModel, error) {
+	f.mu.Lock()
+	f.models = append(f.models, spec.Model)
+	f.scenes = append(f.scenes, ai.CallMetaFrom(ctx).Scene)
+	f.mu.Unlock()
+	return &domFakeModel{
+		scripts: []func(int, []*schema.Message) *schema.Message{
+			func(_ int, in []*schema.Message) *schema.Message {
+				cp := make([]*schema.Message, len(in))
+				for i, m := range in {
+					if m != nil {
+						c := *m
+						cp[i] = &c
+					}
+				}
+				f.mu.Lock()
+				f.prompts = append(f.prompts, cp)
+				f.mu.Unlock()
+				return schema.AssistantMessage("已处理。", nil)
+			},
+		},
+	}, nil
+}
+
+func TestDOMAgentSceneAuditAndCrossArticleAnchoringPrompt(t *testing.T) {
+	artID := ctype.NewID(88001)
+	tk := tools.NewToolkit(tools.ReadPorts{
+		GetPublicArticle: func(_ context.Context, id ctype.ID) (*tools.PublicArticle, error) {
+			if id == artID {
+				return &tools.PublicArticle{
+					ID:         artID,
+					Title:      "当前文章 B",
+					AuthorName: "作者",
+					Content:    "正文内容 B",
+				}, nil
+			}
+			return nil, apperr.New(apperr.CodeAIArticleUnavailable)
+		},
+	}, 30*time.Second)
+
+	t.Run("DOM 模式下默认继承原分支路由但 CallMeta.Scene 记为 SceneAgentDOM，且伴读与 DOM 提示词包含跨篇锚定说明", func(t *testing.T) {
+		rec := &recordingModelFactory{}
+		runner, err := agent.NewGraphRunner(agent.GraphRunnerOptions{
+			ModelFactory:    rec,
+			Toolkit:         tk,
+			CompanionPrompt: agent.NewPromptBuilder(),
+		})
+		if err != nil {
+			t.Fatalf("NewGraphRunner: %v", err)
+		}
+
+		aiConf := newTestDOMAIConf(conf.DOMAgentScopeAdminOnly)
+		aiConf.Providers = map[string]*conf.AIProvider{
+			"p-default": {ID: "p-default", Vendor: "openai", Model: "model-default", Fields: map[string]string{"api_key": "k"}},
+			"p-comp":    {ID: "p-comp", Vendor: "openai", Model: "model-companion", Fields: map[string]string{"api_key": "k"}},
+		}
+		aiConf.Profiles = map[string]conf.AIProfile{
+			conf.AIProfileDefaultKey: {ProviderID: "p-default"},
+			"companion_prof":         {ProviderID: "p-comp"},
+		}
+		aiConf.SceneRoutes = map[string]string{
+			ai.SceneArticleCompanion: "companion_prof",
+		}
+
+		var seq atomic.Uint64
+		mgr := agent.NewRunManager(agent.ManagerOptions{
+			Store:       agent.NewMemoryRunStore(),
+			Runner:      runner,
+			AIConfig:    func() conf.AI { return aiConf },
+			NextID:      func() (ctype.ID, error) { return ctype.NewID(910000 + seq.Add(1)), nil },
+			RunTimeout:  3 * time.Second,
+			BatchWindow: 5 * time.Millisecond,
+		})
+		t.Cleanup(func() { _ = mgr.Shutdown(context.Background()) })
+
+		adminID := ctype.NewID(1)
+		// 1) 伴读 + DOM 模式（未单独配置 agent_dom 路由）：继承 article_companion 路由 model-companion，但上报场景为 agent_dom
+		run1, err := mgr.CreateRun(context.Background(), adminID, true, agent.RunRequest{
+			Scope: "global",
+			PageContext: agent.PageContext{
+				Kind:      "article",
+				ArticleID: &artID,
+			},
+			Messages: []agent.Message{
+				{Role: "user", Content: "[当时阅读：《旧文章 A》] 旧文章核心是什么？"},
+				{Role: "assistant", Content: "旧文章 A 讲了调度器。"},
+				{Role: "user", Content: "总结本文并和上一篇对比"},
+			},
+			DOMMode: true,
+			DOMSnapshot: &agent.DOMSnapshot{
+				SnapshotID: "snap_dom_1",
+				URL:        "/article/" + artID.String(),
+				Summary:    "当前页面",
+			},
+		})
+		if err != nil {
+			t.Fatalf("CreateRun companion+dom: %v", err)
+		}
+		if err := mgr.Subscribe(context.Background(), adminID, run1, "", func(agent.Event) error { return nil }); err != nil {
+			t.Fatalf("Subscribe companion+dom: %v", err)
+		}
+
+		// 2) 全站探索 + DOM 模式（配置了显式 agent_dom 路由）：走 agent_dom 专属模型，且上报场景为 agent_dom
+		aiConf.Providers["p-dom"] = &conf.AIProvider{
+			ID: "p-dom", Vendor: "openai", Model: "model-dom-dedicated", Fields: map[string]string{"api_key": "k"},
+		}
+		aiConf.Profiles["dom_prof"] = conf.AIProfile{ProviderID: "p-dom"}
+		aiConf.SceneRoutes[ai.SceneAgentDOM] = "dom_prof"
+
+		run2, err := mgr.CreateRun(context.Background(), adminID, true, agent.RunRequest{
+			Scope:    "global",
+			Messages: []agent.Message{{Role: "user", Content: "帮我筛选最新文章"}},
+			DOMMode:  true,
+			DOMSnapshot: &agent.DOMSnapshot{
+				SnapshotID: "snap_dom_2",
+				URL:        "/articles",
+				Summary:    "文章列表",
+			},
+		})
+		if err != nil {
+			t.Fatalf("CreateRun explore+dom: %v", err)
+		}
+		if err := mgr.Subscribe(context.Background(), adminID, run2, "", func(agent.Event) error { return nil }); err != nil {
+			t.Fatalf("Subscribe explore+dom: %v", err)
+		}
+
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		if len(rec.models) != 2 || len(rec.scenes) != 2 {
+			t.Fatalf("期望 2 次模型调用，实际 models=%v scenes=%v", rec.models, rec.scenes)
+		}
+		if rec.models[0] != "model-companion" {
+			t.Fatalf("未显式配置 agent_dom 路由时应继承 article_companion 路由(model-companion)，实际 %q", rec.models[0])
+		}
+		if rec.scenes[0] != ai.SceneAgentDOM {
+			t.Fatalf("伴读 DOM 模式 CallMeta.Scene 应为 %q，实际 %q", ai.SceneAgentDOM, rec.scenes[0])
+		}
+		if rec.models[1] != "model-dom-dedicated" {
+			t.Fatalf("显式配置 agent_dom 路由时应走专属模型(model-dom-dedicated)，实际 %q", rec.models[1])
+		}
+		if rec.scenes[1] != ai.SceneAgentDOM {
+			t.Fatalf("探索 DOM 模式 CallMeta.Scene 应为 %q，实际 %q", ai.SceneAgentDOM, rec.scenes[1])
+		}
+
+		// 检查伴读与 DOM 系统提示词均包含跨篇锚定说明（<article_context> + [当时阅读：《...》]）
+		compSys := rec.prompts[0][0].Content
+		if !strings.Contains(compSys, "[当时阅读：《") || !strings.Contains(compSys, "<article_context>") {
+			t.Fatalf("伴读系统提示词缺少跨篇锚定说明: %s", compSys)
+		}
+		domSys := rec.prompts[1][0].Content
+		if !strings.Contains(domSys, "[当时阅读：《") || !strings.Contains(domSys, "<article_context>") {
+			t.Fatalf("DOM 系统提示词缺少跨篇锚定说明: %s", domSys)
+		}
+	})
+}

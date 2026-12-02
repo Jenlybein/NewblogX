@@ -32,7 +32,7 @@ const trailMode = computed<"pixel" | "smoke">(() => {
 // 首页三个数据源（轮播 / 热门置顶 / 最新文章）在 composable 里**同时发起**，
 // 并按渲染环境决定等谁：服务端等齐（SSR 的 HTML 里要有内容），
 // 客户端跳转一个都不等（先出骨架），首屏 hydration 只等不在 payload 里的分页首屏。
-const { bannerData, bannerPending, hotTopData, sidebarCardsData, latestPager, latestRequestError } =
+const { bannerData, bannerPending, hotTopData, sidebarCardsData, sidebarPending, latestPager, latestRequestError } =
   await useHomePageSources();
 
 
@@ -74,7 +74,6 @@ const latestPending = computed(() => latestPager.pending.value);
 const latestPage = computed(() => latestPager.currentPage.value);
 const latestHasPrevious = computed(() => latestPager.hasPreviousPage.value);
 const latestHasNext = computed(() => latestPager.hasNextPage.value);
-const siteBootstrapPending = computed(() => !siteStore.fetched);
 const latestFailed = computed(() => Boolean(latestRequestError.value));
 
 // 首屏封面的分层动效（ADR-0011 决策 9，全部归口 #23 的同一份预算）：
@@ -236,7 +235,7 @@ async function handleRetryLatest() {
       </div>
 
       <HomeSidebar
-        :pending="siteBootstrapPending || bannerPending"
+        :pending="sidebarPending"
         :sidebar-cards="sidebarCards"
         :pinned-article-ids="pinnedArticleIds"
         sticky

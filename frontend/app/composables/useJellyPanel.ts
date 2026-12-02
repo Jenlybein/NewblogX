@@ -26,6 +26,7 @@ import {
   type JellyDomController,
 } from "~/utils/jellyDomController";
 import { isForbiddenDomRoute, type DomAgentMode, type DomSnapshotPayload } from "~/utils/jellyDomGuard";
+import { BRAND, brandFullName } from "~/utils/brand";
 import {
   JELLY_PERSIST_THROTTLE_MS,
   JELLY_TAB_HEARTBEAT_INTERVAL_MS,
@@ -34,7 +35,9 @@ import {
   cloneJellyPersistedMessage,
   compareJellyStreamCursor,
   createBrowserJellySyncTransport,
+  formatCrossArticleConversationHistory,
   generateJellyTabId,
+  isJellySessionIdleExpired,
   isRemoteRunLockFresh,
   isRunWindowExpired,
   normalizeJellyScope,
@@ -324,6 +327,20 @@ function normalizeDomAgentMode(raw: unknown): DomAgentMode {
   return "none";
 }
 
+const UNIFIED_STORAGE_SCOPE = "global";
+
+function cleanDocumentArticleTitle(): string {
+  if (typeof document === "undefined" || typeof document.title !== "string") return "";
+  const raw = document.title.trim();
+  if (!raw) return "";
+  const suffixPattern = new RegExp(`\\s*[·\\-|—]\\s*${BRAND.name.en}.*$`, "u");
+  const cleaned = raw.replace(suffixPattern, "").trim();
+  if (!cleaned || cleaned === brandFullName() || cleaned === BRAND.name.en || cleaned === "文章详情") {
+    return "";
+  }
+  return cleaned;
+}
+
 function readBrowserLocalStorage(): JellyStorageLike | null {
   if (typeof window === "undefined") return null;
   try {
@@ -382,6 +399,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
   const remoteGenerating = ref(false);
   const activeRun = ref<JellyActiveRunState | null>(null);
   const bucketRev = ref(0);
+  const lastActivityAt = ref(0);
   const executedActionIds = ref<string[]>([]);
   const domAgentAllowed = ref(false);
   const domAgentMode = ref<DomAgentMode>("none");
@@ -444,10 +462,20 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     const info = resolveScope();
     return {
       scope: normalizeJellyScope(info.scope),
-      articleId: info.articleId,
+      articleId: info.articleId?.trim() || undefined,
     };
   });
-  const isArticleScope = computed(() => Boolean(currentScopeInfo.value.articleId));
+  const currentArticleId = computed(() => currentScopeInfo.value.articleId ?? "");
+  const isArticleScope = computed(() => Boolean(currentArticleId.value));
+  const currentArticleTitle = computed(() => {
+    const activeId = currentArticleId.value;
+    if (!activeId) return "";
+    const fromReader = readerContext?.activeArticle?.value;
+    if (fromReader && fromReader.articleId === activeId && fromReader.title.trim()) {
+      return fromReader.title.trim();
+    }
+    return cleanDocumentArticleTitle();
+  });
   const currentPath = computed(() => resolveCurrentPath());
   const isForbiddenDomPage = computed(() => isForbiddenDomRoute(currentPath.value));
   const canToggleDomMode = computed(
@@ -466,12 +494,23 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       !isForbiddenDomPage.value,
   );
 
+  function showDomMaskSafe(ctrl?: JellyDomController | null) {
+    const target = ctrl ?? domController;
+    void target?.showMask?.().catch(() => {});
+  }
+
+  function hideDomMaskSafe(ctrl?: JellyDomController | null) {
+    const target = ctrl ?? domController;
+    void target?.hideMask?.().catch(() => {});
+  }
+
   function disposeDomController() {
     const ctrl = domController;
     domController = null;
     domControllerPromise = null;
     latestDomSnapshotId = "";
     domControllerLoading.value = false;
+    hideDomMaskSafe(ctrl);
     try {
       ctrl?.dispose();
     } catch {
@@ -532,6 +571,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
   function setDomModeEnabled(enabled: boolean) {
     if (!enabled) {
       domModeEnabled.value = false;
+      hideDomMaskSafe();
       void domController?.cleanup().catch(() => {});
       return;
     }
@@ -720,6 +760,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       {
         rev: bucketRev.value,
         updatedAt: now(),
+        lastActivityAt: lastActivityAt.value,
         messages: messages.value,
         activeRun: activeRun.value,
         executedActionIds: executedActionIds.value,
@@ -793,6 +834,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     remoteGenerating.value = false;
     clearHeartbeatTimer();
     clearRemoteWatchdog();
+    hideDomMaskSafe();
     persistNow(true);
     if (target && endedRunId && loadedUserId) {
       syncTransport?.postMessage({
@@ -906,6 +948,8 @@ export function useJellyPanel(deps: JellyPanelDeps) {
         if (index < 0) {
           outcome = { ok: false, message: "目标元素编号无效，无法执行点击。" };
         } else {
+          const ctrl = await ensureDomController();
+          showDomMaskSafe(ctrl);
           outcome = await runDomToolCommand("dom_click", { index }, domAgentMode.value, snapshotId);
         }
       } catch (err) {
@@ -915,6 +959,9 @@ export function useJellyPanel(deps: JellyPanelDeps) {
         };
       }
 
+      if (!activeRun.value) {
+        hideDomMaskSafe();
+      }
       clearPendingDomCallId(runId, callId);
       await submitDomToolResultSafe(runId, {
         call_id: callId,
@@ -1050,6 +1097,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       if (event.type === "delta") {
         const chunk = typeof event.data?.content === "string" ? event.data.content : "";
         if (!chunk) return;
+        lastActivityAt.value = now();
         if (msg) {
           msg.content += chunk;
         }
@@ -1124,6 +1172,8 @@ export function useJellyPanel(deps: JellyPanelDeps) {
         }
 
         if (confirm) {
+          // 收到写操作/高危确认卡片时立即收起虚拟光标遮罩，方便用户清晰查看页面并点击确认或取消。
+          hideDomMaskSafe();
           upsertMessageActionCard(
             assistantMessageId,
             {
@@ -1147,6 +1197,8 @@ export function useJellyPanel(deps: JellyPanelDeps) {
         void (async () => {
           let outcome: JellyDomActionResult;
           try {
+            const ctrl = await ensureDomController();
+            showDomMaskSafe(ctrl);
             outcome = await runDomToolCommand(tool, rawParams, domAgentMode.value, snapshotId);
           } catch (err) {
             outcome = {
@@ -1168,6 +1220,8 @@ export function useJellyPanel(deps: JellyPanelDeps) {
 
       if (event.type === "done") {
         terminalStatus = "done";
+        lastActivityAt.value = now();
+        hideDomMaskSafe();
         void domController?.cleanup().catch(() => {});
         if (msg) {
           msg.streaming = false;
@@ -1180,6 +1234,8 @@ export function useJellyPanel(deps: JellyPanelDeps) {
 
       if (event.type === "canceled") {
         terminalStatus = "canceled";
+        lastActivityAt.value = now();
+        hideDomMaskSafe();
         void domController?.cleanup().catch(() => {});
         if (msg) {
           msg.streaming = false;
@@ -1193,6 +1249,8 @@ export function useJellyPanel(deps: JellyPanelDeps) {
 
       if (event.type === "error") {
         terminalStatus = "error";
+        lastActivityAt.value = now();
+        hideDomMaskSafe();
         void domController?.cleanup().catch(() => {});
         const errCode = typeof event.data?.code === "string" ? event.data.code : undefined;
         const errMsg = typeof event.data?.message === "string" ? event.data.message : "";
@@ -1219,6 +1277,8 @@ export function useJellyPanel(deps: JellyPanelDeps) {
 
       if (!terminalStatus) {
         terminalStatus = "done";
+        lastActivityAt.value = now();
+        hideDomMaskSafe();
         const msg = findAssistantMessage(assistantMessageId);
         if (msg) {
           msg.streaming = false;
@@ -1241,6 +1301,8 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       }
 
       terminalStatus = "error";
+      lastActivityAt.value = now();
+      hideDomMaskSafe();
       const msg = findAssistantMessage(assistantMessageId);
       if (msg) {
         msg.streaming = false;
@@ -1256,6 +1318,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       }
 
       if (epoch === bucketEpoch && !controller.signal.aborted && terminalStatus) {
+        hideDomMaskSafe();
         activeRun.value = null;
         pending.value = false;
         remoteGenerating.value = false;
@@ -1278,7 +1341,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     }
   }
 
-  function loadBucket(userId: string, scope: string) {
+  function loadBucket(userId: string) {
     if (dirtyPersist && loadedUserId) {
       persistNow(false);
     }
@@ -1287,13 +1350,15 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     const epoch = bucketEpoch;
 
     loadedUserId = userId;
-    loadedScope = normalizeJellyScope(scope);
+    // 单一统一会话分桶（"global"）：跨全站与文章页不切分桶、不断流，按登录账号隔离。
+    loadedScope = UNIFIED_STORAGE_SCOPE;
 
     // 退出登录或未登录：立即清空内存态，彻底隔离不同账号会话。
     if (!loadedUserId) {
       messages.value = [];
       activeRun.value = null;
       bucketRev.value = 0;
+      lastActivityAt.value = 0;
       executedActionIds.value = [];
       pending.value = false;
       remoteGenerating.value = false;
@@ -1302,6 +1367,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
 
     const bucket = readJellyChatBucket(storage, loadedUserId, loadedScope);
     bucketRev.value = bucket.rev;
+    lastActivityAt.value = bucket.lastActivityAt || bucket.updatedAt || 0;
     messages.value = bucket.messages.map((m) => cloneJellyPersistedMessage(m));
     activeRun.value = bucket.activeRun ? { ...bucket.activeRun } : null;
     executedActionIds.value = [...bucket.executedActionIds];
@@ -1340,10 +1406,37 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     void attachToRun(run.runId, run.cursor, run.assistantMessageId, epoch, true);
   }
 
-  function conversationHistory(): AiConversationMessage[] {
-    return messages.value
-      .filter((message) => !message.streaming && !message.expired && message.content.trim())
-      .map((message) => ({ role: message.role, content: message.content }));
+  /** 打开面板或发送前检查：若无进行中 run 且静默超过 3 小时，自动开启全新会话并同步其它标签页。 */
+  function checkAndResetIdleSession(): boolean {
+    if (!loadedUserId || activeRun.value || pending.value || remoteGenerating.value) {
+      return false;
+    }
+    const snapshot = {
+      activeRun: activeRun.value,
+      messages: messages.value,
+      lastActivityAt: lastActivityAt.value,
+      updatedAt: lastActivityAt.value,
+    };
+    if (!isJellySessionIdleExpired(snapshot, now())) {
+      return false;
+    }
+    messages.value = [];
+    selectedText.value = "";
+    executedActionIds.value = [];
+    lastActivityAt.value = 0;
+    persistNow(true);
+    syncTransport?.postMessage({
+      type: "bucket_clear",
+      tabId,
+      userId: normalizeJellyUserId(loadedUserId),
+      scope: loadedScope,
+      rev: bucketRev.value,
+    });
+    return true;
+  }
+
+  function conversationHistory(activeArticleId?: string): AiConversationMessage[] {
+    return formatCrossArticleConversationHistory(messages.value, activeArticleId);
   }
 
   async function send(explicitContent?: string, options?: JellySendOptions) {
@@ -1355,14 +1448,27 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     sendInFlight = true;
     stopRequested = false;
     try {
+      const activeArticleId = currentArticleId.value;
+      const activeArticleTitle = currentArticleTitle.value;
+      const articleStamp = activeArticleId
+        ? {
+            articleId: activeArticleId,
+            ...(activeArticleTitle ? { articleTitle: activeArticleTitle } : {}),
+          }
+        : {};
+
       if (!isAvailable.value) {
         messages.value = trimMessagesToCap([
           ...messages.value,
-          createMessage("user", content),
-          createMessage("assistant", JELLY_PANEL_ERROR_TEXTS.disabled, { errorKind: "disabled" }),
+          createMessage("user", content, articleStamp),
+          createMessage("assistant", JELLY_PANEL_ERROR_TEXTS.disabled, {
+            errorKind: "disabled",
+            ...articleStamp,
+          }),
         ]);
         draft.value = "";
         selectedText.value = "";
+        lastActivityAt.value = now();
         persistNow(true);
         return;
       }
@@ -1375,34 +1481,38 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       }
 
       const uid = currentUserId.value;
-      const scopeInfo = currentScopeInfo.value;
-      if (uid && (uid !== loadedUserId || scopeInfo.scope !== loadedScope)) {
-        loadBucket(uid, scopeInfo.scope);
+      if (uid && uid !== loadedUserId) {
+        loadBucket(uid);
       }
 
       // 发送前复查一次最新存储：防止另一标签页刚刚抢先开始生成造成并发覆写。
       if (loadedUserId) {
         const latest = readJellyChatBucket(storage, loadedUserId, loadedScope);
         if (isRemoteRunLockFresh(latest.activeRun, tabId, now())) {
-          loadBucket(loadedUserId, loadedScope);
+          loadBucket(loadedUserId);
           return;
         }
       }
+
+      // 超过 3 小时无活跃且无运行中任务：发送前自动开启新会话。
+      checkAndResetIdleSession();
 
       const quotedSelection = (options?.selectedText ?? selectedText.value)
         .trim()
         .slice(0, SHADOW_SELECTION_MAX_CHARS);
       const intentHint = options?.intentHint?.trim() || "";
 
-      const history = conversationHistory();
-      const userMessage = createMessage("user", content);
+      const history = conversationHistory(activeArticleId || undefined);
+      const userMessage = createMessage("user", content, articleStamp);
       const assistantMessage = createMessage("assistant", "", {
         streaming: true,
         retryPrompt: content,
+        ...articleStamp,
       });
       messages.value = trimMessagesToCap([...messages.value, userMessage, assistantMessage]);
       draft.value = "";
       selectedText.value = "";
+      lastActivityAt.value = now();
       pending.value = true;
 
       if (stopRequested) {
@@ -1418,10 +1528,10 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       const epoch = bucketEpoch;
       let runId = "";
       try {
-        const pageContext = scopeInfo.articleId
+        const pageContext = activeArticleId
           ? {
               kind: "article",
-              article_id: scopeInfo.articleId,
+              article_id: activeArticleId,
               ...(quotedSelection ? { selected_text: quotedSelection } : {}),
             }
           : { kind: "global" };
@@ -1431,6 +1541,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
           const ctrl = await ensureDomController();
           initialDomSnapshot = await ctrl.observe(domAgentMode.value);
           latestDomSnapshotId = initialDomSnapshot.snapshot_id;
+          showDomMaskSafe(ctrl);
         }
         const created = await agentApi.createRun({
           scope: loadedScope,
@@ -1446,6 +1557,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
         });
         runId = created.run_id;
       } catch (error) {
+        hideDomMaskSafe();
         if (epoch !== bucketEpoch) return;
         const classified = classifyJellyPanelError(error);
         assistantMessage.streaming = false;
@@ -1503,6 +1615,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
 
     const current = activeRun.value;
     detachLocalStream();
+    hideDomMaskSafe();
 
     if (!current) {
       pending.value = false;
@@ -1522,6 +1635,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     activeRun.value = null;
     pending.value = false;
     remoteGenerating.value = false;
+    lastActivityAt.value = now();
     persistNow(true);
     void domController?.cleanup().catch(() => {});
 
@@ -1562,8 +1676,10 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     draft.value = "";
     selectedText.value = "";
     activeRun.value = null;
+    lastActivityAt.value = 0;
     pending.value = false;
     remoteGenerating.value = false;
+    hideDomMaskSafe();
     persistNow(true);
     void domController?.cleanup().catch(() => {});
 
@@ -1598,6 +1714,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
   }
 
   function openPanel() {
+    checkAndResetIdleSession();
     open();
   }
 
@@ -1632,7 +1749,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       if (nextUid !== loadedUserId) {
         suppressNextAuthBroadcast = true;
         handleRemoteAuthChanged?.(nextUid);
-        loadBucket(nextUid, currentScopeInfo.value.scope);
+        loadBucket(nextUid);
         suppressNextAuthBroadcast = false;
       }
       return;
@@ -1644,6 +1761,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     if (message.type === "run_start") {
       if (message.rev < bucketRev.value) return;
       bucketRev.value = message.rev;
+      lastActivityAt.value = now();
       detachLocalStream();
       const existingIds = new Set(messages.value.map((m) => m.id));
       const next = [...messages.value];
@@ -1658,6 +1776,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     }
 
     if (message.type === "run_delta") {
+      lastActivityAt.value = now();
       if (activeRun.value && activeRun.value.runId === message.runId) {
         activeRun.value.cursor = message.cursor || activeRun.value.cursor;
         activeRun.value.heartbeatAt = message.heartbeatAt;
@@ -1684,6 +1803,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       if (message.rev >= bucketRev.value) {
         bucketRev.value = message.rev;
       }
+      lastActivityAt.value = now();
       clearRemoteWatchdog();
       const idx = messages.value.findIndex((m) => m.id === message.assistantMessage.id);
       if (idx >= 0) {
@@ -1719,6 +1839,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     if (message.type === "bucket_clear") {
       if (message.rev < bucketRev.value) return;
       bucketRev.value = message.rev;
+      lastActivityAt.value = 0;
       detachLocalStream();
       messages.value = [];
       activeRun.value = null;
@@ -1749,39 +1870,45 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     window.addEventListener("pagehide", handlePageHide);
   }
 
-  // 监听账号与页面作用域变化：立即切换隔离分桶、向其它标签页广播切号/登出信号、清空跨篇残留划词，并自动检测 5 分钟内断点续传。
+  // 仅监听登录账号变化：切号/登出时切换账号隔离分桶并广播信号；绝不因路由切进/切出文章页切换分桶或断开正在进行的流！
   watch(
-    [currentUserId, () => currentScopeInfo.value.scope],
-    ([uid, scope], prev) => {
-      if (prev && prev[1] !== scope) {
-        selectedText.value = "";
-      }
-      if (prev && prev[0] !== uid && !suppressNextAuthBroadcast) {
+    currentUserId,
+    (uid, prev) => {
+      if (prev !== undefined && prev !== uid && !suppressNextAuthBroadcast) {
         syncTransport?.postMessage({
           type: "auth_changed",
           tabId,
           userId: uid,
         });
       }
-      if (!prev || prev[0] !== uid) {
-        void refreshDomCapabilities(uid);
-      }
-      loadBucket(uid, scope);
+      void refreshDomCapabilities(uid);
+      loadBucket(uid);
     },
     { immediate: true },
   );
 
-  // 面板展开且已登录时刷新一次 DOM 操控能力，确保后台实时开关生效。
-  watch(isOpen, (opened) => {
-    if (opened && currentUserId.value) {
-      void refreshDomCapabilities(currentUserId.value);
+  // 跨路由/跨文章导航时仅清理残留的上一篇文章划选文本，保留统一对话流与运行中任务不断线。
+  watch(currentArticleId, (nextArticleId, prevArticleId) => {
+    if (prevArticleId !== undefined && nextArticleId !== prevArticleId) {
+      selectedText.value = "";
     }
   });
 
-  // 跳转到安全禁区路由时自动关闭「页面操作」开关并清理页面高亮。
+  // 面板展开时：检查 3 小时静默自动新会话，并刷新一次 DOM 操控能力，确保后台实时开关生效。
+  watch(isOpen, (opened) => {
+    if (opened) {
+      checkAndResetIdleSession();
+      if (currentUserId.value) {
+        void refreshDomCapabilities(currentUserId.value);
+      }
+    }
+  });
+
+  // 跳转到安全禁区路由时自动关闭「页面操作」开关、隐藏虚拟光标遮罩并清理页面高亮。
   watch(isForbiddenDomPage, (forbidden) => {
     if (forbidden && domModeEnabled.value) {
       domModeEnabled.value = false;
+      hideDomMaskSafe();
       void domController?.cleanup().catch(() => {});
     }
   });
@@ -1792,7 +1919,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       () => readerContext.pendingSelection.value,
       (snippet) => {
         if (!snippet || !snippet.text.trim()) return;
-        const activeArticleId = currentScopeInfo.value.articleId;
+        const activeArticleId = currentArticleId.value;
         if (activeArticleId && snippet.articleId === activeArticleId) {
           selectedText.value = snippet.text.trim().slice(0, SHADOW_SELECTION_MAX_CHARS);
           readerContext.clearSelection();
@@ -1823,6 +1950,8 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     isOpen,
     isAvailable,
     isArticleScope,
+    currentArticleId,
+    currentArticleTitle,
     messages,
     draft,
     selectedText,

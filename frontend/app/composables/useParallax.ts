@@ -1,5 +1,6 @@
-import { computed, getCurrentScope, onScopeDispose, ref, watch, type ComputedRef, type Ref } from "vue";
+import { computed, getCurrentInstance, getCurrentScope, onMounted, onScopeDispose, ref, watch, type ComputedRef, type Ref } from "vue";
 import { useScroll } from "motion-v";
+import { useNuxtApp } from "#imports";
 
 import {
   useMotionPreference,
@@ -63,7 +64,20 @@ export function useParallax(options: UseParallaxOptions = {}): Parallax {
     offset.value = clampParallaxOffset(current * PARALLAX_STRENGTH, prefersReducedMotion.value);
   }
 
-  apply(lastScrollY);
+  const isHydrating = (() => {
+    try {
+      return Boolean(useNuxtApp().isHydrating);
+    } catch {
+      return false;
+    }
+  })();
+  if (isHydrating && getCurrentInstance()) {
+    onMounted(() => {
+      apply(scrollValue.get());
+    });
+  } else {
+    apply(lastScrollY);
+  }
   // 取消订阅是 `on()` 的返回值；卸载时调 `stopScroll()`（MotionValue 没有 `off`）。
   const stopScroll = scrollValue.on("change", apply);
   // 系统切换「减少动态」时立刻归零（不只是新滚动才归零）。

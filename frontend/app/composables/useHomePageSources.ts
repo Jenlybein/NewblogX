@@ -1,4 +1,5 @@
 import { shallowRef } from "vue";
+import { useNuxtApp } from "#imports";
 import { usePagedResourceCache } from "~/composables/usePagedResourceCache";
 import { useReaderSwrAsyncData } from "~/composables/useReaderSwrAsyncData";
 import { getHotTopArticles } from "~/services/article";
@@ -121,6 +122,23 @@ export async function useHomePageSources(options: HomePageSourcesOptions = {}) {
     cache: options.swrCache,
   });
 
+  // 仅在首屏 hydration 且 SSR 已把首页分页第 1 页写入 payload 时直接复用，
+  // 杜绝 30s 匿名 SSR 缓存期内阅读数/列表变化导致首页信息流 Hydration Mismatch。
+  const readHydratedLatestPage1 = (): HomeLatestPage | null => {
+    if (mode !== "hydration") return null;
+    try {
+      const app = useNuxtApp() as { payload?: { data?: Record<string, unknown> } };
+      const cached = app?.payload?.data?.[READER_HOME_CACHE_KEYS.latestArticles] as HomeLatestPage | undefined;
+      if (cached && Array.isArray(cached.items)) {
+        return cached;
+      }
+    } catch {
+      // 非 Nuxt 上下文（单测）回落正常请求。
+    }
+    return null;
+  };
+  let hydratedLatestConsumed = false;
+
   const latestPager = await usePagedResourceCache({
     cacheKey: () => READER_HOME_CACHE_KEYS.latestArticles,
     pageSize: () => 9,
@@ -128,8 +146,16 @@ export async function useHomePageSources(options: HomePageSourcesOptions = {}) {
     initialLoad: mode === "navigation" ? "background" : "block",
     // 分页缓存：30 秒内返回首页直接命中（含翻过的页）；服务端渲染禁用。
     swrCache: mode === "server" ? null : options.swrCache,
-    fetchPage: (page, limit) =>
-      withFallback(
+    fetchPage: (page, limit) => {
+      if (page === 1 && !hydratedLatestConsumed) {
+        hydratedLatestConsumed = true;
+        const fromPayload = readHydratedLatestPage1();
+        if (fromPayload) {
+          latestRequestError.value = null;
+          return Promise.resolve(fromPayload);
+        }
+      }
+      return withFallback(
         "home-latest-articles",
         { items: [], hasMore: false },
         async () => {
@@ -139,12 +165,22 @@ export async function useHomePageSources(options: HomePageSourcesOptions = {}) {
         (error) => {
           latestRequestError.value = error;
         },
-      ),
+      );
+    },
   });
 
   if (mode === "server") {
     // 服务端等齐：除了分页首屏（上面 block 已经等过），还有三个 useAsyncData 源。
     await Promise.all([bannerSource, hotTopSource, sidebarSource, latestPager.ready]);
+    try {
+      const app = useNuxtApp() as { payload?: { data?: Record<string, unknown> } };
+      const page1 = latestPager.pages.value[1];
+      if (app?.payload?.data && page1) {
+        app.payload.data[READER_HOME_CACHE_KEYS.latestArticles] = page1;
+      }
+    } catch {
+      // 单测环境无 Nuxt payload 时忽略。
+    }
   }
 
   return {
@@ -152,6 +188,7 @@ export async function useHomePageSources(options: HomePageSourcesOptions = {}) {
     bannerPending: bannerSource.pending,
     hotTopData: hotTopSource.data,
     sidebarCardsData: sidebarSource.data,
+    sidebarPending: sidebarSource.pending,
     latestPager,
     latestRequestError,
   };

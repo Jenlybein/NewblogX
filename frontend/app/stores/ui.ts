@@ -26,14 +26,21 @@ export const useUiStore = defineStore("ui", () => {
    * 暗色 cookie 访问者命中浅色缓存 HTML（或反之）会立即触发 `themeRootClass` / 主题切换按钮图标 /
    * Naive UI `NConfigProvider` 水合错配。
    * 因此 SSR 与水合首帧统一按浅色基线渲染（首屏防闪白已由 `<head>` 前置脚本 `jelly-theme-init`
-   * 在绘制前同步钉好 `<html>` 类与 `theme-color`），客户端在 `app:mounted` 后立刻对齐 cookie 与系统偏好。
+   * 在绘制前同步钉好 `<html>` 类与 `theme-color`），客户端在 `<Suspense>` 水合彻底完成
+   * （`app:suspense:resolve`）后再对齐 cookie 与系统偏好。
    */
   const clientThemeReady = ref(!import.meta.server);
 
   if (!import.meta.server) {
-    let nuxtApp: { isHydrating?: boolean; hook?: (name: string, fn: () => void) => unknown } | null;
+    interface HydratingNuxtAppLike {
+      isHydrating?: boolean;
+      hook?: (name: string, fn: () => void) => unknown;
+      hooks?: { hookOnce?: (name: string, fn: () => void) => unknown };
+    }
+
+    let nuxtApp: HydratingNuxtAppLike | null;
     try {
-      nuxtApp = useNuxtApp() as { isHydrating?: boolean; hook?: (name: string, fn: () => void) => unknown };
+      nuxtApp = useNuxtApp() as HydratingNuxtAppLike;
     } catch {
       nuxtApp = null;
     }
@@ -43,18 +50,33 @@ export const useUiStore = defineStore("ui", () => {
         ? window.matchMedia(THEME_MEDIA_QUERY)
         : null;
 
-    if (nuxtApp?.isHydrating && typeof nuxtApp.hook === "function") {
-      // 水合阶段先与 SSR 保持一致（首屏背景已由 head 前置脚本按 cookie / 系统偏好钉好，不闪白），
-      // 挂载完成后立刻对齐用户 cookie 与系统偏好，避免 themeRootClass / 主题按钮图标触发水合错配。
+    const syncClientTheme = () => {
+      clientThemeReady.value = true;
+      if (query) {
+        systemPrefersDark.value = query.matches;
+      }
+    };
+
+    const canDeferUntilSuspenseResolve =
+      typeof nuxtApp?.hooks?.hookOnce === "function" || typeof nuxtApp?.hook === "function";
+
+    if (nuxtApp?.isHydrating && canDeferUntilSuspenseResolve) {
+      // 必须等 `app:suspense:resolve` 而不能用 `app:mounted`：
+      // 首页与文章页含顶层 `await`，`entry.js` 在 `vueApp.mount()` 返回后立即触发 `app:mounted`，
+      // 此时 `<Suspense>` 尚未水合页头与页面组件；若提前切到暗色会直接触发水合错配。
       clientThemeReady.value = false;
-      nuxtApp.hook("app:mounted", () => {
-        clientThemeReady.value = true;
-        if (query) {
-          systemPrefersDark.value = query.matches;
-        }
-      });
-    } else if (query) {
-      systemPrefersDark.value = query.matches;
+      if (typeof nuxtApp.hooks?.hookOnce === "function") {
+        nuxtApp.hooks.hookOnce("app:suspense:resolve", syncClientTheme);
+      } else if (typeof nuxtApp.hook === "function") {
+        let settled = false;
+        nuxtApp.hook("app:suspense:resolve", () => {
+          if (settled) return;
+          settled = true;
+          syncClientTheme();
+        });
+      }
+    } else {
+      syncClientTheme();
     }
 
     if (query) {

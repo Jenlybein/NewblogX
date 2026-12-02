@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { NDataTable } from 'naive-ui'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive } from 'vue'
 
@@ -145,5 +146,24 @@ describe('同步死信 /logs/dead-letter', () => {
       path: '/logs',
       query: { kind: 'replay', cdc_job_id: 'job-pending-1' },
     })
+  })
+
+  it('在 1280×800 视口下表格总宽与 scroll-x 收敛在 920px 以内，操作列完整渲染详情/回放/删除', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const table = wrapper.getComponent(NDataTable)
+    const scrollX = Number(table.props('scrollX'))
+    expect(Number.isFinite(scrollX)).toBe(true)
+    expect(scrollX).toBeGreaterThan(0)
+    expect(scrollX).toBeLessThanOrEqual(920)
+
+    const columns = (table.props('columns') ?? []) as { width?: number; minWidth?: number }[]
+    const totalColumnWidth = columns.reduce((sum, col) => sum + Number(col.width ?? col.minWidth ?? 0), 0)
+    expect(totalColumnWidth).toBeLessThanOrEqual(910)
+
+    expect(wrapper.get('[data-role="dead-letter-detail-101"]').text().trim()).toBe('详情')
+    expect(wrapper.get('[data-role="dead-letter-replay-link-101"]').text().trim()).toBe('回放')
+    expect(wrapper.get('[data-role="dead-letter-delete-101"]').text().trim()).toBe('删除')
   })
 })

@@ -21,7 +21,7 @@ import {
   NTag,
   useMessage,
 } from 'naive-ui'
-import type { DataTableColumns } from 'naive-ui'
+import type { DataTableColumns, SelectProps } from 'naive-ui'
 import AdminInfoTip from '~/components/admin/AdminInfoTip.vue'
 import { getLogChain, getLogDetail, getLogs } from '~/services/admin'
 import { SCENE_LABELS, aiResultLabel, sceneLabel } from '~/utils/aiTokens'
@@ -84,6 +84,14 @@ const chainLoaded = ref(false)
 const chainItems = ref<ChainTimelineItem[]>([])
 
 const sceneOptions = Object.entries(SCENE_LABELS).map(([value, label]) => ({ label, value }))
+// 11 个 AI 场景全部展开可见，避免默认虚拟滚动与 258px 高度截断末尾的「页面操控」(agent_dom)。
+const sceneSelectThemeOverrides: NonNullable<SelectProps['themeOverrides']> = {
+  peers: {
+    InternalSelectMenu: {
+      height: '420px',
+    },
+  },
+}
 const pageSizeOptions = [...PAGE_SIZE_OPTIONS]
 
 const currentKindHint = computed(() => LOG_KIND_OPTIONS.find((item) => item.value === kind.value)?.hint ?? '')
@@ -782,7 +790,10 @@ onMounted(() => {
           <NSelect
             v-model:value="filters.scene"
             :options="sceneOptions"
+            :virtual-scroll="false"
+            :theme-overrides="sceneSelectThemeOverrides"
             clearable
+            data-role="log-ai-scene-select"
             placeholder="场景"
             class="log-select-md"
             @update:value="applySearch"

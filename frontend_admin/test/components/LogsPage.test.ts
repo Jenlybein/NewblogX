@@ -1,8 +1,10 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { NSelect } from 'naive-ui'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive } from 'vue'
 
 import LogsPage from '~/pages/logs/index.vue'
+import { SCENE_LABELS } from '~/utils/aiTokens'
 
 const { messageMock, routeMock, routerMock, adminApi } = vi.hoisted(() => ({
   messageMock: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
@@ -194,5 +196,34 @@ describe('日志中心 /logs', () => {
     )
     expect(wrapper.text()).toContain('article.create')
     expect(wrapper.text()).toContain('审计日志')
+  })
+
+  it('AI 调用场景下拉关闭虚拟滚动并完整暴露全部 11 个场景（含 agent_dom 页面操控）', async () => {
+    routeMock.query = reactive({ kind: 'ai' })
+    const wrapper = mountLogsPage()
+    await flushPromises()
+
+    const sceneSelect = wrapper
+      .findAllComponents(NSelect)
+      .find((select) => select.props('placeholder') === '场景')
+    expect(sceneSelect).toBeDefined()
+
+    const options = (sceneSelect!.props('options') ?? []) as { label: string; value: string }[]
+    expect(options).toHaveLength(Object.keys(SCENE_LABELS).length)
+    expect(options).toHaveLength(11)
+    expect(options).toContainEqual({ value: 'agent_dom', label: '页面操控' })
+    expect(sceneSelect!.props('virtualScroll')).toBe(false)
+
+    // 选择 agent_dom 后按该场景查询并同步到 URL
+    sceneSelect!.vm.$emit('update:value', 'agent_dom')
+    await flushPromises()
+
+    expect(adminApi.getLogs).toHaveBeenLastCalledWith(
+      'ai',
+      expect.objectContaining({ scene: 'agent_dom', page: 1, limit: 20 }),
+    )
+    expect(routerMock.replace).toHaveBeenLastCalledWith({
+      query: expect.objectContaining({ kind: 'ai', scene: 'agent_dom' }),
+    })
   })
 })

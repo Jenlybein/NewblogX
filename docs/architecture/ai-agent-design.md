@@ -396,7 +396,7 @@
 
 后端只给模型开放 **4 个最小原子 DOM 工具**：`dom_observe`（重新看页面）、`dom_scroll`（上下滚动）、`dom_click`（点击编号元素）、`dom_input`（在编号输入框填字）。
 
-当模型决定调用其中一个 DOM 工具时，Go 后端不会自己去碰 DOM，而是把这条指令变成一个 SSE `dom_tool_call` 事件发给前端，然后**把当前 goroutine 轻量挂起**（自动动作最多等 `15s`，人工确认卡最多等 `60s`）；前端收到后，唤起 `@page-agent/page-controller` 的虚拟鼠标指针去点页面、拍下操作后的最新快照，通过 `POST /api/ai/agent/runs/:id/tool-result` 回传给后端，唤醒大脑进入下一步思考。
+当模型决定调用其中一个 DOM 工具时，Go 后端不会自己去碰 DOM，而是把这条指令变成一个 SSE `dom_tool_call` 事件发给前端，然后**把当前 goroutine 轻量挂起**（自动动作最多等 `15s`，人工确认卡最多等 `60s`）；前端收到后，唤起 `@page-agent/page-controller` 的虚拟鼠标指针去点页面、拍下操作后的最新快照，通过 `POST /api/ai/agent/runs/:id/tool-result` 回传给后端，唤醒大脑进入下一步思考。**当「页面操作」开启时，后端自动屏蔽 `bookmark_article`、`like_article`、`navigate_page` 等后端直调白名单动作，确保模型全程通过虚拟鼠标 DOM 工具连贯操作页面，不被一次性卡片截胡中断。**
 
 <div class="svg-block">
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 390" role="img" aria-label="Go 统一大脑与浏览器 page-controller 双向挂起回执闭环" style="width:100%;max-width:880px;height:auto;display:block;margin:18px auto">

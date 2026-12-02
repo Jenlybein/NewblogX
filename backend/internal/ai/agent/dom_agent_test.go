@@ -1053,10 +1053,41 @@ func (f stubRunnerFunc) Run(ctx context.Context, aiConf conf.AI, req agent.RunRe
 }
 
 type recordingModelFactory struct {
-	mu      sync.Mutex
-	models  []string
-	scenes  []string
-	prompts [][]*schema.Message
+	mu         sync.Mutex
+	models     []string
+	scenes     []string
+	prompts    [][]*schema.Message
+	boundTools [][]string
+}
+
+type toolRecordingChatModel struct {
+	base model.ToolCallingChatModel
+	rec  *recordingModelFactory
+}
+
+func (m *toolRecordingChatModel) Generate(ctx context.Context, in []*schema.Message, opts ...model.Option) (*schema.Message, error) {
+	return m.base.Generate(ctx, in, opts...)
+}
+
+func (m *toolRecordingChatModel) Stream(ctx context.Context, in []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	return m.base.Stream(ctx, in, opts...)
+}
+
+func (m *toolRecordingChatModel) WithTools(infos []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	names := make([]string, 0, len(infos))
+	for _, info := range infos {
+		if info != nil {
+			names = append(names, info.Name)
+		}
+	}
+	m.rec.mu.Lock()
+	m.rec.boundTools = append(m.rec.boundTools, names)
+	m.rec.mu.Unlock()
+	next, err := m.base.WithTools(infos)
+	if err != nil {
+		return nil, err
+	}
+	return &toolRecordingChatModel{base: next, rec: m.rec}, nil
 }
 
 func (f *recordingModelFactory) ToolCallingChatModel(ctx context.Context, spec llm.ProviderSpec) (model.ToolCallingChatModel, error) {
@@ -1064,7 +1095,7 @@ func (f *recordingModelFactory) ToolCallingChatModel(ctx context.Context, spec l
 	f.models = append(f.models, spec.Model)
 	f.scenes = append(f.scenes, ai.CallMetaFrom(ctx).Scene)
 	f.mu.Unlock()
-	return &domFakeModel{
+	base := &domFakeModel{
 		scripts: []func(int, []*schema.Message) *schema.Message{
 			func(_ int, in []*schema.Message) *schema.Message {
 				cp := make([]*schema.Message, len(in))
@@ -1080,7 +1111,8 @@ func (f *recordingModelFactory) ToolCallingChatModel(ctx context.Context, spec l
 				return schema.AssistantMessage("已处理。", nil)
 			},
 		},
-	}, nil
+	}
+	return &toolRecordingChatModel{base: base, rec: f}, nil
 }
 
 func TestDOMAgentSceneAuditAndCrossArticleAnchoringPrompt(t *testing.T) {
@@ -1211,6 +1243,104 @@ func TestDOMAgentSceneAuditAndCrossArticleAnchoringPrompt(t *testing.T) {
 		domSys := rec.prompts[1][0].Content
 		if !strings.Contains(domSys, "[当时阅读：《") || !strings.Contains(domSys, "<article_context>") {
 			t.Fatalf("DOM 系统提示词缺少跨篇锚定说明: %s", domSys)
+		}
+	})
+
+	t.Run("开启 PageAgent 页面操控时屏蔽后端 client_actions，关闭时恢复挂载", func(t *testing.T) {
+		rec := &recordingModelFactory{}
+		runner, err := agent.NewGraphRunner(agent.GraphRunnerOptions{
+			ModelFactory:    rec,
+			Toolkit:         tk,
+			CompanionPrompt: agent.NewPromptBuilder(),
+		})
+		if err != nil {
+			t.Fatalf("NewGraphRunner: %v", err)
+		}
+
+		aiConf := newTestDOMAIConf(conf.DOMAgentScopeAdminOnly)
+		aiConf.Agent.ClientActionsEnabled = true
+		aiConf.Agent.EnabledClientActions = []string{"bookmark_article", "like_article", "navigate_page"}
+
+		var seq atomic.Uint64
+		mgr := agent.NewRunManager(agent.ManagerOptions{
+			Store:       agent.NewMemoryRunStore(),
+			Runner:      runner,
+			AIConfig:    func() conf.AI { return aiConf },
+			NextID:      func() (ctype.ID, error) { return ctype.NewID(920000 + seq.Add(1)), nil },
+			RunTimeout:  3 * time.Second,
+			BatchWindow: 5 * time.Millisecond,
+		})
+		t.Cleanup(func() { _ = mgr.Shutdown(context.Background()) })
+
+		adminID := ctype.NewID(1)
+		// 1) 伴读 + DOMMode=true：只挂 dom_*，绝不挂 bookmark_article / like_article / navigate_page
+		run1, err := mgr.CreateRun(context.Background(), adminID, true, agent.RunRequest{
+			Scope:       "global",
+			PageContext: agent.PageContext{Kind: "article", ArticleID: &artID},
+			Messages:    []agent.Message{{Role: "user", Content: "帮我收藏这篇文章到默认文件夹"}},
+			DOMMode:     true,
+			DOMSnapshot: &agent.DOMSnapshot{SnapshotID: "snap_excl_1", URL: "/article/" + artID.String(), Summary: "文章页"},
+		})
+		if err != nil {
+			t.Fatalf("CreateRun companion+dom: %v", err)
+		}
+		if err := mgr.Subscribe(context.Background(), adminID, run1, "", func(agent.Event) error { return nil }); err != nil {
+			t.Fatalf("Subscribe companion+dom: %v", err)
+		}
+
+		// 2) 探索 + DOMMode=true：同样不挂后端 client_actions
+		run2, err := mgr.CreateRun(context.Background(), adminID, true, agent.RunRequest{
+			Scope:       "global",
+			Messages:    []agent.Message{{Role: "user", Content: "帮我点进第一篇文章并收藏"}},
+			DOMMode:     true,
+			DOMSnapshot: &agent.DOMSnapshot{SnapshotID: "snap_excl_2", URL: "/history", Summary: "历史页"},
+		})
+		if err != nil {
+			t.Fatalf("CreateRun explore+dom: %v", err)
+		}
+		if err := mgr.Subscribe(context.Background(), adminID, run2, "", func(agent.Event) error { return nil }); err != nil {
+			t.Fatalf("Subscribe explore+dom: %v", err)
+		}
+
+		// 3) 伴读 + DOMMode=false：恢复挂载 bookmark_article 等后端白名单动作
+		run3, err := mgr.CreateRun(context.Background(), adminID, true, agent.RunRequest{
+			Scope:       "global",
+			PageContext: agent.PageContext{Kind: "article", ArticleID: &artID},
+			Messages:    []agent.Message{{Role: "user", Content: "帮我收藏这篇文章"}},
+			DOMMode:     false,
+		})
+		if err != nil {
+			t.Fatalf("CreateRun companion-only: %v", err)
+		}
+		if err := mgr.Subscribe(context.Background(), adminID, run3, "", func(agent.Event) error { return nil }); err != nil {
+			t.Fatalf("Subscribe companion-only: %v", err)
+		}
+
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		if len(rec.boundTools) != 3 {
+			t.Fatalf("期望 3 次工具绑定记录，实际 %v", rec.boundTools)
+		}
+		hasTool := func(list []string, target string) bool {
+			for _, name := range list {
+				if name == target {
+					return true
+				}
+			}
+			return false
+		}
+		for idx, label := range []string{"伴读+DOM", "探索+DOM"} {
+			if !hasTool(rec.boundTools[idx], agent.DOMToolClick) {
+				t.Fatalf("%s 应挂载 %s，实际 %v", label, agent.DOMToolClick, rec.boundTools[idx])
+			}
+			for _, forbidden := range []string{"bookmark_article", "like_article", "navigate_page"} {
+				if hasTool(rec.boundTools[idx], forbidden) {
+					t.Fatalf("%s 不应挂载后端白名单动作 %q，实际 %v", label, forbidden, rec.boundTools[idx])
+				}
+			}
+		}
+		if !hasTool(rec.boundTools[2], "bookmark_article") {
+			t.Fatalf("关闭页面操作时应恢复挂载 bookmark_article，实际 %v", rec.boundTools[2])
 		}
 	})
 }

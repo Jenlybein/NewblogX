@@ -8751,6 +8751,7 @@ export interface components {
              * @enum {string}
              */
             dom_agent_scope?: "disabled" | "admin_only" | "authenticated_users";
+            dom_allowed_actions?: string[];
             dom_daily_user_limit?: number;
             dom_max_concurrent_runs?: number;
             dom_user_max_steps?: number;
@@ -8906,6 +8907,7 @@ export interface components {
             dom_agent_allowed?: boolean;
             /** @enum {string} */
             dom_agent_mode?: "none" | "readonly" | "full";
+            dom_allowed_actions?: string[];
         };
         "internal_ai_adapter_http.AgentDOMElementMeta": {
             aria_label?: string;

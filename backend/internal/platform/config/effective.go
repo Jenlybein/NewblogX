@@ -270,6 +270,26 @@ func NormalizeAIAgentConfig(in conf.AIAgentConfig) conf.AIAgentConfig {
 		}
 		out.EnabledClientActions = cleaned
 	}
+
+	// 历史配置 JSON 缺省 dom_allowed_actions（nil）时按默认集合（点赞收藏/文件夹/单条关注/写作，不含评论与私信）兜底；
+	// 显式传空切片（[]）时保留为空（即仅允许只读浏览与指引）。
+	if in.DOMAllowedActions == nil {
+		out.DOMAllowedActions = conf.DefaultDOMAgentActions()
+	} else {
+		seen := make(map[string]struct{}, len(in.DOMAllowedActions))
+		cleaned := make([]string, 0, len(in.DOMAllowedActions))
+		for _, name := range in.DOMAllowedActions {
+			if !conf.IsKnownDOMAgentAction(name) {
+				continue
+			}
+			if _, dup := seen[name]; dup {
+				continue
+			}
+			seen[name] = struct{}{}
+			cleaned = append(cleaned, name)
+		}
+		out.DOMAllowedActions = cleaned
+	}
 	return out
 }
 
@@ -285,6 +305,7 @@ func (e *EffectiveConfig) AIAgent() conf.AIAgentConfig {
 			EnabledClientActions: conf.AllAIAgentClientActions(),
 			MaxToolSteps:         DefaultAIAgentMaxToolSteps,
 			DOMAgentScope:        DefaultDOMAgentScope,
+			DOMAllowedActions:    conf.DefaultDOMAgentActions(),
 			DOMMaxConcurrentRuns: DefaultDOMMaxConcurrentRuns,
 			DOMAdminMaxSteps:     DefaultDOMAdminMaxSteps,
 			DOMUserMaxSteps:      DefaultDOMUserMaxSteps,

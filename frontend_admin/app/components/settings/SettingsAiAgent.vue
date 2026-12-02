@@ -121,10 +121,63 @@ const AGENT_CLIENT_ACTION_ITEMS = [
 
 const ALL_CLIENT_ACTION_NAMES = AGENT_CLIENT_ACTION_ITEMS.map(item => item.name)
 
+const DOM_ALLOWED_ACTION_ITEMS = [
+  {
+    name: 'like_favorite',
+    label: '点赞与收藏',
+    tier: '直接执行',
+    tagType: 'success' as const,
+    desc: '文章点赞、取消点赞、收藏到收藏夹与取消收藏；开启后直接执行，不弹确认槽',
+  },
+  {
+    name: 'folder_manage',
+    label: '收藏夹与分类管理',
+    tier: '需确认',
+    tagType: 'warning' as const,
+    desc: '新建、改名或删除收藏夹与文章分类，以及向文件夹增删内容；执行前弹确认槽',
+  },
+  {
+    name: 'relation_single',
+    label: '单个关注 / 取关',
+    tier: '需确认',
+    tagType: 'warning' as const,
+    desc: '按明确指令关注/取关作者或单个移除粉丝（批量取关恒定硬禁止）',
+  },
+  {
+    name: 'article_write',
+    label: '写作与文章管理',
+    tier: '需确认',
+    tagType: 'warning' as const,
+    desc: '写作页填正文、保存草稿、发布或管理文章；发布与删除按钮强制弹确认槽',
+  },
+  {
+    name: 'comment_post',
+    label: '发表 / 回复评论',
+    tier: '默认关',
+    tagType: 'default' as const,
+    desc: '默认关闭以保留真实人工评论；开启后发表、回复或删除评论仍需用户确认',
+  },
+  {
+    name: 'direct_message',
+    label: '发送私信',
+    tier: '默认关',
+    tagType: 'default' as const,
+    desc: '默认关闭以防代发社交私信；开启后发送私信仍需用户确认',
+  },
+] as const
+
+const ALL_DOM_ACTION_NAMES = DOM_ALLOWED_ACTION_ITEMS.map(item => item.name)
+const DEFAULT_DOM_ACTION_NAMES = [
+  'article_write',
+  'folder_manage',
+  'like_favorite',
+  'relation_single',
+] as const
+
 const DOM_AGENT_SCOPE_OPTIONS = [
   { label: '关闭（所有角色禁用）', value: 'disabled' },
-  { label: '仅站长（默认，写操作强制确认卡）', value: 'admin_only' },
-  { label: '已登录用户（普通用户仅只读导览，严禁匿名）', value: 'authenticated_users' },
+  { label: '仅站长（默认，按下方勾选能力生效）', value: 'admin_only' },
+  { label: '已登录用户（普通用户与站长共用下方勾选能力，严禁匿名）', value: 'authenticated_users' },
 ]
 
 function normalizeDomAgentScope(raw: unknown): AIRuntimeConfig['agent']['dom_agent_scope'] {
@@ -144,15 +197,16 @@ const DEFAULT_AGENT: AIRuntimeConfig['agent'] = {
   max_tool_steps: 3,
   site_faq: '',
   dom_agent_scope: 'admin_only',
+  dom_allowed_actions: [...DEFAULT_DOM_ACTION_NAMES],
   dom_max_concurrent_runs: 5,
   dom_admin_max_steps: 8,
   dom_user_max_steps: 4,
   dom_daily_user_limit: 5,
 }
 
-const whitelistView = ref<'tools' | 'actions'>('tools')
+const whitelistView = ref<'tools' | 'actions' | 'dom'>('tools')
 
-// 归属切片 `ai.agent`：管理智能体 4 项能力开关、只读工具白名单、前端动作白名单、最大工具调用轮数、页面 DOM 操控风控与站点客服 FAQ。
+// 归属切片 `ai.agent`：管理智能体 4 项能力开关、只读工具白名单、前端动作白名单、PageAgent 可配置能力、最大工具调用轮数、页面 DOM 操控风控与站点客服 FAQ。
 const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor('ai.agent', {
   loadErrorMessage: '智能体与工具配置加载失败',
   saveSuccessMessage: '智能体与工具配置已保存',
@@ -175,6 +229,9 @@ const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor(
             : 3,
         site_faq: src.site_faq ?? '',
         dom_agent_scope: normalizeDomAgentScope(src.dom_agent_scope),
+        dom_allowed_actions: Array.isArray(src.dom_allowed_actions)
+          ? [...src.dom_allowed_actions]
+          : [...DEFAULT_DOM_ACTION_NAMES],
         dom_max_concurrent_runs:
           typeof src.dom_max_concurrent_runs === 'number' &&
           src.dom_max_concurrent_runs >= 1 &&
@@ -216,13 +273,22 @@ function updateEnabledClientActions(next: Array<string | number>) {
   config.value.agent.enabled_client_actions = next.map(item => String(item))
 }
 
+function updateDomAllowedActions(next: Array<string | number>) {
+  if (!config.value) return
+  config.value.agent.dom_allowed_actions = next.map(item => String(item))
+}
+
 function selectCurrentWhitelist() {
   if (!config.value) return
   if (whitelistView.value === 'tools') {
     config.value.agent.enabled_tools = [...ALL_TOOL_NAMES]
     return
   }
-  config.value.agent.enabled_client_actions = [...ALL_CLIENT_ACTION_NAMES]
+  if (whitelistView.value === 'actions') {
+    config.value.agent.enabled_client_actions = [...ALL_CLIENT_ACTION_NAMES]
+    return
+  }
+  config.value.agent.dom_allowed_actions = [...ALL_DOM_ACTION_NAMES]
 }
 
 function clearCurrentWhitelist() {
@@ -231,7 +297,11 @@ function clearCurrentWhitelist() {
     config.value.agent.enabled_tools = []
     return
   }
-  config.value.agent.enabled_client_actions = []
+  if (whitelistView.value === 'actions') {
+    config.value.agent.enabled_client_actions = []
+    return
+  }
+  config.value.agent.dom_allowed_actions = []
 }
 </script>
 
@@ -458,6 +528,20 @@ function clearCurrentWhitelist() {
                 {{ config.agent.enabled_client_actions.length }}/{{ ALL_CLIENT_ACTION_NAMES.length }}
               </span>
             </button>
+            <button
+              type="button"
+              role="tab"
+              class="ai-agent-segmented__btn"
+              :class="{ 'is-active': whitelistView === 'dom' }"
+              :aria-selected="whitelistView === 'dom' ? 'true' : 'false'"
+              data-role="agent-whitelist-tab-dom"
+              @click="whitelistView = 'dom'"
+            >
+              <span>页面操作能力</span>
+              <span class="ai-agent-segmented__count">
+                {{ config.agent.dom_allowed_actions.length }}/{{ ALL_DOM_ACTION_NAMES.length }}
+              </span>
+            </button>
           </div>
 
           <NTag
@@ -467,6 +551,14 @@ function clearCurrentWhitelist() {
             :bordered="false"
           >
             前端动作控制总开关已关闭，当前勾选暂不生效
+          </NTag>
+          <NTag
+            v-else-if="whitelistView === 'dom' && isDomDisabled"
+            size="small"
+            type="warning"
+            :bordered="false"
+          >
+            页面 DOM 操控权限范围已关闭，当前勾选暂不生效
           </NTag>
         </div>
 
@@ -531,6 +623,45 @@ function clearCurrentWhitelist() {
               </div>
             </div>
           </NCheckboxGroup>
+        </div>
+        <div v-show="whitelistView === 'dom'">
+          <NCheckboxGroup
+            :value="config.agent.dom_allowed_actions"
+            :disabled="isDomDisabled"
+            data-role="agent-dom-allowed-actions"
+            @update:value="updateDomAllowedActions"
+          >
+            <div class="ai-agent-checklist-grid">
+              <div
+                v-for="item in DOM_ALLOWED_ACTION_ITEMS"
+                :key="item.name"
+                class="ai-agent-check-tile"
+                :class="{ 'is-disabled': isDomDisabled }"
+              >
+                <div class="ai-agent-check-tile__left">
+                  <NCheckbox :value="item.name" :data-dom-action-checkbox="item.name">
+                    <span class="ai-agent-check-tile__label">{{ item.label }}</span>
+                  </NCheckbox>
+                  <AdminInfoTip :text="item.desc" />
+                </div>
+                <div class="ai-agent-check-tile__tags">
+                  <NTag
+                    size="small"
+                    :type="item.tagType"
+                    :bordered="false"
+                  >
+                    {{ item.tier }}
+                  </NTag>
+                  <NTag size="small" :bordered="false" class="ai-agent-code-tag">
+                    {{ item.name }}
+                  </NTag>
+                </div>
+              </div>
+            </div>
+          </NCheckboxGroup>
+          <p class="ai-agent-dom-redline">
+            绝对红线（不可放开）：个人中心账号设置（/studio/settings）仅允许只读访问与分栏指引，禁止修改任何个人资料/密码/手机/邮箱/隐私；同时永久禁止退出登录、下线设备、批量取关与批量删除。
+          </p>
         </div>
       </NCard>
 
@@ -804,6 +935,13 @@ function clearCurrentWhitelist() {
 .ai-agent-code-tag {
   flex: none;
   font-family: var(--font-mono);
+}
+
+.ai-agent-dom-redline {
+  margin: 0.625rem 0 0;
+  color: var(--color-ink-muted);
+  font-size: 0.75rem;
+  line-height: 1.5;
 }
 
 .ai-agent-faq-full {

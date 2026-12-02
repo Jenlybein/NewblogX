@@ -25,7 +25,13 @@ import {
   type JellyDomActionResult,
   type JellyDomController,
 } from "~/utils/jellyDomController";
-import { isForbiddenDomRoute, type DomAgentMode, type DomSnapshotPayload } from "~/utils/jellyDomGuard";
+import {
+  DEFAULT_DOM_ALLOWED_ACTIONS,
+  isForbiddenDomRoute,
+  isReadOnlyGuideDomRoute,
+  type DomAgentMode,
+  type DomSnapshotPayload,
+} from "~/utils/jellyDomGuard";
 import { BRAND, brandFullName } from "~/utils/brand";
 import {
   JELLY_PERSIST_THROTTLE_MS,
@@ -403,6 +409,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
   const executedActionIds = ref<string[]>([]);
   const domAgentAllowed = ref(false);
   const domAgentMode = ref<DomAgentMode>("none");
+  const domAllowedActions = ref<string[]>([...DEFAULT_DOM_ALLOWED_ACTIONS]);
   const domModeEnabled = ref(false);
   const domControllerLoading = ref(false);
 
@@ -478,6 +485,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
   });
   const currentPath = computed(() => resolveCurrentPath());
   const isForbiddenDomPage = computed(() => isForbiddenDomRoute(currentPath.value));
+  const isReadOnlyGuideDomPage = computed(() => isReadOnlyGuideDomRoute(currentPath.value));
   const canToggleDomMode = computed(
     () =>
       domAgentAllowed.value &&
@@ -544,6 +552,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     if (!uid || !agentApi.getCapabilities) {
       domAgentAllowed.value = false;
       domAgentMode.value = "none";
+      domAllowedActions.value = [];
       domModeEnabled.value = false;
       disposeDomController();
       return;
@@ -553,8 +562,12 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       if (capEpoch !== domCapabilityEpoch) return;
       const mode = normalizeDomAgentMode(cap?.dom_agent_mode);
       const allowed = Boolean(cap?.dom_agent_allowed) && mode !== "none";
+      const allowedActions = Array.isArray(cap?.dom_allowed_actions)
+        ? cap.dom_allowed_actions.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+        : [...DEFAULT_DOM_ALLOWED_ACTIONS];
       domAgentAllowed.value = allowed;
       domAgentMode.value = allowed ? mode : "none";
+      domAllowedActions.value = allowed ? allowedActions : [];
       if (!allowed) {
         domModeEnabled.value = false;
         disposeDomController();
@@ -563,6 +576,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       if (capEpoch !== domCapabilityEpoch) return;
       domAgentAllowed.value = false;
       domAgentMode.value = "none";
+      domAllowedActions.value = [];
       domModeEnabled.value = false;
       disposeDomController();
     }
@@ -632,13 +646,14 @@ export function useJellyPanel(deps: JellyPanelDeps) {
         latestDomSnapshotId = snap.snapshot_id;
       }
     };
+    const currentAllowedActions = domAllowedActions.value;
     const verifyFreshSnapshot = async (): Promise<JellyDomActionResult | null> => {
       const expected = (expectedSnapshotId ?? "").trim();
       const currentLatest = (ctrl.getLatestSnapshotId ? ctrl.getLatestSnapshotId() : latestDomSnapshotId).trim();
       if (!expected || !currentLatest || expected !== currentLatest) {
         let freshSnapshot: DomSnapshotPayload | undefined;
         try {
-          freshSnapshot = await ctrl.observe(mode);
+          freshSnapshot = await ctrl.observe(mode, currentAllowedActions);
           recordSnapshot(freshSnapshot);
         } catch {
           // 禁区页面无法重新观察时仅返回过期提示。
@@ -653,7 +668,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     };
 
     if (tool === "dom_observe") {
-      const snapshot = await ctrl.observe(mode);
+      const snapshot = await ctrl.observe(mode, currentAllowedActions);
       recordSnapshot(snapshot);
       return { ok: true, message: "已获取最新页面快照", snapshot };
     }
@@ -662,7 +677,11 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       const direction = rawDir === "up" ? "up" : "down";
       const pages = typeof params.pages === "number" && Number.isFinite(params.pages) ? params.pages : 1;
       const index = typeof params.index === "number" && Number.isInteger(params.index) ? params.index : undefined;
-      const outcome = await ctrl.scroll({ direction, pages, ...(index !== undefined ? { index } : {}) }, mode);
+      const outcome = await ctrl.scroll(
+        { direction, pages, ...(index !== undefined ? { index } : {}) },
+        mode,
+        currentAllowedActions,
+      );
       recordSnapshot(outcome.snapshot);
       return outcome;
     }
@@ -674,7 +693,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       }
       const stale = await verifyFreshSnapshot();
       if (stale) return stale;
-      const outcome = await ctrl.input(index, text, mode, expectedSnapshotId);
+      const outcome = await ctrl.input(index, text, mode, expectedSnapshotId, currentAllowedActions);
       recordSnapshot(outcome.snapshot);
       return outcome;
     }
@@ -685,7 +704,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
       }
       const stale = await verifyFreshSnapshot();
       if (stale) return stale;
-      const outcome = await ctrl.click(index, mode, expectedSnapshotId);
+      const outcome = await ctrl.click(index, mode, expectedSnapshotId, currentAllowedActions);
       recordSnapshot(outcome.snapshot);
       return outcome;
     }
@@ -1539,7 +1558,7 @@ export function useJellyPanel(deps: JellyPanelDeps) {
         const enableDomRun = isDomModeActive.value;
         if (enableDomRun) {
           const ctrl = await ensureDomController();
-          initialDomSnapshot = await ctrl.observe(domAgentMode.value);
+          initialDomSnapshot = await ctrl.observe(domAgentMode.value, domAllowedActions.value);
           latestDomSnapshotId = initialDomSnapshot.snapshot_id;
           showDomMaskSafe(ctrl);
         }
@@ -1964,9 +1983,11 @@ export function useJellyPanel(deps: JellyPanelDeps) {
     articleQuickActions: JELLY_ARTICLE_QUICK_ACTIONS,
     domAgentAllowed,
     domAgentMode,
+    domAllowedActions,
     domModeEnabled,
     domControllerLoading,
     isForbiddenDomPage,
+    isReadOnlyGuideDomPage,
     canToggleDomMode,
     isDomModeActive,
     // 动作

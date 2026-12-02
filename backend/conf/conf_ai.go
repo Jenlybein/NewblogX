@@ -190,6 +190,55 @@ func IsValidDOMAgentScope(scope string) bool {
 	}
 }
 
+// PageAgent 页面操作可配置能力项（按字母序排列，零 DDL 落 runtime_config.ai.agent.dom_allowed_actions）。
+// 绝对红线（修改个人资料/账号安全、退出登录/下线设备、批量取关/批量删除、/admin、/api、密码/验证码框）
+// 恒定硬编码拒绝，不暴露为可放开选项。
+const (
+	DOMActionArticleWrite   = "article_write"   // 写作与文章管理（默认开；发布/保存/删除走确认槽）
+	DOMActionCommentPost    = "comment_post"    // 发表/回复评论（默认关；站点希望读者亲自评论）
+	DOMActionDirectMessage  = "direct_message"  // 发送私信（默认关）
+	DOMActionFolderManage   = "folder_manage"   // 收藏夹与分类管理（默认开；增删改走确认槽）
+	DOMActionLikeFavorite   = "like_favorite"   // 点赞与收藏（默认开；简单互动直接执行）
+	DOMActionRelationSingle = "relation_single" // 单个关注/取关（默认开；走确认槽，严禁批量）
+)
+
+// AllDOMAgentActions 返回全部内置可配置的 PageAgent 页面操作能力项（按字母序排列）。
+func AllDOMAgentActions() []string {
+	return []string{
+		DOMActionArticleWrite,
+		DOMActionCommentPost,
+		DOMActionDirectMessage,
+		DOMActionFolderManage,
+		DOMActionLikeFavorite,
+		DOMActionRelationSingle,
+	}
+}
+
+// DefaultDOMAgentActions 返回默认开启的 PageAgent 页面操作能力项（评论与私信默认关闭）。
+func DefaultDOMAgentActions() []string {
+	return []string{
+		DOMActionArticleWrite,
+		DOMActionFolderManage,
+		DOMActionLikeFavorite,
+		DOMActionRelationSingle,
+	}
+}
+
+// IsKnownDOMAgentAction 判断能力项名是否属于内置可配置的 PageAgent 能力白名单。
+func IsKnownDOMAgentAction(name string) bool {
+	switch name {
+	case DOMActionArticleWrite,
+		DOMActionCommentPost,
+		DOMActionDirectMessage,
+		DOMActionFolderManage,
+		DOMActionLikeFavorite,
+		DOMActionRelationSingle:
+		return true
+	default:
+		return false
+	}
+}
+
 // AIAgentConfig 控制全站智能体的能力分支、只读工具白名单、前端动作白名单、最大工具轮数、站点客服 FAQ 与页面 DOM 操控风控参数。
 type AIAgentConfig struct {
 	ExploreEnabled       bool     `yaml:"explore_enabled" json:"explore_enabled"`
@@ -202,11 +251,12 @@ type AIAgentConfig struct {
 	SiteFAQ              string   `yaml:"site_faq" json:"site_faq"`
 
 	// 页面 DOM 操控分级风控与独立资源配额（#550，零 DDL 落 runtime_config.ai JSON）。
-	DOMAgentScope        string `yaml:"dom_agent_scope" json:"dom_agent_scope" enums:"disabled,admin_only,authenticated_users"`
-	DOMMaxConcurrentRuns int    `yaml:"dom_max_concurrent_runs" json:"dom_max_concurrent_runs"`
-	DOMAdminMaxSteps     int    `yaml:"dom_admin_max_steps" json:"dom_admin_max_steps"`
-	DOMUserMaxSteps      int    `yaml:"dom_user_max_steps" json:"dom_user_max_steps"`
-	DOMDailyUserLimit    int    `yaml:"dom_daily_user_limit" json:"dom_daily_user_limit"`
+	DOMAgentScope        string   `yaml:"dom_agent_scope" json:"dom_agent_scope" enums:"disabled,admin_only,authenticated_users"`
+	DOMAllowedActions    []string `yaml:"dom_allowed_actions" json:"dom_allowed_actions"`
+	DOMMaxConcurrentRuns int      `yaml:"dom_max_concurrent_runs" json:"dom_max_concurrent_runs"`
+	DOMAdminMaxSteps     int      `yaml:"dom_admin_max_steps" json:"dom_admin_max_steps"`
+	DOMUserMaxSteps      int      `yaml:"dom_user_max_steps" json:"dom_user_max_steps"`
+	DOMDailyUserLimit    int      `yaml:"dom_daily_user_limit" json:"dom_daily_user_limit"`
 }
 
 // 模型思考深度（reasoning effort）的合法取值。

@@ -13,6 +13,7 @@ import (
 type DOMBridge interface {
 	Mode() DOMAgentMode
 	IsAdmin() bool
+	AllowedActions() []string
 	AutoTimeout() time.Duration
 	ConfirmTimeout() time.Duration
 	LatestSnapshot() *DOMSnapshot
@@ -54,6 +55,13 @@ func (b *runDOMBridge) Mode() DOMAgentMode {
 
 func (b *runDOMBridge) IsAdmin() bool {
 	return b.active.isAdmin
+}
+
+func (b *runDOMBridge) AllowedActions() []string {
+	if b.active == nil {
+		return nil
+	}
+	return append([]string(nil), b.active.domAllowedActions...)
 }
 
 func (b *runDOMBridge) AutoTimeout() time.Duration {

@@ -79,8 +79,10 @@ interface FakePanel {
   articleQuickActions: ReadonlyArray<{ label: string; prompt: string; intentHint: string }>;
   domAgentAllowed?: ReturnType<typeof ref<boolean>>;
   domAgentMode?: ReturnType<typeof ref<"none" | "readonly" | "full">>;
+  domAllowedActions?: ReturnType<typeof ref<string[]>>;
   domModeEnabled?: ReturnType<typeof ref<boolean>>;
   isForbiddenDomPage?: ReturnType<typeof ref<boolean>>;
+  isReadOnlyGuideDomPage?: ReturnType<typeof ref<boolean>>;
   canToggleDomMode?: ReturnType<typeof computed<boolean>>;
   toggleDomMode?: ReturnType<typeof vi.fn>;
   send: ReturnType<typeof vi.fn>;
@@ -662,8 +664,10 @@ describe("JellyAiPanel · 页面 DOM 操控开关与物理隔离标记（票 #55
     const panel = makePanel({
       domAgentAllowed: ref(true),
       domAgentMode: ref("full"),
+      domAllowedActions: ref(["like_favorite", "folder_manage", "relation_single", "article_write"]),
       domModeEnabled,
       isForbiddenDomPage: ref(false),
+      isReadOnlyGuideDomPage: ref(false),
       canToggleDomMode: computed(() => true),
       toggleDomMode,
       messages: ref<JellyChatMessage[]>([
@@ -712,6 +716,29 @@ describe("JellyAiPanel · 页面 DOM 操控开关与物理隔离标记（票 #55
     expect(wrapper.find('[data-role="jelly-resize-left"]').exists()).toBe(true);
     expect(wrapper.find('[data-role="jelly-resize-top"]').exists()).toBe(true);
     expect(wrapper.find('[data-role="jelly-resize-corner"]').exists()).toBe(true);
+
+    wrapper.unmount();
+  });
+
+  it("在 /studio/settings 只读指引区展示「只读指引」徽标与说明，且允许开启页面操作指引开关", async () => {
+    const panel = makePanel({
+      domAgentAllowed: ref(true),
+      domAgentMode: ref("readonly"),
+      domAllowedActions: ref(["like_favorite"]),
+      domModeEnabled: ref(false),
+      isForbiddenDomPage: ref(false),
+      isReadOnlyGuideDomPage: ref(true),
+      canToggleDomMode: computed(() => true),
+      toggleDomMode: vi.fn(),
+    });
+    const { wrapper } = await setup({ panel });
+
+    await wrapper.find('[data-role="jelly-dom-toggle"]').trigger("click");
+    await nextTick();
+    const domMenu = wrapper.find('[data-role="jelly-dom-menu"]');
+    expect(domMenu.text()).toContain("只读指引");
+    expect(domMenu.text()).toContain("禁止修改任何个人资料或安全设置");
+    expect(domMenu.find('[data-role="jelly-dom-switch"]').attributes("disabled")).toBeUndefined();
 
     wrapper.unmount();
   });

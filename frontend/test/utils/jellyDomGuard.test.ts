@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  DEFAULT_DOM_ALLOWED_ACTIONS,
   DOM_SNAPSHOT_MAX_CHARS,
   DOM_SNAPSHOT_MAX_ELEMENTS,
+  classifyDomActionCategory,
   classifyDomElementRisk,
   isDeniedElementForMode,
   isForbiddenDomRoute,
+  isReadOnlyGuideDomRoute,
   isSensitiveInputMeta,
   isStudioWriteRoute,
   normalizeDomPathname,
@@ -13,26 +16,23 @@ import {
   sanitizeDomText,
 } from "~/utils/jellyDomGuard";
 
-describe("jellyDomGuard · 路径禁区与归一化", () => {
-  it("准确拦截绝对禁区路由、路径穿越与危险协议，放行公开阅读页", () => {
+describe("jellyDomGuard · 路径禁区、只读指引与归一化", () => {
+  it("准确拦截绝对禁区路由（/admin、/api）、路径穿越与危险协议，放行阅读页与 /studio/settings 只读指引区", () => {
     const forbidden = [
-      "/studio/settings",
-      "/studio/settings/security?tab=password",
-      "/studio/settings?section=profile",
       "/admin",
       "/admin/settings/ai",
       "/api/ai/agent/runs",
       "/articles/../admin",
-      "/articles/%2e%2e/studio/settings",
+      "/articles/%2e%2e/admin",
       "/articles//admin",
-      "\\studio\\settings",
+      "\\admin\\settings",
       "javascript:alert(1)",
       "data:text/html,hi",
       "vbscript:msgbox(1)",
       "file:///etc/passwd",
       "//evil.example.com/phish",
       "relative/path",
-      "https://blog.example.com/studio/settings",
+      "https://blog.example.com/admin/settings/ai",
       "/bad%ZZpercent",
     ];
     for (const url of forbidden) {
@@ -52,11 +52,18 @@ describe("jellyDomGuard · 路径禁区与归一化", () => {
       "/studio/profile/drafts",
       "/studio/recent-logins",
       "/studio/write",
+      "/studio/settings",
+      "/studio/settings?section=security",
       "https://blog.example.com/articles?sort=hot",
     ];
     for (const url of allowed) {
       expect(isForbiddenDomRoute(url), `应放行 ${url}`).toBe(false);
     }
+
+    expect(isReadOnlyGuideDomRoute("/studio/settings")).toBe(true);
+    expect(isReadOnlyGuideDomRoute("/studio/settings?section=profile")).toBe(true);
+    expect(isReadOnlyGuideDomRoute("/studio/settings/security")).toBe(true);
+    expect(isReadOnlyGuideDomRoute("/studio/profile")).toBe(false);
   });
 
   it("识别创作页路由并安全归一化路径", () => {
@@ -112,62 +119,114 @@ describe("jellyDomGuard · 文本脱敏、敏感输入框与风险分级", () =>
   });
 });
 
-describe("jellyDomGuard · 角色差异化物理隐身与快照硬上限", () => {
-  it("严格区分 none / readonly / full 与创作页边界", () => {
+describe("jellyDomGuard · 可配置能力矩阵、只读指引与快照硬上限", () => {
+  it("严格区分绝对红线、/studio/settings 只读指引与 6 项可配置能力", () => {
     const readBtn = { tag: "button", text: "按最新排序" };
-    const writeBtn = { tag: "button", text: "提交评论" };
-    const dangerBtn = { tag: "button", text: "删除文章" };
+    const likeBtn = { tag: "button", text: "3", aria_label: "点赞，当前 3 次点赞" };
+    const folderBtn = { tag: "button", text: "新建收藏夹" };
+    const relationBtn = { tag: "button", text: "取消关注" };
+    const commentBtn = { tag: "button", text: "提交评论" };
+    const commentInput = { tag: "textarea", placeholder: "写下你的评论..." };
+    const dmBtn = { tag: "button", text: "发送私信" };
+    const publishBtn = { tag: "button", text: "发布文章" };
     const searchInput = { tag: "input", type: "search", placeholder: "搜索文章" };
 
-    // mode = none 全部拒绝
+    // 能力归类准确性（文件夹管理优先于点赞/收藏，避免「删除收藏夹」误归类为收藏）
+    expect(classifyDomActionCategory({ tag: "button", text: "删除收藏夹" }, "/studio/favorites")).toBe("folder_manage");
+    expect(classifyDomActionCategory(likeBtn, "/article/1")).toBe("like_favorite");
+    expect(classifyDomActionCategory(relationBtn, "/users/2")).toBe("relation_single");
+    expect(classifyDomActionCategory(commentBtn, "/article/1")).toBe("comment_post");
+    expect(classifyDomActionCategory(dmBtn, "/users/2")).toBe("direct_message");
+    expect(classifyDomActionCategory(publishBtn, "/studio/write")).toBe("article_write");
+    expect(classifyDomActionCategory({ tag: "a", text: "Vue3 分类", href: "/users/1?category=vue3" }, "/users/1")).toBe("");
+
+    // mode = none / ignore / deny / 禁区路由 / 外链恒拒绝
     expect(isDeniedElementForMode(readBtn, "none", "/articles")).toBe(true);
-    // ignore / deny 标记恒拒绝
     expect(isDeniedElementForMode({ ...readBtn, agentIgnore: true }, "full", "/articles")).toBe(true);
     expect(isDeniedElementForMode({ ...readBtn, agentDeny: true }, "full", "/articles")).toBe(true);
-    // 禁区路由恒拒绝
-    expect(isDeniedElementForMode(readBtn, "full", "/studio/settings")).toBe(true);
-    // 站外或禁区链接恒拒绝
+    expect(isDeniedElementForMode(readBtn, "full", "/admin/settings/ai")).toBe(true);
     expect(isDeniedElementForMode({ tag: "a", text: "外链", href: "https://evil.com" }, "full", "/articles")).toBe(true);
-    expect(isDeniedElementForMode({ tag: "a", text: "去设置", href: "/studio/settings" }, "full", "/articles")).toBe(true);
+    expect(isDeniedElementForMode({ tag: "a", text: "进后台", href: "/admin/settings/ai" }, "full", "/articles")).toBe(true);
     expect(isDeniedElementForMode({ tag: "a", text: "看文章", href: "/article/1" }, "readonly", "/articles")).toBe(false);
+    expect(isDeniedElementForMode({ tag: "a", text: "账号设置", href: "/studio/settings" }, "readonly", "/studio/profile")).toBe(false);
 
-    // readonly（普通登录用户）：只读导览与安全搜索预填放行，所有写/高危按钮物理隐身
-    expect(isDeniedElementForMode(readBtn, "readonly", "/articles")).toBe(false);
-    expect(isDeniedElementForMode(searchInput, "readonly", "/articles")).toBe(false);
-    expect(isDeniedElementForMode(writeBtn, "readonly", "/articles")).toBe(true);
-    expect(isDeniedElementForMode(dangerBtn, "readonly", "/articles")).toBe(true);
+    // 绝对红线：无论站长还是普通用户、无论后台如何勾选都恒定拒绝
+    const allEnabled = ["like_favorite", "folder_manage", "relation_single", "article_write", "comment_post", "direct_message"];
+    expect(isDeniedElementForMode({ tag: "button", text: "退出登录" }, "full", "/articles", allEnabled)).toBe(true);
+    expect(isDeniedElementForMode({ tag: "button", text: "批量取关粉丝" }, "full", "/studio/profile", allEnabled)).toBe(true);
+    expect(isDeniedElementForMode({ tag: "button", text: "保存资料" }, "full", "/studio/profile", allEnabled)).toBe(true);
+    expect(isDeniedElementForMode({ tag: "button", text: "强制下线" }, "full", "/studio/recent-logins", allEnabled)).toBe(true);
+    expect(isDeniedElementForMode({ tag: "input", type: "password" }, "full", "/articles", allEnabled)).toBe(true);
 
-    // full（站长）：普通页面的读/写按钮允许编号（写操作由后端二次拦截弹确认卡），敏感输入框仍拒绝
-    expect(isDeniedElementForMode(readBtn, "full", "/articles")).toBe(false);
-    expect(isDeniedElementForMode(writeBtn, "full", "/articles")).toBe(false);
-    expect(isDeniedElementForMode({ tag: "input", type: "password" }, "full", "/articles")).toBe(true);
+    // /studio/settings 只读指引区：仅允许安全站内分栏/导航链接，禁止页内输入/开关/保存按钮
+    expect(
+      isDeniedElementForMode(
+        { tag: "a", text: "账号安全", href: "/studio/settings?section=security" },
+        "readonly",
+        "/studio/settings",
+        allEnabled,
+      ),
+    ).toBe(false);
+    expect(isDeniedElementForMode({ tag: "input", type: "text", placeholder: "输入昵称" }, "full", "/studio/settings", allEnabled)).toBe(true);
+    expect(isDeniedElementForMode({ tag: "button", text: "保存" }, "full", "/studio/settings", allEnabled)).toBe(true);
+    expect(isDeniedElementForMode({ tag: "div", role: "switch", text: "开启通知" }, "full", "/studio/settings", allEnabled)).toBe(true);
 
-    // /studio/write：已放开站长编辑与发布（发布/保存由后端确认槽把关），普通用户仍拒绝发布按钮
-    expect(isDeniedElementForMode({ tag: "textarea", placeholder: "写作" }, "full", "/studio/write")).toBe(false);
-    expect(isDeniedElementForMode({ tag: "div", role: "textbox" }, "full", "/studio/write")).toBe(false);
-    expect(isDeniedElementForMode({ tag: "div", inEditor: true }, "full", "/studio/write")).toBe(false);
-    expect(isDeniedElementForMode({ tag: "button", text: "发布" }, "full", "/studio/write")).toBe(false);
-    expect(isDeniedElementForMode({ tag: "button", text: "发布" }, "readonly", "/studio/write")).toBe(true);
-    expect(isDeniedElementForMode({ tag: "button", text: "目录" }, "full", "/studio/write")).toBe(false);
+    // 默认能力（4/6 开，comment_post / direct_message 关）：已登录普通用户与站长同口径
+    for (const mode of ["readonly", "full"] as const) {
+      expect(isDeniedElementForMode(readBtn, mode, "/articles", DEFAULT_DOM_ALLOWED_ACTIONS)).toBe(false);
+      expect(isDeniedElementForMode(searchInput, mode, "/articles", DEFAULT_DOM_ALLOWED_ACTIONS)).toBe(false);
+      expect(isDeniedElementForMode(likeBtn, mode, "/article/1", DEFAULT_DOM_ALLOWED_ACTIONS)).toBe(false);
+      expect(isDeniedElementForMode(folderBtn, mode, "/studio/favorites", DEFAULT_DOM_ALLOWED_ACTIONS)).toBe(false);
+      expect(isDeniedElementForMode(relationBtn, mode, "/users/2", DEFAULT_DOM_ALLOWED_ACTIONS)).toBe(false);
+      expect(isDeniedElementForMode(publishBtn, mode, "/studio/write", DEFAULT_DOM_ALLOWED_ACTIONS)).toBe(false);
+      expect(isDeniedElementForMode(commentBtn, mode, "/article/1", DEFAULT_DOM_ALLOWED_ACTIONS)).toBe(true);
+      expect(isDeniedElementForMode(commentInput, mode, "/article/1", DEFAULT_DOM_ALLOWED_ACTIONS)).toBe(true);
+      expect(isDeniedElementForMode(dmBtn, mode, "/users/2", DEFAULT_DOM_ALLOWED_ACTIONS)).toBe(true);
+    }
+
+    // 显式开启 comment_post / direct_message 后放行；显式清空 allowedActions 则全部写能力物理隐身
+    expect(isDeniedElementForMode(commentBtn, "readonly", "/article/1", ["comment_post"])).toBe(false);
+    expect(isDeniedElementForMode(commentInput, "readonly", "/article/1", ["comment_post"])).toBe(false);
+    expect(isDeniedElementForMode(dmBtn, "readonly", "/users/2", ["direct_message"])).toBe(false);
+    expect(isDeniedElementForMode(likeBtn, "full", "/article/1", [])).toBe(true);
+    expect(isDeniedElementForMode(publishBtn, "full", "/studio/write", [])).toBe(true);
+    expect(isDeniedElementForMode({ tag: "textarea", placeholder: "写作" }, "full", "/studio/write", [])).toBe(true);
+    expect(isDeniedElementForMode({ tag: "textarea", placeholder: "写作" }, "full", "/studio/write", ["article_write"])).toBe(false);
   });
 
-  it("对快照做角色过滤、禁区清空、120 元素与 8000 字符硬裁剪", () => {
-    // 禁区路由返回空快照
+  it("对快照做能力过滤、禁区清空、120 元素与 8000 字符硬裁剪", () => {
+    // 禁区路由（/admin）返回空快照
     const forbiddenSnap = sanitizeDomSnapshot(
       {
         snapshot_id: "s-forbid",
-        url: "/studio/settings",
-        title: "账号设置",
-        summary: "[0]<button>修改密码",
-        elements: [{ index: 0, tag: "button", text: "修改密码" }],
+        url: "/admin/settings/ai",
+        title: "管理后台",
+        summary: "[0]<button>保存设置",
+        elements: [{ index: 0, tag: "button", text: "保存设置" }],
       },
       "full",
     );
     expect(forbiddenSnap.elements).toEqual([]);
     expect(forbiddenSnap.summary).toBe("");
 
-    // 普通用户自动滤除写按钮并保留读按钮，且生成可读摘要
-    const readonlySnap = sanitizeDomSnapshot(
+    // /studio/settings 只读指引区仅保留分栏导航链接，过滤资料输入框与保存按钮
+    const guideSnap = sanitizeDomSnapshot(
+      {
+        snapshot_id: "s-guide",
+        url: "/studio/settings?section=profile",
+        title: "账号设置",
+        elements: [
+          { index: 0, tag: "a", text: "账号安全", href: "/studio/settings?section=security" },
+          { index: 1, tag: "input", type: "text", placeholder: "昵称" },
+          { index: 2, tag: "button", text: "保存资料" },
+        ],
+      },
+      "readonly",
+    );
+    expect(guideSnap.elements.map((e) => e.index)).toEqual([0]);
+
+    // 后台清空全部写能力时，快照只保留只读按钮、搜索框与安全站内链接
+    const readonlyOnlySnap = sanitizeDomSnapshot(
       {
         snapshot_id: "s-ro",
         url: "/articles",
@@ -181,10 +240,11 @@ describe("jellyDomGuard · 角色差异化物理隐身与快照硬上限", () =>
         ],
       },
       "readonly",
+      [],
     );
-    expect(readonlySnap.elements.map((e) => e.index)).toEqual([0, 2, 3]);
-    expect(readonlySnap.summary).toContain("[0]<button role=tab risk=read>按最新排序");
-    expect(readonlySnap.summary).not.toContain("发布文章");
+    expect(readonlyOnlySnap.elements.map((e) => e.index)).toEqual([0, 2, 3]);
+    expect(readonlyOnlySnap.summary).toContain("[0]<button role=tab risk=read>按最新排序");
+    expect(readonlyOnlySnap.summary).not.toContain("发布文章");
 
     // 硬上限：>120 元素裁剪为 120，>8000 字符摘要压缩并严格不超过 8000
     const manyElements = Array.from({ length: 150 }, (_, idx) => ({
@@ -220,7 +280,7 @@ describe("jellyDomGuard · 角色差异化物理隐身与快照硬上限", () =>
     expect(Array.from(pureTextCapped.summary)).toHaveLength(DOM_SNAPSHOT_MAX_CHARS);
   });
 
-  it("长文章超过 8000 字符时折叠非交互正文，完整保留后半段点赞/收藏/评论按钮", () => {
+  it("长文章超过 8000 字符时折叠非交互正文，完整保留后半段点赞/收藏按钮并按配置隐藏未开启的评论控件", () => {
     const proseParagraphs = Array.from(
       { length: 240 },
       (_, i) => `第 ${i + 1} 段技术正文：这是一段非常长的非交互式代码块与原理说明，用于模拟两万字深度文章正文。`,
@@ -264,7 +324,9 @@ describe("jellyDomGuard · 角色差异化物理隐身与快照硬上限", () =>
     expect(compacted.summary).toContain("[52]<button aria-label=点赞，当前 3 次点赞>3");
     expect(compacted.summary).toContain("[53]<button aria-label=收藏，当前 0 次收藏>0");
     expect(compacted.summary).toContain("[54]<button aria-label=打开文章栏>文章栏");
-    expect(compacted.summary).toContain("[56]<button>发布评论");
+    // comment_post 默认关闭，评论输入框与发布评论按钮不进入默认快照
+    expect(compacted.summary).not.toContain("[55]<textarea");
+    expect(compacted.summary).not.toContain("[56]<button>发布评论");
     // rawSummary 里未出现的 elements[57] 也应自动补齐，且纯数字按钮优先展示 aria_label
     expect(compacted.summary).toContain("[57]<button risk=write>关注作者");
   });

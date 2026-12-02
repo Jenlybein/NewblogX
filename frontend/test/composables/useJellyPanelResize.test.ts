@@ -9,6 +9,7 @@ import {
   JELLY_PANEL_MIN_HEIGHT,
   JELLY_PANEL_MIN_WIDTH,
   JELLY_PANEL_SIZE_STORAGE_KEY,
+  JELLY_PANEL_TOP_CLEARANCE_PX,
   useJellyPanelResize,
 } from "~/composables/useJellyPanelResize";
 
@@ -23,7 +24,7 @@ describe("clampJellyPanelSize", () => {
       { viewportWidth: 1280, viewportHeight: 800, bottomOffset: 68 },
     );
     expect(clampedWide.width).toBe(760);
-    expect(clampedWide.height).toBeLessThanOrEqual(800 - 68 - 12);
+    expect(clampedWide.height).toBeLessThanOrEqual(800 - 68 - JELLY_PANEL_TOP_CLEARANCE_PX);
 
     const clampedSmall = clampJellyPanelSize(
       { width: 120, height: 120 },
@@ -46,7 +47,7 @@ describe("useJellyPanelResize", () => {
     const Harness = defineComponent({
       setup() {
         api = useJellyPanelResize({
-          viewport: ref({ width: 1280, height: 800 }),
+          viewport: ref({ width: 1280, height: 900 }),
           isMobile: ref(false),
           bottomOffset: ref(68),
         });

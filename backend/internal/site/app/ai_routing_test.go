@@ -486,6 +486,15 @@ func TestUpdateAI_DOMAgentConfigRoundTripAndValidation(t *testing.T) {
 				DOMDailyUserLimit: -1,
 			},
 		},
+		{
+			name: "未知页面操作能力项",
+			agent: conf.AIAgentConfig{
+				EnabledTools:      []string{},
+				MaxToolSteps:      3,
+				DOMAgentScope:     conf.DOMAgentScopeAdminOnly,
+				DOMAllowedActions: []string{"edit_profile"},
+			},
+		},
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -1389,7 +1389,12 @@ describe("useJellyPanel · 页面 DOM 操控开关、懒加载与挂起恢复闭
     await flushPromises();
 
     expect(loadDomController).toHaveBeenCalledTimes(1);
-    expect(domCtrl.observe).toHaveBeenCalledWith("full");
+    expect(domCtrl.observe).toHaveBeenCalledWith("full", [
+      "like_favorite",
+      "folder_manage",
+      "relation_single",
+      "article_write",
+    ]);
     expect(domCtrl.showMask).toHaveBeenCalledTimes(1);
     expect(ctrlApi.createCalls[0]?.dom_mode).toBe(true);
     expect(ctrlApi.createCalls[0]?.dom_snapshot?.snapshot_id).toBe("snap-1");
@@ -1407,7 +1412,12 @@ describe("useJellyPanel · 页面 DOM 操控开关、懒加载与挂起恢复闭
 
     expect(domCtrl.showMask).toHaveBeenCalledTimes(2);
     expect(domCtrl.hideMask).not.toHaveBeenCalled();
-    expect(domCtrl.click).toHaveBeenCalledWith(0, "full", "snap-1");
+    expect(domCtrl.click).toHaveBeenCalledWith(0, "full", "snap-1", [
+      "like_favorite",
+      "folder_manage",
+      "relation_single",
+      "article_write",
+    ]);
     expect(ctrlApi.toolResultCalls).toHaveLength(1);
     expect(ctrlApi.toolResultCalls[0]).toMatchObject({
       runId: "run-1",
@@ -1447,7 +1457,12 @@ describe("useJellyPanel · 页面 DOM 操控开关、懒加载与挂起恢复闭
     await h.panel.confirmActionCard(assistantMsg.id, "call-confirm-1");
     await flushPromises();
     expect(domCtrl.showMask).toHaveBeenCalledTimes(3);
-    expect(domCtrl.click).toHaveBeenCalledWith(1, "full", "snap-after-click-0");
+    expect(domCtrl.click).toHaveBeenCalledWith(1, "full", "snap-after-click-0", [
+      "like_favorite",
+      "folder_manage",
+      "relation_single",
+      "article_write",
+    ]);
     expect(ctrlApi.toolResultCalls).toHaveLength(2);
     expect(ctrlApi.toolResultCalls[1]?.input).toMatchObject({
       call_id: "call-confirm-1",
@@ -1629,10 +1644,16 @@ describe("useJellyPanel · 页面 DOM 操控开关、懒加载与挂起恢复闭
     ctrlApi.emitDone();
     await flushPromises();
 
-    // 开启页面操作后切入禁区路由 /studio/settings，开关自动关闭
+    // 开启页面操作后切入 /studio/settings 只读指引区，开关保持可用且标记为只读指引；切入 /admin 禁区才自动关闭
     h.panel.toggleDomMode();
     expect(h.panel.domModeEnabled.value).toBe(true);
-    currentPath.value = "/studio/settings";
+    currentPath.value = "/studio/settings?section=profile";
+    await nextTick();
+    expect(h.panel.isForbiddenDomPage.value).toBe(false);
+    expect(h.panel.isReadOnlyGuideDomPage.value).toBe(true);
+    expect(h.panel.domModeEnabled.value).toBe(true);
+
+    currentPath.value = "/admin/settings/ai";
     await nextTick();
     expect(h.panel.isForbiddenDomPage.value).toBe(true);
     expect(h.panel.domModeEnabled.value).toBe(false);

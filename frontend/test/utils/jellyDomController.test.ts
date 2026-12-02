@@ -44,21 +44,22 @@ afterEach(() => {
 });
 
 describe("jellyDomController · 物理隔离属性同步", () => {
-  it("将捏捏面板、登录弹窗、密码/验证码框标为 data-page-agent-ignore，并按角色屏蔽写按钮与创作页", () => {
+  it("将捏捏面板、登录弹窗、密码/验证码框标为 data-page-agent-ignore，并按能力白名单与只读指引区屏蔽受限元素", () => {
     document.body.innerHTML = `
       <div class="jelly-panel"><button id="panel-btn">发送</button></div>
       <div data-auth-modal="true"><input id="pwd" type="password" /><input id="otp" placeholder="请输入验证码" /></div>
       <main>
         <button id="sort-btn">按最新排序</button>
         <button id="submit-btn">发布文章</button>
+        <button id="comment-btn">发布评论</button>
         <button id="deny-btn" data-agent-deny="true">危险按钮</button>
         <textarea id="editor-ta" class="write-page__textarea"></textarea>
       </main>
     `;
 
-    // 普通用户只读模式：发布按钮、data-agent-deny 按钮全部物理隐身；排序按钮保留
+    // 后台清空写能力时：发布按钮、评论按钮、data-agent-deny 按钮全部物理隐身；排序按钮保留
     // 捏捏面板、登录弹窗与全部后代元素同时打上 data-page-agent-not-interactive="true" + data-jelly-guard-deny="true"
-    const readonlyBlacklist = syncDomGuardAttributes(document, "readonly", "/articles");
+    const readonlyBlacklist = syncDomGuardAttributes(document, "readonly", "/articles", []);
     expect(document.querySelector(".jelly-panel")?.getAttribute("data-page-agent-ignore")).toBe("true");
     expect(document.querySelector(".jelly-panel")?.getAttribute("data-page-agent-not-interactive")).toBe("true");
     expect(document.querySelector(".jelly-panel")?.getAttribute("data-jelly-guard-deny")).toBe("true");
@@ -72,15 +73,17 @@ describe("jellyDomController · 物理隔离属性同步", () => {
     expect(document.getElementById("otp")?.getAttribute("data-page-agent-not-interactive")).toBe("true");
     expect(document.getElementById("sort-btn")?.getAttribute("data-page-agent-not-interactive")).toBeNull();
     expect(document.getElementById("submit-btn")?.getAttribute("data-page-agent-not-interactive")).toBe("true");
+    expect(document.getElementById("comment-btn")?.getAttribute("data-page-agent-not-interactive")).toBe("true");
     expect(document.getElementById("deny-btn")?.getAttribute("data-page-agent-not-interactive")).toBe("true");
-    expect(readonlyBlacklist.length).toBeGreaterThanOrEqual(2);
+    expect(readonlyBlacklist.length).toBeGreaterThanOrEqual(3);
 
-    // 切换为站长模式（/articles）：发布按钮恢复可编号（由后端反查弹确认卡），data-agent-deny 仍隐身
+    // 默认能力（4/6 开，comment_post 关）：发布按钮恢复可编号，评论按钮与 data-agent-deny 仍隐身
     syncDomGuardAttributes(document, "full", "/articles");
     expect(document.getElementById("submit-btn")?.getAttribute("data-page-agent-not-interactive")).toBeNull();
+    expect(document.getElementById("comment-btn")?.getAttribute("data-page-agent-not-interactive")).toBe("true");
     expect(document.getElementById("deny-btn")?.getAttribute("data-page-agent-not-interactive")).toBe("true");
 
-    // 站长进入 /studio/write：正文编辑器与发布按钮已放开（发布由后端确认槽二次把关），data-agent-deny 仍隐身
+    // 进入 /studio/write（开启 article_write）：正文编辑器与发布按钮开放，data-agent-deny 仍隐身
     syncDomGuardAttributes(document, "full", "/studio/write");
     expect(document.getElementById("editor-ta")?.getAttribute("data-page-agent-not-interactive")).toBeNull();
     expect(document.getElementById("submit-btn")?.getAttribute("data-page-agent-not-interactive")).toBeNull();
@@ -128,8 +131,8 @@ describe("jellyDomController · 懒加载 PageController 窄适配器", () => {
       includeAttributes: ["role", "type", "aria-label", "placeholder", "href", "name"],
     });
 
-    // readonly 模式观察：高危删除按钮 [2] 被过滤，仅保留 [0] 与 [1]；且立即清理编号高亮角标
-    const snap = await ctrl.observe("readonly");
+    // 后台清空写能力时观察：高危删除按钮 [2] 被过滤，仅保留 [0] 与 [1]；且立即清理编号高亮角标
+    const snap = await ctrl.observe("readonly", []);
     expect(snap.url).toBe("/articles?page=1");
     expect(snap.elements.map((e) => e.index)).toEqual([0, 1]);
     expect(mockControllerFns.cleanUpHighlights).toHaveBeenCalledTimes(1);
@@ -141,27 +144,33 @@ describe("jellyDomController · 懒加载 PageController 窄适配器", () => {
     expect(mockControllerFns.hideMask).toHaveBeenCalledTimes(1);
 
     // 点击被过滤的删除按钮 [2] 被拒绝，绝不透传给 PageController
-    const blockedClick = await ctrl.click(2, "readonly");
+    const blockedClick = await ctrl.click(2, "readonly", undefined, []);
     expect(blockedClick.ok).toBe(false);
     expect(mockControllerFns.clickElement).not.toHaveBeenCalled();
 
     // 点击合法的排序按钮 [0] 执行成功并回传新快照
-    const okClick = await ctrl.click(0, "readonly");
+    const okClick = await ctrl.click(0, "readonly", undefined, []);
     expect(okClick.ok).toBe(true);
     expect(okClick.snapshot?.url).toBe("/articles?page=1");
     expect(mockControllerFns.clickElement).toHaveBeenCalledWith(0);
 
     // 搜索框输入与滚动均正常透传并返回刷新快照
-    const okInput = await ctrl.input(1, "Go 并发", "readonly");
+    const okInput = await ctrl.input(1, "Go 并发", "readonly", undefined, []);
     expect(okInput.ok).toBe(true);
     expect(mockControllerFns.inputText).toHaveBeenCalledWith(1, "Go 并发");
 
-    const okScroll = await ctrl.scroll({ direction: "down", pages: 2 }, "readonly");
+    const okScroll = await ctrl.scroll({ direction: "down", pages: 2 }, "readonly", []);
     expect(okScroll.ok).toBe(true);
     expect(mockControllerFns.scroll).toHaveBeenCalledWith({ down: true, numPages: 2 });
 
-    // 进入禁区路由后所有观察与操作全部拒绝
-    window.history.replaceState({}, "", "/studio/settings");
+    // /studio/settings 只读指引区：禁止任何 input
+    window.history.replaceState({}, "", "/studio/settings?section=profile");
+    const blockedSettingsInput = await ctrl.input(1, "新昵称", "full");
+    expect(blockedSettingsInput.ok).toBe(false);
+    expect(blockedSettingsInput.message).toContain("禁止输入或修改个人资料与安全设置");
+
+    // 进入绝对禁区路由（/admin）后所有观察与操作全部拒绝
+    window.history.replaceState({}, "", "/admin/settings/ai");
     await expect(ctrl.observe("full")).rejects.toThrow("安全隔离禁区");
     expect((await ctrl.click(0, "full")).ok).toBe(false);
     expect((await ctrl.input(1, "abc", "full")).ok).toBe(false);
@@ -186,7 +195,7 @@ describe("jellyDomController · 懒加载 PageController 窄适配器", () => {
       footer: "",
     });
     mockControllerFns.clickElement.mockImplementation(async () => {
-      window.history.replaceState({}, "", "/studio/settings");
+      window.history.replaceState({}, "", "/admin/settings/ai");
       return { success: true, message: "navigated" };
     });
     mockControllerFns.cleanUpHighlights.mockResolvedValue(undefined);
@@ -242,5 +251,41 @@ describe("jellyDomController · 懒加载 PageController 窄适配器", () => {
     const okClick = await ctrl.click(0, "full", staleInput.snapshot!.snapshot_id);
     expect(okClick.ok).toBe(true);
     expect(mockControllerFns.clickElement).toHaveBeenCalledTimes(1);
+  });
+
+  it("在 getBrowserState 与 clickElement 期间临时透传 .jelly-panel 指针并在结束后立即恢复", async () => {
+    window.history.replaceState({}, "", "/articles");
+    document.body.innerHTML = `
+      <div class="jelly-panel"></div>
+      <button id="profile-link">我的主页</button>
+    `;
+    const panelEl = document.querySelector<HTMLElement>(".jelly-panel")!;
+    mockControllerFns.selectorMap.set(0, { ref: document.getElementById("profile-link")! });
+
+    let pointerEventsDuringObserve = "";
+    let pointerEventsDuringClick = "";
+    mockControllerFns.getBrowserState.mockImplementation(async () => {
+      pointerEventsDuringObserve = panelEl.style.getPropertyValue("pointer-events");
+      return {
+        url: "https://blog.local/articles",
+        title: "文章列表",
+        header: "",
+        content: "[0]<button>我的主页 />",
+        footer: "",
+      };
+    });
+    mockControllerFns.clickElement.mockImplementation(async () => {
+      pointerEventsDuringClick = panelEl.style.getPropertyValue("pointer-events");
+      return { success: true, message: "clicked" };
+    });
+
+    const ctrl = await loadPageAgentDomController();
+    const snap = await ctrl.observe("full");
+    expect(pointerEventsDuringObserve).toBe("none");
+    expect(panelEl.style.getPropertyValue("pointer-events")).toBe("");
+
+    await ctrl.click(0, "full", snap.snapshot_id);
+    expect(pointerEventsDuringClick).toBe("none");
+    expect(panelEl.style.getPropertyValue("pointer-events")).toBe("");
   });
 });

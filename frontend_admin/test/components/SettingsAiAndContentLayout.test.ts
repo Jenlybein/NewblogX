@@ -609,6 +609,25 @@ describe('Slice 3: SettingsAiAgent 减负与双视图白名单', () => {
     expect(persisted.agent.dom_admin_max_steps).toBe(10)
     expect(persisted.agent.dom_user_max_steps).toBe(5)
     expect(persisted.agent.dom_daily_user_limit).toBe(0)
+    expect(persisted.agent.dom_allowed_actions).toEqual([
+      'article_write',
+      'folder_manage',
+      'like_favorite',
+      'relation_single',
+    ])
+
+    // 切换到「页面操作能力」页签并点全选，确认 comment_post 与 direct_message 可勾选并持久化
+    const domTab = host.querySelector('button[data-role="agent-whitelist-tab-dom"]') as HTMLButtonElement
+    domTab.click()
+    await nextTick()
+    const selectAllBtn = host.querySelector('button[data-role="agent-whitelist-select-all"]') as HTMLButtonElement
+    selectAllBtn.click()
+    await nextTick()
+    saveBtn.click()
+    await vi.waitFor(() => {
+      expect(store.snapshot('ai').agent.dom_allowed_actions).toContain('comment_post')
+    })
+    expect(store.snapshot('ai').agent.dom_allowed_actions).toHaveLength(6)
   })
 })
 

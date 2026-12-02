@@ -118,6 +118,7 @@ func isZeroAIAgent(cfg conf.AIAgentConfig) bool {
 		cfg.MaxToolSteps == 0 &&
 		cfg.SiteFAQ == "" &&
 		strings.TrimSpace(cfg.DOMAgentScope) == "" &&
+		cfg.DOMAllowedActions == nil &&
 		cfg.DOMMaxConcurrentRuns == 0 &&
 		cfg.DOMAdminMaxSteps == 0 &&
 		cfg.DOMUserMaxSteps == 0 &&
@@ -126,6 +127,7 @@ func isZeroAIAgent(cfg conf.AIAgentConfig) bool {
 
 func isZeroDOMAgentFields(cfg conf.AIAgentConfig) bool {
 	return strings.TrimSpace(cfg.DOMAgentScope) == "" &&
+		cfg.DOMAllowedActions == nil &&
 		cfg.DOMMaxConcurrentRuns == 0 &&
 		cfg.DOMAdminMaxSteps == 0 &&
 		cfg.DOMUserMaxSteps == 0 &&
@@ -195,12 +197,32 @@ func normalizeAIAgent(current, incoming conf.AIAgentConfig) (conf.AIAgentConfig,
 	}
 
 	domScope := curNorm.DOMAgentScope
+	domAllowedActions := curNorm.DOMAllowedActions
 	domMaxConc := curNorm.DOMMaxConcurrentRuns
 	domAdminSteps := curNorm.DOMAdminMaxSteps
 	domUserSteps := curNorm.DOMUserMaxSteps
 	domDailyLimit := curNorm.DOMDailyUserLimit
 
 	if !isZeroDOMAgentFields(incoming) {
+		if incoming.DOMAllowedActions != nil {
+			seenDOMActions := make(map[string]struct{}, len(incoming.DOMAllowedActions))
+			cleanedDOMActions := make([]string, 0, len(incoming.DOMAllowedActions))
+			for _, raw := range incoming.DOMAllowedActions {
+				name := strings.TrimSpace(raw)
+				if !conf.IsKnownDOMAgentAction(name) {
+					return conf.AIAgentConfig{}, apperr.NewWithMessage(
+						apperr.CodeSiteAIAgentInvalid,
+						fmt.Sprintf("未知的页面操作能力项 %q，仅允许启用内置白名单能力", raw),
+					)
+				}
+				if _, dup := seenDOMActions[name]; dup {
+					continue
+				}
+				seenDOMActions[name] = struct{}{}
+				cleanedDOMActions = append(cleanedDOMActions, name)
+			}
+			domAllowedActions = cleanedDOMActions
+		}
 		if rawScope := strings.ToLower(strings.TrimSpace(incoming.DOMAgentScope)); rawScope != "" {
 			if !conf.IsValidDOMAgentScope(rawScope) {
 				return conf.AIAgentConfig{}, apperr.NewWithMessage(
@@ -260,6 +282,7 @@ func normalizeAIAgent(current, incoming conf.AIAgentConfig) (conf.AIAgentConfig,
 		MaxToolSteps:         incoming.MaxToolSteps,
 		SiteFAQ:              faq,
 		DOMAgentScope:        domScope,
+		DOMAllowedActions:    domAllowedActions,
 		DOMMaxConcurrentRuns: domMaxConc,
 		DOMAdminMaxSteps:     domAdminSteps,
 		DOMUserMaxSteps:      domUserSteps,

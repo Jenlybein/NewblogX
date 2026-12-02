@@ -15,6 +15,7 @@ describe("ui store · 主题切换（light / dark / system）与弹窗", () => {
   beforeEach(() => {
     cookieRef.value = null;
     vi.stubGlobal("useCookie", () => cookieRef);
+    vi.stubGlobal("__useNuxtAppMock", undefined);
   });
 
   it("支持显式设置 light / dark，并在设置 system 或 resetThemePreference 后清除 cookie 恢复跟随系统", async () => {
@@ -65,6 +66,31 @@ describe("ui store · 主题切换（light / dark / system）与弹窗", () => {
 
     const store = await createUiStore();
     // 水合阶段无 cookie 时与 SSR 保持浅色一致（首屏背景已由前置脚本钉暗，不闪白也不水合报错）。
+    expect(store.theme).toBe("light");
+
+    expect(mountedHook).toBeTypeOf("function");
+    mountedHook!();
+    expect(store.theme).toBe("dark");
+  });
+
+  it("水合首帧延迟同步暗色 cookie：避免 30s 匿名 SSR 浅色缓存与暗色访问者水合错配", async () => {
+    cookieRef.value = "dark";
+    let mountedHook: (() => void) | null = null;
+    vi.stubGlobal("__useNuxtAppMock", () => ({
+      isHydrating: true,
+      hook: (name: string, fn: () => void) => {
+        if (name === "app:mounted") mountedHook = fn;
+      },
+    }));
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+
+    const store = await createUiStore();
     expect(store.theme).toBe("light");
 
     expect(mountedHook).toBeTypeOf("function");

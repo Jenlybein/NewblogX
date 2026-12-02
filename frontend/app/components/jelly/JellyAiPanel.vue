@@ -14,7 +14,11 @@ import {
 } from "~/composables/useJellyPanel";
 import { usePointerSpecular } from "~/composables/usePointerSpecular";
 import type { JellyAssistantApi } from "~/composables/useJellyAssistant";
-import { JELLY_LAUNCHER_SIZE, JELLY_VIEWPORT_MARGIN } from "~/composables/useJellyAssistant";
+import {
+  JELLY_LAUNCHER_SIZE,
+  JELLY_VIEWPORT_MARGIN,
+  JELLY_WRITE_BOTTOM_OFFSET,
+} from "~/composables/useJellyAssistant";
 import type { JellyReaderContextApi } from "~/composables/useJellyReaderContext";
 import type { SiteAiInfo } from "~/types/api";
 import type { JellyActionCard, JellyActionCardStatus } from "~/utils/jellyChatSync";
@@ -38,6 +42,8 @@ const props = defineProps<{
   assistant: JellyAssistantApi;
   readerContext?: JellyReaderContextApi | null;
   aiInfo?: SiteAiInfo | null;
+  /** 创作页底部有状态栏时，桌面面板与浮球同步抬高底距。 */
+  avoidBottomBar?: boolean;
 }>();
 
 const panel = useJellyPanel({
@@ -79,10 +85,34 @@ const quickQuestions = computed<readonly string[]>(() => {
 
 const isArticleScope = computed(() => Boolean(panel.isArticleScope?.value));
 const selectedText = computed(() => panel.selectedText?.value ?? "");
+const domAgentAllowed = computed(() => Boolean(panel.domAgentAllowed?.value));
+const domAgentMode = computed(() => panel.domAgentMode?.value ?? "none");
+const domModeEnabled = computed(() => Boolean(panel.domModeEnabled?.value));
+const isForbiddenDomPage = computed(() => Boolean(panel.isForbiddenDomPage?.value));
+const canToggleDomMode = computed(() => Boolean(panel.canToggleDomMode?.value));
+const domModeBadgeText = computed(() => {
+  if (domAgentMode.value === "full") return "站长";
+  if (domAgentMode.value === "readonly") return "只读";
+  return "";
+});
+const domToggleTooltip = computed(() => {
+  if (isForbiddenDomPage.value) {
+    return "当前页面属于安全隔离禁区，禁止页面操作";
+  }
+  if (domAgentMode.value === "readonly") {
+    return "开启后允许捏捏在当前页面执行只读导览、筛选与搜索预填（写/删除按钮已物理屏蔽）";
+  }
+  return "开启后允许捏捏辅助观察并操作当前页面（读/筛选自动执行，写/高危按钮需人工确认）";
+});
 const articleQuickActions = computed<readonly JellyArticleQuickAction[]>(
   () => panel.articleQuickActions ?? JELLY_ARTICLE_QUICK_ACTIONS,
 );
 const quickActionDisabled = computed(() => pending.value || remoteGenerating.value);
+
+function handleToggleDomMode() {
+  if (!canToggleDomMode.value) return;
+  panel.toggleDomMode?.();
+}
 
 function handleArticleQuickAction(action: JellyArticleQuickAction) {
   if (quickActionDisabled.value) return;
@@ -127,6 +157,14 @@ function actionCardDetail(card: JellyActionCard): string {
     const nickname = typeof params.nickname === "string" ? params.nickname.trim() : "";
     const userId = typeof params.user_id === "string" ? params.user_id.trim() : "";
     return nickname ? `目标作者：${nickname}` : userId ? `用户 ID：${userId}` : "";
+  }
+  if (card.action === "dom_click") {
+    const targetLabel = typeof params.target_label === "string" ? params.target_label.trim() : "";
+    const risk = typeof params.risk === "string" ? params.risk.trim() : "";
+    const riskPrefix = risk === "high" ? "高危操作 · " : "页面写操作 · ";
+    return targetLabel
+      ? `${riskPrefix}目标元素「${targetLabel}」，点击确认后才会执行。`
+      : `${riskPrefix}需您明确确认后才会触发页面点击。`;
   }
   return "";
 }
@@ -186,8 +224,9 @@ const panelStyle = computed(() => {
   const width = Math.min(420, vw - 24);
   const right = JELLY_VIEWPORT_MARGIN;
   // 面板底边落在角色上沿：角色本体（打开时压成把手）就是面板右下角的那一角，
-  // 既不会盖住输入区，视觉上又是"面板从它身上长出来"。
-  const bottom = JELLY_VIEWPORT_MARGIN + JELLY_LAUNCHER_SIZE;
+  // 既不会盖住输入区，视觉上又是"面板从它身上长出来"；创作页同步叠加底栏避让偏移。
+  const extraBottom = props.avoidBottomBar ? JELLY_WRITE_BOTTOM_OFFSET : 0;
+  const bottom = JELLY_VIEWPORT_MARGIN + extraBottom + JELLY_LAUNCHER_SIZE;
   const maxHeight = Math.max(240, Math.min(640, vh - bottom - 8));
 
   return {
@@ -273,6 +312,8 @@ onBeforeUnmount(() => {
       role="dialog"
       aria-modal="false"
       aria-label="AI 助手对话面板"
+      data-agent-ignore="true"
+      data-page-agent-ignore="true"
       @keydown.esc="closePanel()"
       @pointermove="handlePointerMove"
     >
@@ -489,15 +530,36 @@ onBeforeUnmount(() => {
           @keydown="handleComposerKeydown"
         />
         <div class="jelly-panel__actions">
-          <button v-if="pending" type="button" class="jelly-panel__stop" @click="stop()">停止回答</button>
-          <button
-            type="button"
-            class="jelly-panel__send"
-            :disabled="!canSend"
-            @click="send()"
-          >
-            {{ pending ? "回答中…" : "发送" }}
-          </button>
+          <div class="jelly-panel__actions-left">
+            <button
+              v-if="domAgentAllowed"
+              type="button"
+              class="jelly-panel__dom-toggle"
+              :class="{ 'jelly-panel__dom-toggle--active': domModeEnabled }"
+              data-role="jelly-dom-toggle"
+              :aria-pressed="domModeEnabled"
+              :disabled="!canToggleDomMode"
+              :title="domToggleTooltip"
+              @click="handleToggleDomMode"
+            >
+              <span class="jelly-panel__dom-dot" aria-hidden="true" />
+              <span>页面操作</span>
+              <span v-if="domModeEnabled && domModeBadgeText" class="jelly-panel__dom-badge">
+                {{ domModeBadgeText }}
+              </span>
+            </button>
+          </div>
+          <div class="jelly-panel__actions-right">
+            <button v-if="pending" type="button" class="jelly-panel__stop" @click="stop()">停止回答</button>
+            <button
+              type="button"
+              class="jelly-panel__send"
+              :disabled="!canSend"
+              @click="send()"
+            >
+              {{ pending ? "回答中…" : "发送" }}
+            </button>
+          </div>
         </div>
       </div>
     </Motion>
@@ -637,11 +699,33 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line-strong) transparent;
+}
+
+.jelly-panel__thread::-webkit-scrollbar {
+  width: 6px;
+}
+
+.jelly-panel__thread::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.jelly-panel__thread::-webkit-scrollbar-thumb {
+  border-radius: var(--radius-pill);
+  background: var(--color-line-strong);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .jelly-panel__thread::-webkit-scrollbar-thumb:hover {
+    background: var(--color-ink-faint);
+  }
 }
 
 .jelly-panel__message {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
 .jelly-panel__message--user {
@@ -650,12 +734,18 @@ onBeforeUnmount(() => {
 
 .jelly-panel__bubble {
   max-width: 88%;
+  min-width: 0;
   padding: 10px 12px;
   border: 1px solid var(--color-line);
   border-radius: var(--radius-md);
   background: var(--color-surface-raised);
   font-size: 13px;
   line-height: 1.7;
+}
+
+.jelly-panel__bubble--assistant {
+  max-width: 92%;
+  overflow-x: hidden;
 }
 
 .jelly-panel__bubble--user {
@@ -923,8 +1013,65 @@ onBeforeUnmount(() => {
   margin-top: 10px;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   gap: 10px;
+}
+
+.jelly-panel__actions-left,
+.jelly-panel__actions-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.jelly-panel__dom-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-pill);
+  padding: 5px 10px;
+  background: var(--color-surface-raised);
+  color: var(--color-ink-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    transform var(--motion-fast) var(--motion-ease),
+    background-color var(--motion-fast) var(--motion-ease),
+    border-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease);
+}
+
+.jelly-panel__dom-toggle--active {
+  border-color: var(--color-ink);
+  background: var(--color-ink);
+  color: var(--color-on-strong);
+}
+
+.jelly-panel__dom-toggle:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.jelly-panel__dom-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-line-strong);
+}
+
+.jelly-panel__dom-toggle--active .jelly-panel__dom-dot {
+  background: var(--color-on-strong);
+}
+
+.jelly-panel__dom-badge {
+  border: 1px solid currentColor;
+  border-radius: var(--radius-pill);
+  padding: 0 5px;
+  font-size: 10px;
+  line-height: 1.4;
+  opacity: 0.9;
 }
 
 .jelly-panel__stop {

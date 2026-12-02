@@ -40,6 +40,10 @@ vi.mock('naive-ui', async () => {
     NCard: passthrough('NCard'),
     NSpace: passthrough('NSpace'),
     NModal: passthrough('NModal'),
+    NPopover: defineComponent({
+      name: 'NPopover',
+      setup: (_props, { slots }) => () => h('div', [slots.trigger?.(), slots.default?.()]),
+    }),
     NButton: defineComponent({
       name: 'NButton',
       props: { disabled: Boolean, loading: Boolean },
@@ -119,6 +123,18 @@ beforeEach(() => {
 function mountPage(kind: 'collection' | 'project' = 'collection') {
   return mount(EntityAdminPage, { props: { kind } })
 }
+
+describe('分组页：紧凑顶栏与圆圈 i 提示', () => {
+  it('不再渲染独立说明卡，顶栏直接提供新建分组、新建实体与圆圈 i 说明', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.find('.entity-admin__hint').exists()).toBe(false)
+    expect(wrapper.find('.admin-info-tip').exists()).toBe(true)
+    expect(wrapper.find('[data-role="collection-group-create-top"]').exists()).toBe(true)
+    expect(wrapper.find('[data-role="collection-create"]').exists()).toBe(true)
+  })
+})
 
 describe('分组页：分组 CRUD 立即生效', () => {
   it('新建分组提交后立刻重拉列表，不等拖拽防抖', async () => {

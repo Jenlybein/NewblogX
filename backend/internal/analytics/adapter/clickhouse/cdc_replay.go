@@ -64,11 +64,13 @@ type ReplayEventRecord struct {
 type CdcEventQuery struct {
 	page.PageInfo
 	LogTimeRange
+	Key             string
 	Service         string
 	Level           string
 	Stream          string
 	SourceTable     string
 	Action          string
+	TargetKey       string
 	Result          string
 	RetryCount      *int
 	RequestID       string
@@ -87,11 +89,13 @@ type CdcEventQuery struct {
 type ReplayEventQuery struct {
 	page.PageInfo
 	LogTimeRange
+	Key             string
 	Service         string
 	Level           string
 	Stream          string
 	SourceTable     string
 	Action          string
+	TargetKey       string
 	Result          string
 	RetryCount      *int
 	RequestID       string
@@ -236,7 +240,7 @@ FROM %s WHERE event_id = ? LIMIT 1`, ReplayEventLogTableName), eventID)
 func buildCdcWhere(query CdcEventQuery) (string, []any, error) {
 	where := []string{"WHERE 1 = 1"}
 	args := make([]any, 0)
-	if err := ensureFuzzyTimeRange(query.LogTimeRange, query.ErrorMessage, query.EventName, query.Module); err != nil {
+	if err := ensureFuzzyTimeRange(query.LogTimeRange, query.Key, query.TargetKey, query.ErrorMessage, query.EventName, query.Module); err != nil {
 		return "", nil, err
 	}
 	if err := appendTimeRange(&where, &args, query.LogTimeRange); err != nil {
@@ -247,6 +251,7 @@ func buildCdcWhere(query CdcEventQuery) (string, []any, error) {
 	appendEqual(&where, &args, "stream", query.Stream)
 	appendEqual(&where, &args, "source_table", query.SourceTable)
 	appendEqual(&where, &args, "action", query.Action)
+	appendLike(&where, &args, "target_key", query.TargetKey)
 	appendEqual(&where, &args, "result", query.Result)
 	appendExactOrPrefix(&where, &args, "request_id", query.RequestID, query.RequestIDPrefix)
 	appendExactOrPrefix(&where, &args, "trace_id", query.TraceID, query.TraceIDPrefix)
@@ -259,6 +264,7 @@ func buildCdcWhere(query CdcEventQuery) (string, []any, error) {
 		where = append(where, "AND retry_count = ?")
 		args = append(args, *query.RetryCount)
 	}
+	appendKeyword(&where, &args, query.Key, "message", "cdc_job_id", "source_table", "target_key", "error_code", "error_message", "request_id", "trace_id")
 	return strings.Join(where, " "), args, nil
 }
 
@@ -266,7 +272,7 @@ func buildCdcWhere(query CdcEventQuery) (string, []any, error) {
 func buildReplayWhere(query ReplayEventQuery) (string, []any, error) {
 	where := []string{"WHERE 1 = 1"}
 	args := make([]any, 0)
-	if err := ensureFuzzyTimeRange(query.LogTimeRange, query.ErrorMessage, query.EventName, query.Module); err != nil {
+	if err := ensureFuzzyTimeRange(query.LogTimeRange, query.Key, query.TargetKey, query.ErrorMessage, query.EventName, query.Module); err != nil {
 		return "", nil, err
 	}
 	if err := appendTimeRange(&where, &args, query.LogTimeRange); err != nil {
@@ -277,6 +283,7 @@ func buildReplayWhere(query ReplayEventQuery) (string, []any, error) {
 	appendEqual(&where, &args, "stream", query.Stream)
 	appendEqual(&where, &args, "source_table", query.SourceTable)
 	appendEqual(&where, &args, "action", query.Action)
+	appendLike(&where, &args, "target_key", query.TargetKey)
 	appendEqual(&where, &args, "result", query.Result)
 	appendExactOrPrefix(&where, &args, "request_id", query.RequestID, query.RequestIDPrefix)
 	appendExactOrPrefix(&where, &args, "trace_id", query.TraceID, query.TraceIDPrefix)
@@ -289,5 +296,6 @@ func buildReplayWhere(query ReplayEventQuery) (string, []any, error) {
 		where = append(where, "AND retry_count = ?")
 		args = append(args, *query.RetryCount)
 	}
+	appendKeyword(&where, &args, query.Key, "message", "cdc_job_id", "source_table", "target_key", "error_code", "error_message", "request_id", "trace_id")
 	return strings.Join(where, " "), args, nil
 }

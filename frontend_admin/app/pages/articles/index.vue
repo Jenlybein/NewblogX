@@ -1,6 +1,10 @@
 <script setup lang="ts">
-import { h } from 'vue'
-import { NButton, NCard, NDataTable, NInput, NSpace, NTag, useDialog, useMessage } from 'naive-ui'
+import { computed, h, onMounted, ref, watch } from 'vue'
+import { IconDots } from '@tabler/icons-vue'
+import { NButton, NCard, NDataTable, NDropdown, NInput, NSpace, NTag, useDialog, useMessage } from 'naive-ui'
+import type { DropdownOption } from 'naive-ui'
+import AdminInfoTip from '~/components/admin/AdminInfoTip.vue'
+import ForceDemoteModal from '~/components/articles/ForceDemoteModal.vue'
 import {
   addArticleHotTop,
   deleteAdminArticles,
@@ -11,43 +15,73 @@ import {
 } from '~/services/admin'
 import type { SearchArticleItem } from '~/types/api'
 import { resolveArticleCoverSrc } from '~/utils/articleCover'
-import { PUBLISH_PUBLISHED, isAdminHidden, isPendingReview, publishLabel, visibilityLabel } from '~/utils/articleLabels'
+import {
+  PUBLISH_DRAFT,
+  PUBLISH_PENDING,
+  PUBLISH_PUBLISHED,
+  PUBLISH_REJECTED,
+  isAdminHidden,
+  isPendingReview,
+  publishLabel,
+  visibilityLabel,
+} from '~/utils/articleLabels'
 import { formatDateTime } from '~/utils/format'
 import { HOT_TOP_LIMIT, hotTopIds } from '~/utils/hotTop'
-import ForceDemoteModal from '~/components/articles/ForceDemoteModal.vue'
+
+type PublishFilter = 'all' | typeof PUBLISH_PUBLISHED | typeof PUBLISH_PENDING | typeof PUBLISH_DRAFT | typeof PUBLISH_REJECTED
+type VisibilityFilter = 'all' | 'visible' | 'admin_hidden' | 'pending_review' | 'user_hidden'
+
+const STATUS_FILTER_OPTIONS: Array<{ label: string; value: PublishFilter }> = [
+  { label: '全部状态', value: 'all' },
+  { label: '已发布', value: PUBLISH_PUBLISHED },
+  { label: '待审核', value: PUBLISH_PENDING },
+  { label: '草稿', value: PUBLISH_DRAFT },
+  { label: '已驳回', value: PUBLISH_REJECTED },
+]
+
+const VISIBILITY_FILTER_OPTIONS: Array<{ label: string; value: VisibilityFilter }> = [
+  { label: '全部可见性', value: 'all' },
+  { label: '公开', value: 'visible' },
+  { label: '后台隐藏', value: 'admin_hidden' },
+  { label: '待可见', value: 'pending_review' },
+  { label: '作者隐藏', value: 'user_hidden' },
+]
 
 const message = useMessage()
 const dialog = useDialog()
 
-// 「强制退回草稿」（票 481）：运营纠错用的那一个动作。列表里放入口是因为
-// 出问题的时候运营就在这张表里找文章 —— 让他在别处改状态是把动作藏起来。
-const demoteTarget = ref<{ id: string, title: string } | null>(null)
+// 「强制退回草稿」（票 481）：运营纠错用的那一个动作。
+const demoteTarget = ref<{ id: string; title: string } | null>(null)
 const demoteVisible = ref(false)
 
 function openForceDemote(row: SearchArticleItem) {
   demoteTarget.value = { id: row.id, title: row.title }
   demoteVisible.value = true
 }
+
 const loading = ref(true)
 const key = ref('')
+const statusFilter = ref<PublishFilter>('all')
+const visibilityFilter = ref<VisibilityFilter>('all')
 const page = ref(1)
 const limit = ref(10)
 const total = ref(0)
 const rows = ref<SearchArticleItem[]>([])
+
 /**
  * 热门置顶的当前 ID 序列。
- *
- * **状态来自 `/articles/hot-top/admin`，不是 ES 字段**（ADR-0015 决策 5：热门置顶不进 ES、
- * 也不依赖任何 ES 派生字段）。失效项也算「已置顶」——置顶行还在，只是首页不展示。
+ * 状态来自 `/articles/hot-top/admin`，不是 ES 字段（ADR-0015 决策 5）。
  */
 const hotTopIdList = ref<string[]>([])
 const toppedIds = computed(() => new Set(hotTopIdList.value))
 const hotTopTogglingId = ref('')
+const busyRowId = ref('')
 
-/**
- * 已经加载失败过的封面地址：坏链接退化成空白，而不是留一块碎图标。
- * 键是裁剪后的地址（与真正发出去的请求一致），换图后新地址自然重新尝试。
- */
+const visibleRows = computed(() => {
+  if (visibilityFilter.value === 'all') return rows.value
+  return rows.value.filter(row => (row.visibility_status || 'visible') === visibilityFilter.value)
+})
+
 const failedCoverSrcs = ref<Set<string>>(new Set())
 
 function markCoverFailed(src: string) {
@@ -58,19 +92,60 @@ function markCoverFailed(src: string) {
 }
 
 /**
- * 封面格（票 210）：有可用封面就显示图，缺封面 / 加载失败只留一块空白——
- * 无文字、无纹理、对辅助技术隐藏；盒尺寸仍是 `.admin-cover` 的 80×112，行高不跳。
+ * 封面格（票 210）：紧凑 64×40（16:9），缺封面 / 加载失败只留一块空白——
+ * 无文字、无纹理、对辅助技术隐藏，行高稳定在 ~60px。
  */
 function renderArticleCover(row: SearchArticleItem) {
   const src = resolveArticleCoverSrc(row, failedCoverSrcs.value)
 
   return h(
     'div',
-    { class: 'admin-cover admin-article-cover' },
+    { class: 'article-row-cover' },
     src
       ? [h('img', { src, alt: row.title, onError: () => markCoverFailed(src) })]
       : [h('div', { class: 'admin-article-cover__fallback', 'aria-hidden': 'true' })],
   )
+}
+
+function moreOptionsFor(row: SearchArticleItem): DropdownOption[] {
+  const topped = toppedIds.value.has(row.id)
+  const options: DropdownOption[] = [
+    {
+      label: topped ? '取消热门置顶' : '加入热门置顶',
+      key: 'hot-top',
+      disabled: hotTopTogglingId.value === row.id || busyRowId.value === row.id,
+    },
+  ]
+  if (row.publish_status === PUBLISH_PUBLISHED) {
+    options.push({
+      label: '强制退回草稿',
+      key: 'force-demote',
+      disabled: busyRowId.value === row.id,
+    })
+  }
+  options.push(
+    { type: 'divider', key: 'd1' },
+    {
+      label: '删除文章',
+      key: 'delete',
+      disabled: busyRowId.value === row.id,
+    },
+  )
+  return options
+}
+
+function handleMoreSelect(row: SearchArticleItem, action: string | number) {
+  if (action === 'hot-top') {
+    void toggleHotTop(row)
+    return
+  }
+  if (action === 'force-demote') {
+    openForceDemote(row)
+    return
+  }
+  if (action === 'delete') {
+    removeArticle(row)
+  }
 }
 
 const columns = [
@@ -79,83 +154,72 @@ const columns = [
     key: 'title',
     minWidth: 280,
     render: (row: SearchArticleItem) =>
-      h('div', { class: 'flex items-center gap-3' }, [
+      h('div', { class: 'article-row-main' }, [
         renderArticleCover(row),
-        h('div', { class: 'min-w-0' }, [
-          h('strong', { class: 'block truncate' }, row.title),
-          h('span', { class: 'muted text-xs line-clamp-2' }, row.abstract || '暂无摘要'),
+        h('div', { class: 'min-w-0 flex-1' }, [
+          h('strong', { class: 'block truncate text-sm font-semibold' }, row.title),
+          h('span', { class: 'muted block truncate text-xs' }, row.abstract || '暂无摘要'),
         ]),
       ]),
   },
   {
     title: '作者',
     key: 'author',
-    width: 150,
+    width: 110,
+    ellipsis: { tooltip: true },
     render: (row: SearchArticleItem) => row.author?.nickname || '-',
   },
   {
-    title: '发布态',
-    key: 'publish_status',
-    width: 110,
-    render: (row: SearchArticleItem) => h(NTag, { size: 'small' }, { default: () => publishLabel(row.publish_status) }),
-  },
-  {
-    title: '可见性',
-    key: 'visibility_status',
-    width: 120,
-    render: (row: SearchArticleItem) =>
-      h(
-        NTag,
-        {
-          size: 'small',
-          // 待可见是"中间态"：既不是公开（success），也不是被后台压下（error）。
-          type: isAdminHidden(row.visibility_status)
-            ? 'error'
-            : isPendingReview(row.visibility_status)
-              ? 'warning'
-              : 'success',
-        },
-        { default: () => visibilityLabel(row.visibility_status) },
-      ),
-  },
-  {
-    title: '热门置顶',
-    key: 'hot_top',
-    width: 110,
-    render: (row: SearchArticleItem) =>
-      h(
-        NTag,
-        { size: 'small', type: toppedIds.value.has(row.id) ? 'success' : 'default' },
-        { default: () => (toppedIds.value.has(row.id) ? '已置顶' : '未置顶') },
-      ),
+    title: '状态',
+    key: 'status',
+    width: 170,
+    render: (row: SearchArticleItem) => {
+      const tags = [
+        h(
+          NTag,
+          { size: 'small', bordered: false },
+          { default: () => publishLabel(row.publish_status) },
+        ),
+        h(
+          NTag,
+          {
+            size: 'small',
+            bordered: false,
+            type: isAdminHidden(row.visibility_status)
+              ? 'error'
+              : isPendingReview(row.visibility_status)
+                ? 'warning'
+                : 'success',
+          },
+          { default: () => visibilityLabel(row.visibility_status) },
+        ),
+      ]
+      if (toppedIds.value.has(row.id)) {
+        tags.push(
+          h(
+            NTag,
+            { size: 'small', type: 'info', bordered: false },
+            { default: () => '已置顶' },
+          ),
+        )
+      }
+      return h('div', { class: 'article-status-tags' }, tags)
+    },
   },
   {
     title: '更新时间',
     key: 'updated_at',
-    width: 180,
-    render: (row: SearchArticleItem) => formatDateTime(row.updated_at),
+    width: 150,
+    render: (row: SearchArticleItem) => h('span', { class: 'muted text-xs tabular-nums' }, formatDateTime(row.updated_at)),
   },
   {
     title: '操作',
     key: 'actions',
-    width: 280,
-    render: (row: SearchArticleItem) =>
-      h(NSpace, { size: 8 }, {
+    width: 150,
+    render: (row: SearchArticleItem) => {
+      const rowBusy = busyRowId.value === row.id || hotTopTogglingId.value === row.id
+      return h(NSpace, { size: 6, align: 'center', wrap: false }, {
         default: () => [
-          h(
-            NButton,
-            {
-              size: 'small',
-              tertiary: true,
-              type: toppedIds.value.has(row.id) ? 'warning' : 'primary',
-              loading: hotTopTogglingId.value === row.id,
-              onClick: () => void toggleHotTop(row),
-            },
-            { default: () => (toppedIds.value.has(row.id) ? '取消置顶' : '热门置顶') },
-          ),
-          // 待可见的文章不能用这个按钮动：后端拒绝在 pending_review 上改可见性
-          // （否则绕过合规判定）。放行只有"模型判 clean"或"判定失败转人工"两条路，
-          // 所以这里给一个不可点的说明，而不是摆一个点了必然报错的「隐藏」。
           isPendingReview(row.visibility_status)
             ? h(
                 NButton,
@@ -165,43 +229,48 @@ const columns = [
                   disabled: true,
                   title: '等模型合规判定；判 clean 自动公开，判存疑/失败自动转人工审核',
                 },
-                { default: () => '待合规判定' },
+                { default: () => '待判定' },
               )
             : h(
                 NButton,
                 {
                   size: 'small',
                   tertiary: true,
+                  loading: busyRowId.value === row.id,
+                  disabled: rowBusy && busyRowId.value !== row.id,
                   type: isAdminHidden(row.visibility_status) ? 'primary' : 'warning',
                   onClick: () => toggleVisibility(row),
                 },
                 { default: () => (isAdminHidden(row.visibility_status) ? '恢复' : '隐藏') },
               ),
-          // 只对「已发布」的文章露出来：草稿 / 已拒文章本来就不该在公开面，
-          // 退回草稿对它们是空操作，摆出来只会让运营以为自己没点中。
-          row.publish_status === PUBLISH_PUBLISHED
-            ? h(
-                NButton,
-                {
-                  size: 'small',
-                  tertiary: true,
-                  onClick: () => openForceDemote(row),
-                },
-                { default: () => '退回草稿' },
-              )
-            : null,
           h(
-            NButton,
+            NDropdown,
             {
-              size: 'small',
-              tertiary: true,
-              type: 'error',
-              onClick: () => removeArticle(row),
+              trigger: 'click',
+              placement: 'bottom-end',
+              options: moreOptionsFor(row),
+              onSelect: (action: string | number) => handleMoreSelect(row, action),
             },
-            { default: () => '删除' },
+            {
+              default: () =>
+                h(
+                  NButton,
+                  {
+                    size: 'small',
+                    quaternary: true,
+                    circle: true,
+                    loading: hotTopTogglingId.value === row.id,
+                    disabled: busyRowId.value === row.id,
+                    'aria-label': `更多操作：${row.title}`,
+                    'data-role': `article-more-${row.id}`,
+                  },
+                  { icon: () => h(IconDots, { size: 16, 'aria-hidden': 'true' }) },
+                ),
+            },
           ),
         ],
-      }),
+      })
+    },
   },
 ]
 
@@ -211,7 +280,12 @@ async function refresh() {
   const seq = ++refreshSeq
   loading.value = true
   try {
-    const data = await searchAdminArticles({ page: page.value, limit: limit.value, key: key.value.trim() || undefined })
+    const data = await searchAdminArticles({
+      page: page.value,
+      limit: limit.value,
+      key: key.value.trim() || undefined,
+      status: statusFilter.value === 'all' ? undefined : statusFilter.value,
+    })
     if (seq !== refreshSeq) return
     rows.value = data.list
     total.value = data.pagination.total || 0
@@ -230,10 +304,12 @@ function search() {
   void refresh()
 }
 
-/**
- * 置顶状态单独加载：失败不连坐文章列表（列表照常可搜、可隐藏、可删除）。
- * 拿不到时全部按「未置顶」渲染，真正的判定仍在后端。
- */
+function selectStatus(next: PublishFilter) {
+  if (statusFilter.value === next) return
+  statusFilter.value = next
+  search()
+}
+
 async function refreshHotTop() {
   try {
     const data = await getAdminHotTop()
@@ -243,7 +319,6 @@ async function refreshHotTop() {
   }
 }
 
-/** 行内一键切换；成功后只重取置顶状态，本行按钮与标签立即变，不重载整张列表。 */
 async function toggleHotTop(row: SearchArticleItem) {
   if (hotTopTogglingId.value) return
 
@@ -277,12 +352,15 @@ function toggleVisibility(row: SearchArticleItem) {
     positiveText: '确认',
     negativeText: '取消',
     async onPositiveClick() {
+      busyRowId.value = row.id
       try {
         await setArticleAdminVisibility(row.id, next)
         message.success('操作已完成')
         await refresh()
       } catch (error) {
         message.error(error instanceof Error ? `操作失败：${error.message}` : '操作失败，请稍后重试')
+      } finally {
+        busyRowId.value = ''
       }
     },
   })
@@ -295,13 +373,15 @@ function removeArticle(row: SearchArticleItem) {
     positiveText: '删除',
     negativeText: '取消',
     async onPositiveClick() {
+      busyRowId.value = row.id
       try {
         await deleteAdminArticles([row.id])
-        // 文案与后端保持一致（handler 返回「删除成功」），不再由前端编造另一种说法。
         message.success('删除成功')
         await refresh()
       } catch (error) {
         message.error(error instanceof Error ? `删除失败：${error.message}` : '删除失败，请稍后重试')
+      } finally {
+        busyRowId.value = ''
       }
     },
   })
@@ -315,34 +395,174 @@ onMounted(() => {
 </script>
 
 <template>
-  <NSpace vertical :size="20">
-    <NCard class="admin-card">
-      <div class="admin-toolbar">
-        <NInput v-model:value="key" class="w-full md:max-w-[420px]" placeholder="搜索文章标题、摘要、作者" clearable @keyup.enter="search" @clear="search" />
+  <NCard class="admin-card">
+    <div class="articles-toolbar">
+      <div class="articles-toolbar__search">
+        <NInput
+          v-model:value="key"
+          class="articles-toolbar__input"
+          placeholder="搜索文章标题、摘要、作者"
+          clearable
+          @keyup.enter="search"
+          @clear="search" />
         <NButton type="primary" :loading="loading" @click="search">搜索</NButton>
+        <AdminInfoTip
+          text="发布态筛选走服务端查询；可见性筛选作用于当前页结果。更多菜单内支持热门置顶、强制退回草稿与删除。"
+          label="文章列表操作说明" />
+        <span class="articles-toolbar__count tabular-nums">
+          共 {{ total }} 篇<template v-if="visibilityFilter !== 'all'"> · 本页匹配 {{ visibleRows.length }} 篇</template>
+        </span>
       </div>
-    </NCard>
 
-    <NCard class="admin-card" title="文章列表">
-      <NDataTable
-        :columns="columns"
-        :data="rows"
-        :loading="loading"
-        :row-key="(row: SearchArticleItem) => row.id"
-        :scroll-x="1200"
-        :pagination="{ page, pageSize: limit, itemCount: total, onUpdatePage: (next: number) => (page = next) }"
-        :bordered="false"
-      />
-    </NCard>
+      <div class="articles-toolbar__chips">
+        <div class="articles-chip-group" role="group" aria-label="发布状态筛选">
+          <button
+            v-for="item in STATUS_FILTER_OPTIONS"
+            :key="String(item.value)"
+            type="button"
+            class="articles-chip"
+            :class="{ 'articles-chip--active': statusFilter === item.value }"
+            :aria-pressed="statusFilter === item.value"
+            :data-role="`article-status-filter-${item.value}`"
+            @click="selectStatus(item.value)">
+            {{ item.label }}
+          </button>
+        </div>
+
+        <div class="articles-chip-group" role="group" aria-label="可见性筛选">
+          <button
+            v-for="item in VISIBILITY_FILTER_OPTIONS"
+            :key="item.value"
+            type="button"
+            class="articles-chip"
+            :class="{ 'articles-chip--active': visibilityFilter === item.value }"
+            :aria-pressed="visibilityFilter === item.value"
+            :data-role="`article-visibility-filter-${item.value}`"
+            @click="visibilityFilter = item.value">
+            {{ item.label }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <NDataTable
+      :columns="columns"
+      :data="visibleRows"
+      :loading="loading"
+      :row-key="(row: SearchArticleItem) => row.id"
+      :scroll-x="860"
+      :pagination="{ page, pageSize: limit, itemCount: total, onUpdatePage: (next: number) => (page = next) }"
+      :bordered="false" />
 
     <ForceDemoteModal
       v-if="demoteTarget"
       v-model:show="demoteVisible"
       :article-id="demoteTarget.id"
       :article-title="demoteTarget.title"
-      @done="refresh"
-    />
-  </NSpace>
+      @done="refresh" />
+  </NCard>
 </template>
 
+<style scoped>
+.articles-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
 
+.articles-toolbar__search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.articles-toolbar__input {
+  width: min(100%, 360px);
+}
+
+.articles-toolbar__count {
+  margin-left: auto;
+  color: var(--color-ink-muted);
+  font-size: 0.75rem;
+}
+
+.articles-toolbar__chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+
+.articles-chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.articles-chip {
+  padding: 0.25rem 0.625rem;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  color: var(--color-ink-muted);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    border-color var(--motion-fast) var(--motion-ease),
+    background-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .articles-chip:hover {
+    border-color: var(--color-line-strong);
+    color: var(--color-ink);
+  }
+}
+
+.articles-chip:active {
+  transform: scale(0.97);
+}
+
+.articles-chip--active {
+  border-color: var(--color-ink);
+  background: var(--color-ink);
+  color: var(--color-on-strong);
+}
+
+:deep(.article-row-main) {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-width: 0;
+}
+
+:deep(.article-row-cover) {
+  width: 64px;
+  height: 40px;
+  flex: 0 0 64px;
+  overflow: hidden;
+  border: 1px solid var(--color-line-faint);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-subtle);
+}
+
+:deep(.article-row-cover img) {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+:deep(.article-status-tags) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+}
+</style>

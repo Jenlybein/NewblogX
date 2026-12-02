@@ -1,5 +1,5 @@
 <script lang="ts">
-import { defineComponent, h, resolveComponent } from 'vue'
+import { Transition, defineComponent, h, resolveComponent } from 'vue'
 import type { Component, PropType, VNode } from 'vue'
 import {
   IconAlertTriangle,
@@ -64,7 +64,9 @@ export default defineComponent({
     }
 
     function renderLabel(entry: AdminNavMenuEntry): VNode[] {
-      return [renderIcon(entry), h('span', { class: 'admin-nav__label' }, entry.label)]
+      const labelNode = h('span', { class: 'admin-nav__label' }, entry.label)
+      // 仅顶层展示图标；二级及以下通过缩进与细引导线建立层级，去掉重复图标噪音。
+      return entry.depth === 0 ? [renderIcon(entry), labelNode] : [labelNode]
     }
 
     function renderEntry(entry: AdminNavMenuEntry): VNode {
@@ -126,9 +128,18 @@ export default defineComponent({
             },
             [groupButton],
           ),
-          entry.expanded && entry.children.length > 0
-            ? h('ul', { class: 'admin-nav__children' }, entry.children.map(renderEntry))
-            : null,
+          h(
+            Transition,
+            { name: 'admin-nav-collapse' },
+            () =>
+              entry.expanded && entry.children.length > 0
+                ? h(
+                    'div',
+                    { class: 'admin-nav__collapse' },
+                    [h('ul', { class: 'admin-nav__children' }, entry.children.map(renderEntry))],
+                  )
+                : null,
+          ),
         ],
       )
     }

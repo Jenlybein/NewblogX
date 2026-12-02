@@ -1,26 +1,25 @@
 <script setup lang="ts">
 import {
-  NAlert,
   NButton,
   NCard,
-  NDivider,
   NForm,
   NFormItem,
   NInput,
   NInputNumber,
+  NModal,
   NPopconfirm,
   NSelect,
-  NSpace,
   NTag,
   useMessage,
 } from 'naive-ui'
 import type { SelectOption } from 'naive-ui'
 
-import { useRuntimeSectionEditor } from '~/composables/useRuntimeSectionEditor'
-import type { AIProviderItem, AIRuntimeConfig } from '~/types/api'
+import AdminInfoTip from '~/components/admin/AdminInfoTip.vue'
 // 必须显式 import：components/ 下的子目录会带路径前缀注册成 `SettingsAiProviderList`，
 // 模板里写 `<AiProviderList />` 解析不到。
 import AiProviderList from '~/components/settings/AiProviderList.vue'
+import { useRuntimeSectionEditor } from '~/composables/useRuntimeSectionEditor'
+import type { AIProviderItem, AIRuntimeConfig } from '~/types/api'
 
 type AIProfile = AIRuntimeConfig['profiles'][string]
 
@@ -50,7 +49,9 @@ const SCENE_ITEMS = [
 
 const message = useMessage()
 const providers = ref<AIProviderItem[]>([])
+const providerListRef = ref<{ openCreate: () => void } | null>(null)
 
+const showAddProfileModal = ref(false)
 const newProfileKey = ref('')
 const newProfileLabel = ref('')
 const newProfileProviderId = ref('')
@@ -81,6 +82,19 @@ const { data: config, loading, saving, loaded, save } = useRuntimeSectionEditor(
 
 function handleProvidersChanged(list: AIProviderItem[]) {
   providers.value = list
+}
+
+function openCreateProvider() {
+  providerListRef.value?.openCreate()
+}
+
+function openAddProfileModal() {
+  newProfileKey.value = ''
+  newProfileLabel.value = ''
+  newProfileProviderId.value = ''
+  newProfileTemp.value = 0.7
+  newProfileEffort.value = ''
+  showAddProfileModal.value = true
 }
 
 const providerOptions = computed<SelectOption[]>(() =>
@@ -155,6 +169,7 @@ function addProfile() {
     },
   }
 
+  showAddProfileModal.value = false
   newProfileKey.value = ''
   newProfileLabel.value = ''
   newProfileProviderId.value = ''
@@ -229,125 +244,209 @@ function updateSceneRoute(scene: string, value: string | null) {
 </script>
 
 <template>
-  <div class="admin-settings-panel">
-    <NAlert type="info" :bordered="false" class="mb-4">
-      三层模型路由：<strong>模型配置池（Provider）→ 模型档位（Profile）→ 场景路由（Scene Route）</strong>。
-      换底层模型只需修改档位绑定 1 处；主模型遇到非 4xx 故障耗尽重试（或流式首帧前失败）时，会自动降级至该档位的备用模型。
-    </NAlert>
+  <div class="admin-settings-panel admin-settings-panel--wide">
+    <NCard class="admin-card mb-4" size="small">
+      <template #header>
+        <span class="ai-models-card-title">
+          <span>1. 模型配置池（Provider）</span>
+          <AdminInfoTip
+            text="可同时维护多家供应商的模型实例，供下方「模型档位」绑定为主模型或备用模型；「设为兜底」仅在 default 档位留空时生效。"
+            :max-width="320"
+          />
+        </span>
+      </template>
+      <template #header-extra>
+        <NButton size="small" type="primary" ghost data-role="open-create-provider" @click="openCreateProvider">
+          + 添加模型实例
+        </NButton>
+      </template>
 
-    <NCard class="admin-card mb-4" title="1. 模型配置池（Provider）" size="small">
-      <AiProviderList @changed="handleProvidersChanged" />
+      <AiProviderList ref="providerListRef" @changed="handleProvidersChanged" />
     </NCard>
 
     <NForm v-if="loaded" label-placement="top" :disabled="loading">
-      <NCard class="admin-card mb-4" title="2. 模型档位（Profile）" size="small">
-        <div
-          v-for="{ key, profile } in orderedProfiles"
-          :key="key"
-          class="mb-4 rounded border border-[var(--border-subtle)] p-3"
-          :data-profile-key="key"
-        >
-          <div class="mb-3 flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
-              <span class="font-mono font-medium">{{ key }}</span>
-              <NTag
-                v-if="key === DEFAULT_PROFILE_KEY"
-                type="info"
-                size="small"
-                :bordered="false"
+      <NCard class="admin-card mb-4" size="small">
+        <template #header>
+          <span class="ai-models-card-title">
+            <span>2. 模型档位（Profile）</span>
+            <AdminInfoTip
+              text="三层路由：模型配置池（Provider）→ 模型档位（Profile）→ 场景路由（Scene Route）。换底层模型只需改档位绑定 1 处；主模型遇到非 4xx 故障耗尽重试（或流式首帧前失败）时，会自动降级至该档位的备用模型。"
+              :max-width="340"
+            />
+          </span>
+        </template>
+        <template #header-extra>
+          <NButton
+            size="small"
+            type="primary"
+            ghost
+            data-role="open-add-profile-modal"
+            @click="openAddProfileModal"
+          >
+            + 新增档位
+          </NButton>
+        </template>
+
+        <div class="ai-profile-list">
+          <div
+            v-for="{ key, profile } in orderedProfiles"
+            :key="key"
+            class="ai-profile-card"
+            :data-profile-key="key"
+          >
+            <div class="ai-profile-card__head">
+              <div class="flex items-center gap-2">
+                <span class="font-mono font-medium">{{ key }}</span>
+                <NTag
+                  v-if="key === DEFAULT_PROFILE_KEY"
+                  type="info"
+                  size="small"
+                  :bordered="false"
+                >
+                  内置 · 不可删除
+                </NTag>
+              </div>
+              <NPopconfirm
+                v-if="key !== DEFAULT_PROFILE_KEY"
+                @positive-click="removeProfile(key)"
               >
-                内置 · 不可删除
-              </NTag>
+                <template #trigger>
+                  <NButton size="tiny" type="error" ghost>删除档位</NButton>
+                </template>
+                <span :data-profile-delete-hint="key">{{ removeProfileConfirmText(key) }}</span>
+              </NPopconfirm>
             </div>
-            <NPopconfirm
-              v-if="key !== DEFAULT_PROFILE_KEY"
-              @positive-click="removeProfile(key)"
-            >
-              <template #trigger>
-                <NButton size="small" type="error" ghost>删除档位</NButton>
-              </template>
-              <span :data-profile-delete-hint="key">{{ removeProfileConfirmText(key) }}</span>
-            </NPopconfirm>
+
+            <div class="ai-profile-grid">
+              <NFormItem label="显示名称" class="ai-profile-col-label" :show-feedback="false">
+                <NInput
+                  v-model:value="profile.label"
+                  class="admin-field--key ai-control-full"
+                  placeholder="如 默认主力 / 轻量高速"
+                />
+              </NFormItem>
+              <NFormItem label="主模型实例" class="ai-profile-col-primary" :show-feedback="false">
+                <NSelect
+                  :value="profile.provider_id || null"
+                  :options="providerOptions"
+                  :clearable="key === DEFAULT_PROFILE_KEY"
+                  class="admin-field--select ai-control-full"
+                  :placeholder="key === DEFAULT_PROFILE_KEY ? '留空兼容已启用的兜底配置' : '必选主模型实例'"
+                  @update:value="(val: string | null) => updatePrimaryProvider(key, val)"
+                />
+              </NFormItem>
+              <NFormItem label="备用模型实例（可选）" class="ai-profile-col-fallback" :show-feedback="false">
+                <NSelect
+                  :value="profile.fallback_provider_id || null"
+                  :options="fallbackProviderOptions(profile.provider_id)"
+                  clearable
+                  class="admin-field--select ai-control-full"
+                  placeholder="不启用自动降级"
+                  @update:value="(val: string | null) => updateFallbackProvider(key, val)"
+                />
+              </NFormItem>
+              <NFormItem label="采样温度" class="ai-profile-col-temp" :show-feedback="false">
+                <NInputNumber
+                  v-model:value="profile.temperature"
+                  class="admin-field--number ai-control-full"
+                  :min="0"
+                  :max="2"
+                  :step="0.1"
+                />
+              </NFormItem>
+              <NFormItem label="思考深度（Effort）" class="ai-profile-col-effort" :show-feedback="false">
+                <NSelect
+                  v-model:value="profile.effort"
+                  :options="EFFORT_OPTIONS"
+                  class="admin-field--select ai-control-full"
+                />
+              </NFormItem>
+            </div>
           </div>
-
-          <NSpace :size="12" class="w-full">
-            <NFormItem label="显示名称">
-              <NInput
-                v-model:value="profile.label"
-                class="admin-field--key"
-                placeholder="如 默认主力 / 轻量高速"
-              />
-            </NFormItem>
-            <NFormItem label="主模型实例">
-              <NSelect
-                :value="profile.provider_id || null"
-                :options="providerOptions"
-                :clearable="key === DEFAULT_PROFILE_KEY"
-                class="admin-field--select"
-                :placeholder="key === DEFAULT_PROFILE_KEY ? '留空兼容已启用的兜底配置' : '必选主模型实例'"
-                @update:value="(val: string | null) => updatePrimaryProvider(key, val)"
-              />
-            </NFormItem>
-            <NFormItem label="备用模型实例（可选）">
-              <NSelect
-                :value="profile.fallback_provider_id || null"
-                :options="fallbackProviderOptions(profile.provider_id)"
-                clearable
-                class="admin-field--select"
-                placeholder="不启用自动降级"
-                @update:value="(val: string | null) => updateFallbackProvider(key, val)"
-              />
-            </NFormItem>
-            <NFormItem label="采样温度">
-              <NInputNumber
-                v-model:value="profile.temperature"
-                class="admin-field--number"
-                :min="0"
-                :max="2"
-                :step="0.1"
-              />
-            </NFormItem>
-            <NFormItem label="思考深度（Effort）">
-              <NSelect
-                v-model:value="profile.effort"
-                :options="EFFORT_OPTIONS"
-                class="admin-field--select"
-              />
-            </NFormItem>
-          </NSpace>
         </div>
+      </NCard>
 
-        <NDivider />
+      <NCard class="admin-card mb-4" size="small">
+        <template #header>
+          <span class="ai-models-card-title">
+            <span>3. 场景路由绑定（Scene Route）</span>
+            <AdminInfoTip
+              text="未单独指定的场景会自动回落到 default 档位。轻量任务（如改写、诊断、搜索改写、意图分流）建议绑定到 fast 等轻量档位以降低成本和延迟。"
+              :max-width="320"
+            />
+          </span>
+        </template>
 
-        <p class="mb-2 mt-0 font-medium">新增自定义档位</p>
-        <NSpace :size="12" align="end" class="w-full">
-          <NFormItem label="档位标识">
+        <div class="ai-scene-grid">
+          <div
+            v-for="item in SCENE_ITEMS"
+            :key="item.key"
+            class="ai-scene-row"
+          >
+            <div class="ai-scene-meta">
+              <span class="ai-scene-label">{{ item.label }}</span>
+              <span class="ai-scene-key">{{ item.key }}</span>
+              <AdminInfoTip :text="item.desc" />
+            </div>
+            <NSelect
+              :value="config.scene_routes[item.key] || ''"
+              :options="routeProfileOptions"
+              size="small"
+              class="admin-field--select ai-scene-select"
+              :data-scene-route="item.key"
+              @update:value="(val: string | null) => updateSceneRoute(item.key, val)"
+            />
+          </div>
+        </div>
+      </NCard>
+
+      <NButton type="primary" :loading="saving" @click="save">保存模型与路由配置</NButton>
+    </NForm>
+    <div v-else class="admin-empty">{{ loading ? '配置加载中' : '配置加载失败，刷新页面重试' }}</div>
+
+    <NModal
+      v-model:show="showAddProfileModal"
+      preset="card"
+      title="新增自定义档位"
+      class="ai-add-profile-modal"
+      :bordered="false"
+    >
+      <NForm label-placement="top">
+        <div class="ai-modal-grid">
+          <NFormItem label="档位标识" required>
             <NInput
               v-model:value="newProfileKey"
-              class="admin-field--key"
+              class="admin-field--key ai-control-full"
+              data-role="new-profile-key"
               placeholder="如 fast / strong"
             />
           </NFormItem>
           <NFormItem label="显示名称">
             <NInput
               v-model:value="newProfileLabel"
-              class="admin-field--key"
+              class="admin-field--key ai-control-full"
+              data-role="new-profile-label"
               placeholder="如 轻量高速"
             />
           </NFormItem>
-          <NFormItem label="主模型实例">
-            <NSelect
-              :value="newProfileProviderId || null"
-              :options="providerOptions"
-              class="admin-field--select"
-              placeholder="选择主模型实例"
-              @update:value="(val: string | null) => { newProfileProviderId = val ?? '' }"
-            />
-          </NFormItem>
+        </div>
+
+        <NFormItem label="主模型实例" required>
+          <NSelect
+            :value="newProfileProviderId || null"
+            :options="providerOptions"
+            class="admin-field--select ai-control-full"
+            data-role="new-profile-provider"
+            placeholder="选择主模型实例"
+            @update:value="(val: string | null) => { newProfileProviderId = val ?? '' }"
+          />
+        </NFormItem>
+
+        <div class="ai-modal-grid">
           <NFormItem label="采样温度">
             <NInputNumber
               v-model:value="newProfileTemp"
-              class="admin-field--number"
+              class="admin-field--number ai-control-full"
               :min="0"
               :max="2"
               :step="0.1"
@@ -357,40 +456,168 @@ function updateSceneRoute(scene: string, value: string | null) {
             <NSelect
               v-model:value="newProfileEffort"
               :options="EFFORT_OPTIONS"
-              class="admin-field--select"
+              class="admin-field--select ai-control-full"
             />
           </NFormItem>
-          <NFormItem label=" ">
-            <NButton type="primary" ghost @click="addProfile">新增档位</NButton>
-          </NFormItem>
-        </NSpace>
-      </NCard>
-
-      <NCard class="admin-card mb-4" title="3. 场景路由绑定（Scene Route）" size="small">
-        <NAlert type="info" :bordered="false" class="mb-4">
-          未单独指定的场景会自动回落到 <code>default</code> 档位。轻量任务（如改写、诊断、搜索改写）建议绑定到 <code>fast</code> 等轻量档位以降低成本和延迟。
-        </NAlert>
-        <div
-          v-for="item in SCENE_ITEMS"
-          :key="item.key"
-          class="mb-3 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3 last:mb-0 last:border-b-0 last:pb-0"
-        >
-          <div>
-            <div class="font-medium">{{ item.label }} <span class="muted font-mono text-xs">({{ item.key }})</span></div>
-            <div class="muted text-xs">{{ item.desc }}</div>
-          </div>
-          <NSelect
-            :value="config.scene_routes[item.key] || ''"
-            :options="routeProfileOptions"
-            class="admin-field--select"
-            :data-scene-route="item.key"
-            @update:value="(val: string | null) => updateSceneRoute(item.key, val)"
-          />
         </div>
-      </NCard>
-
-      <NButton type="primary" :loading="saving" @click="save">保存模型与路由配置</NButton>
-    </NForm>
-    <div v-else class="admin-empty">{{ loading ? '配置加载中' : '配置加载失败，刷新页面重试' }}</div>
+      </NForm>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <NButton @click="showAddProfileModal = false">取消</NButton>
+          <NButton type="primary" data-role="confirm-add-profile" @click="addProfile">确认新增</NButton>
+        </div>
+      </template>
+    </NModal>
   </div>
 </template>
+
+<style scoped>
+.ai-models-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.ai-profile-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.ai-profile-card {
+  padding: 0.875rem;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.ai-profile-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.ai-profile-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.ai-profile-col-label,
+.ai-profile-col-primary,
+.ai-profile-col-fallback {
+  grid-column: span 12 / span 12;
+}
+
+.ai-profile-col-temp,
+.ai-profile-col-effort {
+  grid-column: span 6 / span 6;
+}
+
+@media (min-width: 768px) {
+  .ai-profile-col-label {
+    grid-column: span 3 / span 3;
+  }
+
+  .ai-profile-col-primary {
+    grid-column: span 5 / span 5;
+  }
+
+  .ai-profile-col-fallback {
+    grid-column: span 4 / span 4;
+  }
+
+  .ai-profile-col-temp {
+    grid-column: span 3 / span 3;
+  }
+
+  .ai-profile-col-effort {
+    grid-column: span 4 / span 4;
+  }
+}
+
+.ai-control-full {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+}
+
+.ai-scene-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem 1.5rem;
+}
+
+@media (min-width: 1200px) {
+  .ai-scene-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.ai-scene-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 210px;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--color-line-faint);
+}
+
+@media (max-width: 520px) {
+  .ai-scene-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.375rem;
+  }
+}
+
+.ai-scene-meta {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.ai-scene-label {
+  overflow: hidden;
+  color: var(--color-ink);
+  font-size: 0.875rem;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-scene-key {
+  flex: none;
+  color: var(--color-ink-faint);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.ai-scene-select {
+  width: 100%;
+  min-width: 0;
+  max-width: 210px;
+}
+
+.ai-modal-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 0.75rem;
+}
+
+@media (max-width: 520px) {
+  .ai-modal-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+</style>
+
+<style>
+.n-modal.ai-add-profile-modal {
+  width: 520px;
+  max-width: calc(100vw - 32px);
+}
+</style>

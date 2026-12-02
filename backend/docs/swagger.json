@@ -9,6 +9,27 @@
                     "companion_enabled": {
                         "type": "boolean"
                     },
+                    "dom_admin_max_steps": {
+                        "type": "integer"
+                    },
+                    "dom_agent_scope": {
+                        "description": "页面 DOM 操控分级风控与独立资源配额（#550，零 DDL 落 runtime_config.ai JSON）。",
+                        "enum": [
+                            "disabled",
+                            "admin_only",
+                            "authenticated_users"
+                        ],
+                        "type": "string"
+                    },
+                    "dom_daily_user_limit": {
+                        "type": "integer"
+                    },
+                    "dom_max_concurrent_runs": {
+                        "type": "integer"
+                    },
+                    "dom_user_max_steps": {
+                        "type": "integer"
+                    },
                     "enabled_client_actions": {
                         "items": {
                             "type": "string"
@@ -288,6 +309,98 @@
                 },
                 "type": "object"
             },
+            "internal_ai_adapter_http.AgentCapabilitiesResponse": {
+                "properties": {
+                    "dom_agent_allowed": {
+                        "type": "boolean"
+                    },
+                    "dom_agent_mode": {
+                        "enum": [
+                            "none",
+                            "readonly",
+                            "full"
+                        ],
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "internal_ai_adapter_http.AgentDOMElementMeta": {
+                "properties": {
+                    "aria_label": {
+                        "maxLength": 200,
+                        "type": "string"
+                    },
+                    "href": {
+                        "maxLength": 512,
+                        "type": "string"
+                    },
+                    "index": {
+                        "type": "integer"
+                    },
+                    "placeholder": {
+                        "maxLength": 200,
+                        "type": "string"
+                    },
+                    "risk": {
+                        "enum": [
+                            "read",
+                            "write",
+                            "high"
+                        ],
+                        "maxLength": 16,
+                        "type": "string"
+                    },
+                    "role": {
+                        "maxLength": 32,
+                        "type": "string"
+                    },
+                    "tag": {
+                        "maxLength": 32,
+                        "type": "string"
+                    },
+                    "text": {
+                        "maxLength": 200,
+                        "type": "string"
+                    },
+                    "type": {
+                        "maxLength": 32,
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "internal_ai_adapter_http.AgentDOMSnapshot": {
+                "properties": {
+                    "elements": {
+                        "items": {
+                            "$ref": "#/components/schemas/internal_ai_adapter_http.AgentDOMElementMeta"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "snapshot_id": {
+                        "maxLength": 64,
+                        "type": "string"
+                    },
+                    "summary": {
+                        "type": "string"
+                    },
+                    "title": {
+                        "maxLength": 200,
+                        "type": "string"
+                    },
+                    "url": {
+                        "maxLength": 512,
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "snapshot_id",
+                    "url"
+                ],
+                "type": "object"
+            },
             "internal_ai_adapter_http.AgentMessage": {
                 "properties": {
                     "content": {
@@ -326,6 +439,12 @@
             },
             "internal_ai_adapter_http.AgentRunCreateRequest": {
                 "properties": {
+                    "dom_mode": {
+                        "type": "boolean"
+                    },
+                    "dom_snapshot": {
+                        "$ref": "#/components/schemas/internal_ai_adapter_http.AgentDOMSnapshot"
+                    },
                     "intent_hint": {
                         "maxLength": 64,
                         "type": "string"
@@ -358,6 +477,35 @@
                         "type": "string"
                     }
                 },
+                "type": "object"
+            },
+            "internal_ai_adapter_http.AgentRunToolResultRequest": {
+                "properties": {
+                    "aborted": {
+                        "type": "boolean"
+                    },
+                    "call_id": {
+                        "maxLength": 64,
+                        "type": "string"
+                    },
+                    "message": {
+                        "maxLength": 500,
+                        "type": "string"
+                    },
+                    "ok": {
+                        "type": "boolean"
+                    },
+                    "snapshot": {
+                        "$ref": "#/components/schemas/internal_ai_adapter_http.AgentDOMSnapshot"
+                    },
+                    "snapshot_id": {
+                        "maxLength": 64,
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "call_id"
+                ],
                 "type": "object"
             },
             "internal_ai_adapter_http.BaseRequest": {
@@ -770,6 +918,50 @@
                 "properties": {
                     "deleted": {
                         "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "internal_analytics_adapter_http.DeadLetterDetailResponse": {
+                "properties": {
+                    "action": {
+                        "type": "string"
+                    },
+                    "cdc_job_id": {
+                        "type": "string"
+                    },
+                    "created_at": {
+                        "type": "string"
+                    },
+                    "error_code": {
+                        "type": "string"
+                    },
+                    "error_msg": {
+                        "type": "string"
+                    },
+                    "id": {
+                        "type": "string"
+                    },
+                    "payload_json": {
+                        "type": "string"
+                    },
+                    "retry_count": {
+                        "type": "integer"
+                    },
+                    "source_table": {
+                        "type": "string"
+                    },
+                    "status": {
+                        "type": "string"
+                    },
+                    "stream": {
+                        "type": "string"
+                    },
+                    "target_key": {
+                        "type": "string"
+                    },
+                    "updated_at": {
+                        "type": "string"
                     }
                 },
                 "type": "object"
@@ -7154,6 +7346,20 @@
             "myblogx_internal_kernel.EmptyData": {
                 "type": "object"
             },
+            "myblogx_internal_kernel.Envelope-internal_ai_adapter_http_AgentCapabilitiesResponse": {
+                "properties": {
+                    "code": {
+                        "type": "integer"
+                    },
+                    "data": {
+                        "$ref": "#/components/schemas/internal_ai_adapter_http.AgentCapabilitiesResponse"
+                    },
+                    "msg": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "myblogx_internal_kernel.Envelope-internal_ai_adapter_http_AgentRunCreateResponse": {
                 "properties": {
                     "code": {
@@ -7245,6 +7451,20 @@
                     },
                     "data": {
                         "$ref": "#/components/schemas/internal_analytics_adapter_http.DeadLetterDeleteResultResponse"
+                    },
+                    "msg": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "myblogx_internal_kernel.Envelope-internal_analytics_adapter_http_DeadLetterDetailResponse": {
+                "properties": {
+                    "code": {
+                        "type": "integer"
+                    },
+                    "data": {
+                        "$ref": "#/components/schemas/internal_analytics_adapter_http.DeadLetterDetailResponse"
                     },
                     "msg": {
                         "type": "string"
@@ -9739,6 +9959,31 @@
         "url": ""
     },
     "paths": {
+        "/ai/agent/capabilities": {
+            "get": {
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/myblogx_internal_kernel.Envelope-internal_ai_adapter_http_AgentCapabilitiesResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "获取当前用户的智能体能力",
+                "tags": [
+                    "ai"
+                ]
+            }
+        },
         "/ai/agent/runs": {
             "post": {
                 "requestBody": {
@@ -9852,6 +10097,55 @@
                     }
                 ],
                 "summary": "订阅智能体运行态 SSE 事件流",
+                "tags": [
+                    "ai"
+                ]
+            }
+        },
+        "/ai/agent/runs/{id}/tool-result": {
+            "post": {
+                "parameters": [
+                    {
+                        "description": "运行态 ID",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/internal_ai_adapter_http.AgentRunToolResultRequest",
+                                "summary": "body",
+                                "description": "DOM 工具执行回执"
+                            }
+                        }
+                    },
+                    "description": "DOM 工具执行回执",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/myblogx_internal_kernel.Envelope-myblogx_internal_kernel_EmptyData"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "上报智能体页面 DOM 工具执行结果",
                 "tags": [
                     "ai"
                 ]
@@ -14114,6 +14408,14 @@
                         }
                     },
                     {
+                        "description": "关键词",
+                        "in": "query",
+                        "name": "key",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
                         "description": "开始时间",
                         "in": "query",
                         "name": "start_at",
@@ -14125,6 +14427,22 @@
                         "description": "结束时间",
                         "in": "query",
                         "name": "end_at",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "日志级别",
+                        "in": "query",
+                        "name": "level",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "HTTP 方法",
+                        "in": "query",
+                        "name": "method",
                         "schema": {
                             "type": "string"
                         }
@@ -14146,9 +14464,17 @@
                         }
                     },
                     {
-                        "description": "操作名",
+                        "description": "操作名（精确匹配）",
                         "in": "query",
                         "name": "action_name",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "操作名（模糊匹配）",
+                        "in": "query",
+                        "name": "action_name_like",
                         "schema": {
                             "type": "string"
                         }
@@ -14337,6 +14663,14 @@
                         }
                     },
                     {
+                        "description": "关键词",
+                        "in": "query",
+                        "name": "key",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
                         "description": "开始时间",
                         "in": "query",
                         "name": "start_at",
@@ -14361,7 +14695,7 @@
                         }
                     },
                     {
-                        "description": "场景：scoring / metainfo / overwrite / diagnose / search_rewrite / search_answer",
+                        "description": "场景：scoring / metainfo / overwrite / diagnose / search_rewrite / search_answer / moderation / agent_chat / article_companion / agent_router / agent_dom",
                         "in": "query",
                         "name": "scene",
                         "schema": {
@@ -14377,11 +14711,67 @@
                         }
                     },
                     {
-                        "description": "模型",
+                        "description": "模型（精确匹配）",
                         "in": "query",
                         "name": "model",
                         "schema": {
                             "type": "string"
+                        }
+                    },
+                    {
+                        "description": "模型（子串模糊匹配）",
+                        "in": "query",
+                        "name": "model_like",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "请求 ID",
+                        "in": "query",
+                        "name": "request_id",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "请求 ID 前缀匹配",
+                        "in": "query",
+                        "name": "request_id_prefix",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "链路 ID",
+                        "in": "query",
+                        "name": "trace_id",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "链路 ID 前缀匹配",
+                        "in": "query",
+                        "name": "trace_id_prefix",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "是否流式调用",
+                        "in": "query",
+                        "name": "stream",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "最小耗时（毫秒）",
+                        "in": "query",
+                        "name": "min_latency_ms",
+                        "schema": {
+                            "type": "integer"
                         }
                     },
                     {
@@ -14396,6 +14786,14 @@
                         "description": "错误码",
                         "in": "query",
                         "name": "error_code",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "错误信息（模糊匹配）",
+                        "in": "query",
+                        "name": "error_message",
                         "schema": {
                             "type": "string"
                         }
@@ -14480,6 +14878,14 @@
                         }
                     },
                     {
+                        "description": "关键词",
+                        "in": "query",
+                        "name": "key",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
                         "description": "开始时间",
                         "in": "query",
                         "name": "start_at",
@@ -14531,6 +14937,14 @@
                         "description": "操作类型",
                         "in": "query",
                         "name": "action",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "目标键（模糊匹配）",
+                        "in": "query",
+                        "name": "target_key",
                         "schema": {
                             "type": "string"
                         }
@@ -14862,6 +15276,14 @@
                         }
                     },
                     {
+                        "description": "关键词（匹配任务 ID / 源表 / 目标键 / 错误码 / 错误信息）",
+                        "in": "query",
+                        "name": "key",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
                         "description": "Stream 名称",
                         "in": "query",
                         "name": "stream",
@@ -14873,6 +15295,46 @@
                         "description": "状态：pending 待处理 / resolved 已解决",
                         "in": "query",
                         "name": "status",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "源表",
+                        "in": "query",
+                        "name": "source_table",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "动作类型",
+                        "in": "query",
+                        "name": "action",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "错误码",
+                        "in": "query",
+                        "name": "error_code",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "开始时间（2006-01-02 15:04:05）",
+                        "in": "query",
+                        "name": "start_at",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "结束时间（2006-01-02 15:04:05）",
+                        "in": "query",
+                        "name": "end_at",
                         "schema": {
                             "type": "string"
                         }
@@ -14947,6 +15409,42 @@
                 ]
             }
         },
+        "/logs/dead-letter/{id}": {
+            "get": {
+                "parameters": [
+                    {
+                        "description": "死信 ID",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/myblogx_internal_kernel.Envelope-internal_analytics_adapter_http_DeadLetterDetailResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "死信详情",
+                "tags": [
+                    "log"
+                ]
+            }
+        },
         "/logs/login": {
             "get": {
                 "parameters": [
@@ -14967,6 +15465,14 @@
                         }
                     },
                     {
+                        "description": "关键词",
+                        "in": "query",
+                        "name": "key",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
                         "description": "开始时间",
                         "in": "query",
                         "name": "start_at",
@@ -14983,6 +15489,14 @@
                         }
                     },
                     {
+                        "description": "日志级别",
+                        "in": "query",
+                        "name": "level",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
                         "description": "用户 ID",
                         "in": "query",
                         "name": "user_id",
@@ -14994,6 +15508,14 @@
                         "description": "IP 地址",
                         "in": "query",
                         "name": "ip",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "归属地（模糊匹配）",
+                        "in": "query",
+                        "name": "addr",
                         "schema": {
                             "type": "string"
                         }
@@ -15174,6 +15696,14 @@
                         }
                     },
                     {
+                        "description": "关键词",
+                        "in": "query",
+                        "name": "key",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
                         "description": "开始时间",
                         "in": "query",
                         "name": "start_at",
@@ -15225,6 +15755,14 @@
                         "description": "操作类型",
                         "in": "query",
                         "name": "action",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "目标键（模糊匹配）",
+                        "in": "query",
+                        "name": "target_key",
                         "schema": {
                             "type": "string"
                         }
@@ -15474,6 +16012,38 @@
                         "name": "path",
                         "schema": {
                             "type": "string"
+                        }
+                    },
+                    {
+                        "description": "来源 IP",
+                        "in": "query",
+                        "name": "ip",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "HTTP 状态码",
+                        "in": "query",
+                        "name": "status_code",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "HTTP 状态段：2xx / 3xx / 4xx / 5xx",
+                        "in": "query",
+                        "name": "status_class",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "最小耗时（毫秒）",
+                        "in": "query",
+                        "name": "min_latency_ms",
+                        "schema": {
+                            "type": "integer"
                         }
                     },
                     {
@@ -17786,6 +18356,56 @@
         },
         "/users/admin/list": {
             "get": {
+                "parameters": [
+                    {
+                        "description": "页码",
+                        "in": "query",
+                        "name": "page",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "每页条数",
+                        "in": "query",
+                        "name": "limit",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "关键词（匹配用户名或昵称）",
+                        "in": "query",
+                        "name": "key",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "角色筛选（1 管理员 / 2 普通用户 / 3 访客）",
+                        "in": "query",
+                        "name": "role",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "状态筛选（1 正常 / 2 封禁 / 3 禁用）",
+                        "in": "query",
+                        "name": "status",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "是否仅看禁言中用户",
+                        "in": "query",
+                        "name": "muted",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    }
+                ],
                 "responses": {
                     "200": {
                         "content": {

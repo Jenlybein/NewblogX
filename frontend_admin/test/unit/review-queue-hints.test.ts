@@ -37,9 +37,10 @@ describe("审核队列的判据开关提示", () => {
   });
 
   it("三条提示各自对应自己的开关，且「直接放行」那条是 else-if（互斥）", () => {
-    expect(pageSource).toContain('<NAlert v-if="!scoreEnabled"');
-    expect(pageSource).toContain('<NAlert v-if="!aiComplianceEnabled"');
-    expect(pageSource).toContain('<NAlert v-else-if="aiReleaseFallback"');
+    expect(pageSource).toContain('v-if="!scoreEnabled"')
+    expect(pageSource).toContain('v-if="!aiComplianceEnabled"')
+    expect(pageSource).toContain('v-else-if="aiReleaseFallback"')
+    expect(pageSource).not.toContain('<NAlert')
   });
 
   it("读配置失败时按「都开着」处理，不能让队列整片变成未评估", () => {

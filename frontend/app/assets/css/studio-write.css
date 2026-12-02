@@ -423,7 +423,7 @@
 @media (max-width: 1120px) {
   .write-preview-tab {
     position: fixed;
-    top: 43%;
+    top: clamp(7rem, 28%, 34%);
     right: 0;
     z-index: 92;
     display: flex;

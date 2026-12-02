@@ -715,4 +715,18 @@ describe("JellyLauncher · 新果冻小人形象与视线追踪", () => {
 
     wrapper.unmount();
   });
+
+  it("创作页开启底栏避让时挂上 .jelly-launcher--avoid-statusbar 并注入安全底距变量", () => {
+    const shared = makeApi();
+    const normal = mount(JellyLauncher, { props: { assistant: shared } });
+    expect(normal.classes()).not.toContain("jelly-launcher--avoid-statusbar");
+    normal.unmount();
+
+    const writeMode = mount(JellyLauncher, {
+      props: { assistant: shared, avoidBottomBar: true },
+    });
+    expect(writeMode.classes()).toContain("jelly-launcher--avoid-statusbar");
+    expect(writeMode.find(".jelly-launcher").attributes("style") ?? "").toContain("--jelly-write-offset:");
+    writeMode.unmount();
+  });
 });

@@ -194,7 +194,7 @@ const views = computed(() =>
 
 .preview-row-faint {
   margin-top: 0.25rem;
-  color: var(--color-ink-faint);
+  color: var(--color-ink-muted);
   font-size: 0.75rem;
 }
 

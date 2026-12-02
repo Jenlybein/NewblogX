@@ -1,45 +1,31 @@
 <script setup lang="ts">
 /**
- * 用户管理（管理员）。
- *
- * 四件事：**看列表**、**改资料**、**封禁 / 解封**、**解除禁言**（票 399）。
- *
- * 本轮（决定清单 §6）修了三处：
- *
- *  1. **头像**：以前兜底直接取 `(nickname || username).slice(0, 1)`，而这里一半账号的
- *     用户名是邮箱，于是画出一个毫无意义的 `1`。现在走 `AdminAvatar` 的三层回退
- *     （图片 → 昵称首字符 → 人形图标）。
- *  2. **列表被裁**：7 列 minWidth 合计 1020px，以前塞进 `NGrid` 的 15/24 格且没有
- *     `scroll-x`，右侧「最近登录 / 操作」两列直接被切掉。现在表格占满内容区，
- *     并给 `scroll-x` 兜底窄视口。
- *  3. **封禁入口**：以前只能"先点编辑、再改右侧下拉"，路径绕。现在行内直接
- *     封禁 / 解封（二次确认，自己那一行禁用）；编辑从右栏常驻表单改成抽屉。
- *  4. **禁言**（票 399）：列表新增「禁言」列（到期时间 + 剩余天数），行内可
- *     「解除禁言」（提前放人；到期本来就会自动恢复，不需要人工操作）。
- *
- * 后端规则（`backend/internal/user/domain/rule.go`）：只有管理员能改，**不能改自己**，
- * 改状态会吊销该用户的全部会话。所以自己那一行必须在前端就先禁掉按钮，
- * 不能让人点了才吃一个 403。
+ * 用户管理（管理员）：单卡 5 列零溢出 + 服务端搜索/角色/状态/禁言筛选/分页 + 行级忙碌隔离。
  */
-import { h } from 'vue'
+import { computed, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { IconDots } from '@tabler/icons-vue'
 import {
   NButton,
   NCard,
   NDataTable,
   NDrawer,
   NDrawerContent,
+  NDropdown,
+  NEmpty,
   NForm,
   NFormItem,
   NInput,
   NModal,
+  NPagination,
   NSelect,
   NSpace,
   NTag,
   useDialog,
   useMessage,
 } from 'naive-ui'
-import type { DataTableColumns } from 'naive-ui'
+import type { DataTableColumns, DropdownOption } from 'naive-ui'
 import AdminAvatar from '~/components/admin/AdminAvatar.vue'
+import AdminInfoTip from '~/components/admin/AdminInfoTip.vue'
 import { createAdminUser, getAdminUsers, unmuteAdminUser, updateAdminUser } from '~/services/admin'
 import type { UserListItem } from '~/types/api'
 import { formatDateTime } from '~/utils/format'
@@ -62,13 +48,26 @@ const auth = useAuthStore()
 const loading = ref(true)
 const saving = ref(false)
 const creating = ref(false)
-const mutatingId = ref<string | null>(null)
+const mutatingIds = ref<Record<string, boolean>>({})
 const rows = ref<UserListItem[]>([])
-const total = ref(0)
+const serverTotal = ref(0)
 const selected = ref<UserListItem | null>(null)
 const createVisible = ref(false)
-/** 资料编辑抽屉：不再常驻占右栏 9/24 的地。 */
 const editorOpen = ref(false)
+
+const keyword = ref('')
+const roleFilter = ref<number | null>(null)
+const statusFilter = ref<number | 'muted' | null>(null)
+const page = ref(1)
+const pageSize = ref(20)
+
+const statusFilterOptions = [
+  ...statusOptions,
+  { label: '禁言中', value: 'muted' as const },
+]
+
+const displayRows = computed(() => rows.value)
+const displayTotal = computed(() => serverTotal.value)
 
 const editForm = reactive({
   user_id: '',
@@ -86,114 +85,159 @@ const createForm = reactive({
   email: '',
 })
 
-/** 当前登录的管理员 ID：自己那一行不允许改状态（后端也会拦）。 */
 const selfUserId = computed(() => String(auth.currentUser?.id ?? ''))
 
 function isSelf(row: UserListItem): boolean {
   return Boolean(selfUserId.value) && String(row.id) === selfUserId.value
 }
 
+function isRowBusy(id: string): boolean {
+  return Boolean(mutatingIds.value[id])
+}
+
+function setRowBusy(id: string, busy: boolean) {
+  if (busy) {
+    mutatingIds.value = { ...mutatingIds.value, [id]: true }
+    return
+  }
+  const { [id]: _, ...rest } = mutatingIds.value
+  mutatingIds.value = rest
+}
+
 function displayName(row: UserListItem): string {
   return row.nickname || row.username
+}
+
+function rowMenuOptions(row: UserListItem): DropdownOption[] {
+  const self = isSelf(row)
+  const muted = muteStatusText(row.mute_until) !== ''
+  const options: DropdownOption[] = []
+  if (muted) {
+    options.push({
+      label: '解除禁言',
+      key: 'unmute',
+      disabled: self,
+    })
+  }
+  options.push(
+    row.status === STATUS_BANNED
+      ? { label: '解封账号', key: 'unban', disabled: self }
+      : { label: '封禁账号', key: 'ban', disabled: self },
+  )
+  return options
+}
+
+function onRowMenuSelect(row: UserListItem, key: string | number) {
+  if (key === 'unmute') {
+    void confirmUnmute(row)
+  } else if (key === 'ban') {
+    confirmBan(row)
+  } else if (key === 'unban') {
+    confirmUnban(row)
+  }
 }
 
 const columns: DataTableColumns<UserListItem> = [
   {
     title: '用户',
     key: 'name',
-    minWidth: 240,
+    minWidth: 210,
     render: row =>
       h('div', { class: 'admin-user-cell' }, [
         h(AdminAvatar, { src: row.avatar, name: displayName(row), size: 36 }),
         h('div', { class: 'admin-user-cell__text' }, [
-          h('strong', null, displayName(row)),
-          // 用户名可能是邮箱，长到会把行撑破：交给 CSS 截断 + title 兜底可读。
+          h('strong', { class: 'users-name-text', title: displayName(row) }, displayName(row)),
           h('span', { class: 'muted text-xs admin-user-cell__username', title: row.username }, row.username),
-          // 联系方式：手机号（登录主标识）与邮箱，两个都没有时给一句灰字而不是空行 ——
-          // 空行会让"查不到"和"渲染坏了"看起来一样。
-          h(
-            'span',
-            { class: 'muted text-xs admin-user-cell__contact', title: contactText(row) },
-            contactText(row),
-          ),
         ]),
       ]),
   },
-  { title: 'IP', key: 'ip', width: 150, render: row => row.ip || '—' },
-  { title: '地区', key: 'addr', width: 150, render: row => row.addr || '—' },
   {
-    title: '角色',
-    key: 'role',
-    width: 110,
-    render: row => h(NTag, { size: 'small' }, { default: () => roleLabel(row.role) }),
-  },
-  {
-    title: '状态',
-    key: 'status',
-    width: 110,
+    title: '联系方式',
+    key: 'contact',
+    width: 175,
     render: row =>
-      h(
-        NTag,
-        { size: 'small', type: row.status === 2 || row.status === 3 ? 'error' : 'success' },
-        { default: () => statusLabel(row.status) },
-      ),
+      h('span', { class: 'users-contact-text', title: contactText(row) }, contactText(row)),
   },
   {
-    // 禁言（票 399）：只显示"禁言至某时（还有 N 天）"；到期自动恢复，不需要人工操作。
-    title: '禁言',
-    key: 'mute_until',
-    width: 220,
-    render: row => {
-      const text = muteStatusText(row.mute_until)
-      return text
-        ? h('div', { class: 'text-xs' }, text)
-        : h('div', { class: 'muted text-xs' }, '—')
+    title: '角色与状态',
+    key: 'role_status',
+    width: 165,
+    render: (row) => {
+      const muteText = muteStatusText(row.mute_until)
+      return h('div', { class: 'users-badge-stack' }, [
+        h(NSpace, { size: 4, wrap: true }, {
+          default: () => [
+            h(NTag, { size: 'small', bordered: false }, { default: () => roleLabel(row.role) }),
+            h(
+              NTag,
+              { size: 'small', bordered: false, type: row.status === 2 || row.status === 3 ? 'error' : 'success' },
+              { default: () => statusLabel(row.status) },
+            ),
+          ],
+        }),
+        muteText
+          ? h(
+              NTag,
+              { size: 'tiny', type: 'warning', bordered: false, title: muteText },
+              { default: () => muteText },
+            )
+          : null,
+      ])
     },
   },
-  { title: '最近登录', key: 'last_login_at', width: 190, render: row => formatDateTime(row.last_login_at) },
+  {
+    title: '最近登录',
+    key: 'last_login_at',
+    width: 180,
+    render: row =>
+      h('div', { class: 'users-login-cell' }, [
+        h('span', { class: 'text-xs tabular-nums' }, formatDateTime(row.last_login_at)),
+        h('span', { class: 'users-login-sub', title: loginPlaceText(row) }, loginPlaceText(row)),
+      ]),
+  },
   {
     title: '操作',
     key: 'action',
-    width: 290,
-    fixed: 'right',
-    render: row => {
-      // 「解除禁言」只在真有禁言时出现；已到期的行列里已经是 —，也就不该再有按钮。
-      const muted = muteStatusText(row.mute_until) !== ''
-      const rowBusy = mutatingId.value === row.id
-      return h(NSpace, { size: 4, justify: 'end' }, {
+    width: 145,
+    render: (row) => {
+      const busy = isRowBusy(row.id)
+      return h(NSpace, { size: 6, justify: 'end', wrap: false }, {
         default: () => [
-          h(NButton, { size: 'small', tertiary: true, disabled: mutatingId.value !== null, onClick: () => openEditor(row) }, { default: () => '编辑' }),
-          muted
-            ? h(NButton, {
+          h(
+            NButton,
+            {
               size: 'small',
               tertiary: true,
-              type: 'warning',
-              loading: rowBusy,
-              disabled: isSelf(row) || mutatingId.value !== null,
-              title: isSelf(row) ? '不能改自己的账号状态' : undefined,
-              onClick: () => confirmUnmute(row),
-            }, { default: () => '解除禁言' })
-            : null,
-          row.status === STATUS_BANNED
-            ? h(NButton, {
-              size: 'small',
-              tertiary: true,
-              type: 'primary',
-              loading: rowBusy,
-              disabled: isSelf(row) || mutatingId.value !== null,
-              title: isSelf(row) ? '不能改自己的账号状态' : undefined,
-              onClick: () => confirmUnban(row),
-            }, { default: () => '解封' })
-            : h(NButton, {
-              size: 'small',
-              tertiary: true,
-              type: 'error',
-              loading: rowBusy,
-              disabled: isSelf(row) || mutatingId.value !== null,
-              title: isSelf(row) ? '不能改自己的账号状态' : undefined,
-              onClick: () => confirmBan(row),
-            }, { default: () => '封禁' }),
-        ].filter(Boolean),
+              disabled: busy,
+              onClick: () => openEditor(row),
+            },
+            { default: () => '编辑' },
+          ),
+          h(
+            NDropdown,
+            {
+              trigger: 'click',
+              options: rowMenuOptions(row),
+              disabled: busy || isSelf(row),
+              onSelect: (key: string | number) => onRowMenuSelect(row, key),
+            },
+            {
+              default: () =>
+                h(
+                  NButton,
+                  {
+                    size: 'small',
+                    quaternary: true,
+                    loading: busy,
+                    disabled: busy || isSelf(row),
+                    title: isSelf(row) ? '不能改自己的账号状态' : '更多操作',
+                    'aria-label': `更多操作 ${displayName(row)}`,
+                  },
+                  { icon: () => h(IconDots, { size: 16 }) },
+                ),
+            },
+          ),
+        ],
       })
     },
   },
@@ -205,7 +249,6 @@ function openEditor(row: UserListItem) {
   editForm.username = row.username
   editForm.nickname = row.nickname
   editForm.abstract = row.abstract || ''
-  // 缺省按注册用户，绝不默认成管理员（见 utils/roles.ts 的历史事故）。
   editForm.role = row.role || ROLE_USER
   editForm.status = row.status || STATUS_ACTIVE
   editorOpen.value = true
@@ -216,17 +259,45 @@ function closeEditor() {
   selected.value = null
 }
 
+let refreshSeq = 0
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+
 async function refresh() {
+  const seq = ++refreshSeq
   loading.value = true
   try {
-    const data = await getAdminUsers()
+    const query = {
+      page: page.value,
+      limit: pageSize.value,
+      key: keyword.value.trim() || undefined,
+      role: roleFilter.value ?? undefined,
+      status: typeof statusFilter.value === 'number' ? statusFilter.value : undefined,
+      muted: statusFilter.value === 'muted' ? true : undefined,
+    }
+    const data = await getAdminUsers(query)
+    if (seq !== refreshSeq) return
     rows.value = data.list
-    total.value = data.count
+    serverTotal.value = data.count
   } catch {
-    message.error('用户列表加载失败')
+    if (seq === refreshSeq) message.error('用户列表加载失败')
   } finally {
-    loading.value = false
+    if (seq === refreshSeq) loading.value = false
   }
+}
+
+function resetFilters() {
+  if (searchTimer) {
+    clearTimeout(searchTimer)
+    searchTimer = null
+  }
+  keyword.value = ''
+  roleFilter.value = null
+  statusFilter.value = null
+  if (page.value !== 1) {
+    page.value = 1
+    return
+  }
+  void refresh()
 }
 
 async function saveUser() {
@@ -251,13 +322,6 @@ async function saveUser() {
   }
 }
 
-/**
- * 删除用户头像。
- *
- * 传空串的 `avatar_image_id` 是后端的"明确清空"语义（见 user/app/admin.go）。
- * 这是独立动作、立刻提交，不跟「保存变更」一起走：删头像不该顺手把
- * 表单里还没保存的昵称/角色一起写进去。
- */
 function removeAvatar() {
   if (!selected.value || saving.value) return
   const target = selected.value
@@ -272,7 +336,6 @@ function removeAvatar() {
         await updateAdminUser({ user_id: target.id, avatar_image_id: '' })
         message.success('头像已删除')
         await refresh()
-        // 列表刷新后把抽屉里的选中行换成最新的一份，头像预览才会跟着变。
         const fresh = rows.value.find(item => item.id === selected.value?.id)
         if (fresh) selected.value = fresh
       } catch (error) {
@@ -284,10 +347,9 @@ function removeAvatar() {
   })
 }
 
-/** 封禁 / 解封只改 status：封禁 = 3，解封 = 1（禁用 2 走抽屉里的状态下拉）。 */
 async function applyStatus(row: UserListItem, status: number, successText: string) {
-  if (mutatingId.value !== null) return
-  mutatingId.value = row.id
+  if (isRowBusy(row.id)) return
+  setRowBusy(row.id, true)
   try {
     await updateAdminUser({ user_id: row.id, status })
     message.success(successText)
@@ -295,7 +357,7 @@ async function applyStatus(row: UserListItem, status: number, successText: strin
   } catch (error) {
     message.error(error instanceof Error ? `${successText}失败：${error.message}` : '操作失败，请稍后重试')
   } finally {
-    mutatingId.value = null
+    setRowBusy(row.id, false)
   }
 }
 
@@ -323,11 +385,6 @@ function confirmUnban(row: UserListItem) {
   })
 }
 
-/**
- * 提前解除禁言（票 399）：清空 mute_until，发布能力立刻恢复。
- *
- * 与"到期自动恢复"是两条路：到期本来不需要任何操作，这里只是提前放人。
- */
 async function confirmUnmute(row: UserListItem) {
   dialog.warning({
     title: '解除禁言',
@@ -335,8 +392,8 @@ async function confirmUnmute(row: UserListItem) {
     positiveText: '解除禁言',
     negativeText: '取消',
     async onPositiveClick() {
-      if (mutatingId.value !== null) return
-      mutatingId.value = row.id
+      if (isRowBusy(row.id)) return
+      setRowBusy(row.id, true)
       try {
         await unmuteAdminUser(row.id)
         message.success('已解除禁言')
@@ -344,7 +401,7 @@ async function confirmUnmute(row: UserListItem) {
       } catch (error) {
         message.error(error instanceof Error ? `解除禁言失败：${error.message}` : '解除禁言失败，请稍后重试')
       } finally {
-        mutatingId.value = null
+        setRowBusy(row.id, false)
       }
     },
   })
@@ -376,34 +433,120 @@ async function submitCreate() {
   }
 }
 
+watch([page, pageSize], () => {
+  void refresh()
+})
+watch([roleFilter, statusFilter], () => {
+  if (page.value !== 1) {
+    page.value = 1
+    return
+  }
+  void refresh()
+})
+watch(keyword, () => {
+  if (searchTimer) clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    searchTimer = null
+    if (page.value !== 1) {
+      page.value = 1
+      return
+    }
+    void refresh()
+  }, 300)
+})
+
+onBeforeUnmount(() => {
+  if (searchTimer) clearTimeout(searchTimer)
+})
+
 onMounted(refresh)
 </script>
 
 <template>
-  <NSpace vertical :size="20">
-    <NCard class="admin-card">
-      <div class="admin-toolbar">
-        <p class="muted m-0 tabular-nums">共 {{ total }} 个用户</p>
-        <NButton type="primary" @click="createVisible = true">新建用户</NButton>
+  <NCard class="admin-card">
+    <template #header>
+      <div class="users-head">
+        <div class="users-head__title-line">
+          <span class="users-head__title">用户管理</span>
+          <AdminInfoTip
+            label="账号管理说明"
+            text="不能修改当前登录管理员自身的角色或状态；修改角色与状态会立即吊销目标用户的全部登录会话。"
+          />
+          <NTag size="small" :bordered="false" class="tabular-nums">共 {{ displayTotal }} 人</NTag>
+        </div>
+        <NSpace :size="8">
+          <NButton size="small" secondary :loading="loading" @click="refresh">刷新</NButton>
+          <NButton size="small" type="primary" @click="createVisible = true">新建用户</NButton>
+        </NSpace>
       </div>
-    </NCard>
+    </template>
 
-    <NCard class="admin-card" title="用户列表">
+    <div class="users-filters">
+      <NInput
+        v-model:value="keyword"
+        size="small"
+        clearable
+        placeholder="搜用户名 / 昵称"
+        class="users-filter-search"
+        data-role="users-search"
+      />
+      <NSelect
+        v-model:value="roleFilter"
+        :options="roleOptions"
+        size="small"
+        clearable
+        placeholder="全部角色"
+        class="users-filter-select"
+        data-role="users-role-filter"
+      />
+      <NSelect
+        v-model:value="statusFilter"
+        :options="statusFilterOptions"
+        size="small"
+        clearable
+        placeholder="全部状态"
+        class="users-filter-select"
+        data-role="users-status-filter"
+      />
+      <NButton
+        v-if="keyword || roleFilter !== null || statusFilter !== null"
+        size="small"
+        quaternary
+        @click="resetFilters"
+      >
+        重置
+      </NButton>
+    </div>
+
+    <NEmpty
+      v-if="!loading && displayRows.length === 0"
+      class="py-10"
+      description="没有符合条件的用户"
+    />
+    <template v-else>
       <NDataTable
         :columns="columns"
-        :data="rows"
+        :data="displayRows"
         :loading="loading"
         :bordered="false"
-        :scroll-x="1140"
-        :row-key="(row: UserListItem) => row.id" />
-    </NCard>
-  </NSpace>
+        :scroll-x="875"
+        :row-key="(row: UserListItem) => row.id"
+      />
+      <div v-if="displayTotal > 0" class="users-pager">
+        <NPagination
+          v-model:page="page"
+          v-model:page-size="pageSize"
+          :item-count="displayTotal"
+          :page-sizes="[10, 20, 50]"
+          show-size-picker
+        />
+      </div>
+    </template>
+  </NCard>
 
-  <!-- 资料编辑：抽屉（宽 420，不铺满视口）。 -->
-  <NDrawer v-model:show="editorOpen" style="width: min(420px, 100vw)" placement="right">
+  <!-- 资料编辑抽屉：去掉上方重复的只读简介，只在表单中保留可编辑简介 -->
+  <NDrawer v-model:show="editorOpen" style="width: min(440px, 100vw)" placement="right">
     <NDrawerContent title="用户资料" closable @close="closeEditor">
-      <!-- 账号信息：只读。手机号与邮箱是登录主标识，只能由用户自己在读者站验证后绑定，
-           后台不能直接改（直接改等于管理员能替任何人改绑登录凭证）。 -->
       <div v-if="selected" class="admin-detail-block" data-role="user-detail-block">
         <div class="admin-detail-row">
           <span class="admin-detail-label">手机号</span>
@@ -412,10 +555,6 @@ onMounted(refresh)
         <div class="admin-detail-row">
           <span class="admin-detail-label">邮箱</span>
           <span data-role="user-detail-email">{{ selected.email || '未绑定' }}</span>
-        </div>
-        <div class="admin-detail-row">
-          <span class="admin-detail-label">简介</span>
-          <span data-role="user-detail-abstract">{{ selected.abstract || '未填写' }}</span>
         </div>
         <div class="admin-detail-row">
           <span class="admin-detail-label">注册时间</span>
@@ -440,7 +579,8 @@ onMounted(refresh)
                 size="small"
                 :disabled="!selected?.avatar || saving"
                 data-role="user-avatar-remove"
-                @click="removeAvatar">
+                @click="removeAvatar"
+              >
                 删除头像
               </NButton>
               <p class="muted text-xs">{{ selected?.avatar ? '删除后回退到首字母头像。' : '当前没有头像。' }}</p>
@@ -448,31 +588,31 @@ onMounted(refresh)
           </div>
         </NFormItem>
         <NFormItem label="用户名">
-          <NInput v-model:value="editForm.username" class="admin-field--key" />
+          <NInput v-model:value="editForm.username" />
         </NFormItem>
         <NFormItem label="昵称">
-          <NInput v-model:value="editForm.nickname" class="admin-field--key" />
+          <NInput v-model:value="editForm.nickname" />
         </NFormItem>
         <NFormItem label="简介">
           <NInput
             v-model:value="editForm.abstract"
             type="textarea"
-            class="admin-field--long"
-            :autosize="{ minRows: 4, maxRows: 8 }" />
+            :autosize="{ minRows: 3, maxRows: 7 }"
+          />
         </NFormItem>
         <NFormItem label="角色">
           <NSelect
             v-model:value="editForm.role"
-            class="admin-field--select"
             :options="roleOptions"
-            :disabled="Boolean(selected && isSelf(selected))" />
+            :disabled="Boolean(selected && isSelf(selected))"
+          />
         </NFormItem>
         <NFormItem label="状态">
           <NSelect
             v-model:value="editForm.status"
-            class="admin-field--select"
             :options="statusOptions"
-            :disabled="Boolean(selected && isSelf(selected))" />
+            :disabled="Boolean(selected && isSelf(selected))"
+          />
         </NFormItem>
         <p v-if="selected && isSelf(selected)" class="muted text-xs">
           这是你自己的账号：不允许修改自己的角色与状态。
@@ -488,14 +628,14 @@ onMounted(refresh)
     </NDrawerContent>
   </NDrawer>
 
-  <NModal v-model:show="createVisible" preset="card" class="max-w-[520px]" title="新建用户">
+  <NModal v-model:show="createVisible" preset="card" style="width: min(480px, 94vw)" title="新建用户">
     <NForm label-placement="top" class="admin-field-form" :disabled="creating">
-      <NFormItem label="用户名"><NInput v-model:value="createForm.username" class="admin-field--key" /></NFormItem>
+      <NFormItem label="用户名"><NInput v-model:value="createForm.username" /></NFormItem>
       <NFormItem label="密码">
-        <NInput v-model:value="createForm.password" class="admin-field--key" type="password" show-password-on="click" />
+        <NInput v-model:value="createForm.password" type="password" show-password-on="click" />
       </NFormItem>
-      <NFormItem label="昵称"><NInput v-model:value="createForm.nickname" class="admin-field--key" /></NFormItem>
-      <NFormItem label="邮箱"><NInput v-model:value="createForm.email" class="admin-field--key" /></NFormItem>
+      <NFormItem label="昵称"><NInput v-model:value="createForm.nickname" /></NFormItem>
+      <NFormItem label="邮箱"><NInput v-model:value="createForm.email" /></NFormItem>
       <div class="flex justify-end gap-3">
         <NButton :disabled="creating" @click="createVisible = false">取消</NButton>
         <NButton type="primary" :loading="creating" :disabled="creating" @click="submitCreate">创建</NButton>
@@ -503,3 +643,86 @@ onMounted(refresh)
     </NForm>
   </NModal>
 </template>
+
+<style scoped>
+.users-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.users-head__title-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.users-head__title {
+  color: var(--color-ink);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.users-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.875rem;
+}
+
+.users-filter-search {
+  width: 220px;
+  max-width: 100%;
+}
+
+.users-filter-select {
+  width: 140px;
+  max-width: 100%;
+}
+
+.users-name-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.users-contact-text {
+  display: block;
+  overflow: hidden;
+  color: var(--color-ink-muted);
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.users-badge-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
+}
+
+.users-login-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.users-login-sub {
+  overflow: hidden;
+  color: var(--color-ink-muted);
+  font-size: 0.6875rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.users-pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 1rem;
+}
+</style>

@@ -19,6 +19,7 @@ const repoRoot = join(projectDir, "..");
 const tokensCss = readFileSync(join(appDir, "assets/css/tokens.css"), "utf8");
 const readerTokensCss = readFileSync(join(repoRoot, "frontend/app/assets/css/tokens.css"), "utf8");
 const adminCss = readFileSync(join(appDir, "assets/css/admin.css"), "utf8");
+const nuxtConfig = readFileSync(join(projectDir, "nuxt.config.ts"), "utf8");
 const appVue = readFileSync(join(appDir, "app.vue"), "utf8");
 const shellVue = readFileSync(join(appDir, "components/admin/AdminShell.vue"), "utf8");
 const authLayout = readFileSync(join(appDir, "layouts/auth.vue"), "utf8");
@@ -131,21 +132,114 @@ describe("admin.css 全量走语义层（后台颜色只有一个来源）", () 
     const heroBlock = /\.admin-login-hero\s*\{([^}]*)\}/u.exec(adminCssCode)?.[1] ?? "";
     expect(heroBlock).not.toContain("var(--color-on-strong)");
     expect(heroBlock).not.toContain("background: linear-gradient(135deg, var(--color-ink)");
+    expect(heroBlock).not.toContain("var(--color-ink-muted)");
     // 旧的「蓝 → 暖灰」渐变必须整段消失。
     expect(adminCssCode).not.toMatch(/var\(--jelly-warm\)/u);
+  });
+
+  it("暗色蒙层用 --color-surface-inverse 而非 --color-ink（防止暗色下反白成乳白雾）", () => {
+    for (const selector of [".entity-tile__hover", ".collection-overlay__scrim", ".admin-sider-scrim"]) {
+      const pattern = new RegExp(`${selector.replace(/\./gu, "\\.")}\\s*\\{([^}]*)\\}`, "gu");
+      const combined = [...adminCssCode.matchAll(pattern)].map((m) => m[1]).join("\n");
+      expect(combined, `${selector} 必须存在`).not.toBe("");
+      expect(combined, `${selector} 应使用 --color-surface-inverse`).toContain("var(--color-surface-inverse)");
+      expect(combined, `${selector} 不得用 --color-ink 混蒙层`).not.toContain("var(--color-ink)");
+    }
+  });
+
+  it("设置面板支持宽变体（1080px），默认字段上限不覆盖显式 .admin-field--* 类", () => {
+    expect(adminCssCode).toMatch(/\.admin-settings-panel--wide\s*\{[^}]*max-width:\s*1080px/u);
+    expect(adminCssCode).toMatch(/\.admin-field--select\s*\{[^}]*min-width:/u);
+    // 默认上限规则必须排除显式 .admin-field--* 类，避免 520px 覆盖 560px 的 --long / --url。
+    expect(adminCssCode).toMatch(/:not\(\[class\*=['"]admin-field--['"]\]\)/u);
+  });
+
+  it("全站不再引用未定义的 --border-subtle 变量", () => {
+    const walk = (dir: string, out: string[] = []): string[] => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full, out);
+          continue;
+        }
+        if (entry.name.endsWith(".vue") || entry.name.endsWith(".css")) {
+          if (readFileSync(full, "utf8").includes("--border-subtle")) {
+            out.push(relative(appDir, full).split(sep).join("/"));
+          }
+        }
+      }
+      return out;
+    };
+    expect(walk(appDir)).toEqual([]);
   });
 
   it("登录 / 初始化页的字标明确要求 inverse（深墨面上必须浅字，两态都不隐身）", () => {
     for (const page of ["app/pages/login.vue", "app/pages/setup.vue"]) {
       const source = readFileSync(join(projectDir, page), "utf8");
       expect(source, page).toContain('tone="inverse"');
+      expect(source, `${page} 不再残留重复「运营后台」文案`).not.toContain("运营后台");
     }
+    expect(readFileSync(join(projectDir, "app/pages/login.vue"), "utf8")).not.toContain(
+      "请输入管理员账号与密码",
+    );
+    expect(readFileSync(join(projectDir, "app/pages/setup.vue"), "utf8")).not.toContain(
+      "这是唯一一次不需要登录就能建账号的机会",
+    );
     // 组件默认仍是 page（顶栏等浅/暗底上随主题翻转），别把默认值改坏。
     const wordmark = readFileSync(join(appDir, "components/admin/BrandWordmark.vue"), "utf8");
     expect(wordmark).toContain('tone?: "page" | "inverse"');
     expect(wordmark).toContain('{ size: "md", layout: "inline", tone: "page" }');
     expect(wordmark).toContain('"text-inverse"');
     expect(wordmark).toContain('"text-inverse-muted"');
+  });
+
+  it("动效收口：hover 规则受精确指针媒体查询守护，减弱动态效果下位移归零", () => {
+    // ThemeToggle 使用图标切换过渡。
+    const toggle = readFileSync(join(appDir, "components/admin/ThemeToggle.vue"), "utf8");
+    expect(toggle).toContain("<Transition");
+    expect(toggle).toContain("admin-theme-swap");
+
+    // 关键 hover 选择器必须位于 @media (hover: hover) and (pointer: fine) 内部（按大括号配对抽取完整块）。
+    const extractMediaBodies = (css: string, headerRe: RegExp): string => {
+      const bodies: string[] = [];
+      for (const match of css.matchAll(headerRe)) {
+        const openBrace = css.indexOf("{", match.index!);
+        if (openBrace < 0) continue;
+        let depth = 0;
+        for (let i = openBrace; i < css.length; i += 1) {
+          if (css[i] === "{") depth += 1;
+          else if (css[i] === "}") {
+            depth -= 1;
+            if (depth === 0) {
+              bodies.push(css.slice(openBrace + 1, i));
+              break;
+            }
+          }
+        }
+      }
+      return bodies.join("\n");
+    };
+
+    const hoverMediaMatches = extractMediaBodies(
+      adminCssCode,
+      /@media\s*\(hover:\s*hover\)\s*and\s*\(pointer:\s*fine\)\s*\{/gu,
+    );
+    for (const selector of [
+      ".tag-card:hover",
+      ".grouped-grid__collapse:hover",
+      ".entity-tile__action:hover",
+      ".admin-breadcrumb__link:hover",
+    ]) {
+      expect(hoverMediaMatches, `${selector} 必须包在 fine pointer 媒体查询内`).toContain(selector);
+    }
+
+    // prefers-reduced-motion 必须把交互位移归零（包含 .tag-card:hover）。
+    const reducedBlock = extractMediaBodies(
+      adminCssCode,
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{/gu,
+    );
+    expect(reducedBlock).toContain(".tag-card:hover");
+    expect(reducedBlock).toContain("transform: none");
   });
 
   it("图表颜色只从设计 token 解析（手写图的柱 / 折线样式已退场）", () => {
@@ -231,11 +325,14 @@ describe("后台暗色正式启用（此前只有映射、没有开关）", () =
     expect(appVue).toMatch(/:theme=/u);
   });
 
-  it("根类与水合前脚本都接上（跟随既有 .theme-dark / .dark 机制）", () => {
+  it("首屏防白闪脚本与暗色初始背景前移至 nuxt.config.ts app.head，app.vue 不重复注入", () => {
+    expect(nuxtConfig).toMatch(/buildThemeInitScript\(\)/u);
+    expect(nuxtConfig).toMatch(/html\.dark,\s*html\.theme-dark\s*\{[^}]*background:\s*#161617/u);
+    expect(nuxtConfig).toMatch(/color-scheme:\s*dark/u);
     expect(appVue).toMatch(/themeBodyClass\(themeStore\.theme\)/u);
-    expect(appVue).toMatch(/buildThemeInitScript\(\)/u);
     expect(appVue).toMatch(/htmlAttrs/u);
     expect(appVue).toMatch(/bodyAttrs/u);
+    expect(appVue).not.toMatch(/buildThemeInitScript\(\)/u);
   });
 
   it("store 用与读者站同一个 cookie（切过一次之后两端选择一致）", () => {

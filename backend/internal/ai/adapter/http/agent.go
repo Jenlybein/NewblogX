@@ -31,12 +31,82 @@ type AgentPageContext struct {
 	SelectedText string    `json:"selected_text,omitempty" binding:"omitempty,max=4000"`
 }
 
+// AgentDOMElementMeta 描述页面 DOM 快照中的单个可交互元素。
+type AgentDOMElementMeta struct {
+	Index       int    `json:"index"`
+	Tag         string `json:"tag" binding:"omitempty,max=32"`
+	Role        string `json:"role,omitempty" binding:"omitempty,max=32"`
+	Type        string `json:"type,omitempty" binding:"omitempty,max=32"`
+	Text        string `json:"text,omitempty" binding:"omitempty,max=200"`
+	AriaLabel   string `json:"aria_label,omitempty" binding:"omitempty,max=200"`
+	Href        string `json:"href,omitempty" binding:"omitempty,max=512"`
+	Placeholder string `json:"placeholder,omitempty" binding:"omitempty,max=200"`
+	Risk        string `json:"risk,omitempty" binding:"omitempty,max=16" enums:"read,write,high"`
+}
+
+// AgentDOMSnapshot 是前端上报的脱水页面 DOM 快照（硬上限 <= 120 元素、<= 8000 字）。
+type AgentDOMSnapshot struct {
+	SnapshotID string                `json:"snapshot_id" binding:"required,max=64"`
+	URL        string                `json:"url" binding:"required,max=512"`
+	Title      string                `json:"title,omitempty" binding:"omitempty,max=200"`
+	Summary    string                `json:"summary"`
+	Elements   []AgentDOMElementMeta `json:"elements,omitempty"`
+}
+
 // AgentRunCreateRequest 对应 POST /api/ai/agent/runs。
 type AgentRunCreateRequest struct {
 	Scope       string            `json:"scope" binding:"omitempty,max=64"`
 	Messages    []AgentMessage    `json:"messages" binding:"required,min=1,max=30,dive"`
 	PageContext *AgentPageContext `json:"page_context,omitempty"`
 	IntentHint  string            `json:"intent_hint,omitempty" binding:"omitempty,max=64"`
+	DOMMode     bool              `json:"dom_mode,omitempty"`
+	DOMSnapshot *AgentDOMSnapshot `json:"dom_snapshot,omitempty"`
+}
+
+// AgentCapabilitiesResponse 返回当前登录用户的智能体能力（不暴露任何后台敏感配置）。
+type AgentCapabilitiesResponse struct {
+	DOMAgentAllowed bool   `json:"dom_agent_allowed"`
+	DOMAgentMode    string `json:"dom_agent_mode" enums:"none,readonly,full"`
+}
+
+// AgentRunToolResultRequest 对应 POST /api/ai/agent/runs/:id/tool-result。
+type AgentRunToolResultRequest struct {
+	CallID     string            `json:"call_id" binding:"required,max=64"`
+	SnapshotID string            `json:"snapshot_id,omitempty" binding:"omitempty,max=64"`
+	OK         bool              `json:"ok"`
+	Message    string            `json:"message,omitempty" binding:"omitempty,max=500"`
+	Aborted    bool              `json:"aborted,omitempty"`
+	Snapshot   *AgentDOMSnapshot `json:"snapshot,omitempty"`
+}
+
+func toAgentDOMSnapshot(in *AgentDOMSnapshot) *agent.DOMSnapshot {
+	if in == nil {
+		return nil
+	}
+	var elems []agent.DOMElementMeta
+	if len(in.Elements) > 0 {
+		elems = make([]agent.DOMElementMeta, len(in.Elements))
+		for i, el := range in.Elements {
+			elems[i] = agent.DOMElementMeta{
+				Index:       el.Index,
+				Tag:         el.Tag,
+				Role:        el.Role,
+				Type:        el.Type,
+				Text:        el.Text,
+				AriaLabel:   el.AriaLabel,
+				Href:        el.Href,
+				Placeholder: el.Placeholder,
+				Risk:        el.Risk,
+			}
+		}
+	}
+	return &agent.DOMSnapshot{
+		SnapshotID: in.SnapshotID,
+		URL:        in.URL,
+		Title:      in.Title,
+		Summary:    in.Summary,
+		Elements:   elems,
+	}
 }
 
 // AgentRunCreateResponse 返回刚启动的运行态 ID。
@@ -50,6 +120,33 @@ type AgentRunIDRequest struct {
 }
 
 // ── 智能体运行态接口 ────────────────────────────────────────────
+
+// AgentCapabilities 返回当前登录用户在读者站可用的智能体能力（如是否允许打开页面 DOM 操控开关）。
+// @Summary 获取当前用户的智能体能力
+// @Tags ai
+// @Produce json
+// @Security BearerAuth
+// @Success 200 {object} kernel.Envelope[AgentCapabilitiesResponse]
+// @Router /ai/agent/capabilities [get]
+func (h *Handler) AgentCapabilities(c *gin.Context) {
+	if h.runs == nil {
+		res.OkWithData(AgentCapabilitiesResponse{
+			DOMAgentAllowed: false,
+			DOMAgentMode:    string(agent.DOMAgentModeNone),
+		}, c)
+		return
+	}
+	uid := ctype.NewID(userID(c))
+	isAdmin := false
+	if claims := jwts.GetClaimsByGin(c); claims != nil {
+		isAdmin = claims.IsAdmin()
+	}
+	allowed, mode := h.runs.ResolveDOMCapability(uid, isAdmin)
+	res.OkWithData(AgentCapabilitiesResponse{
+		DOMAgentAllowed: allowed,
+		DOMAgentMode:    string(mode),
+	}, c)
+}
 
 // AgentRunCreate 创建一次智能体后台运行并立即返回 run_id。
 // @Summary 创建智能体对话运行态
@@ -97,6 +194,8 @@ func (h *Handler) AgentRunCreate(c *gin.Context) {
 		Messages:    msgs,
 		PageContext: pageCtx,
 		IntentHint:  cr.IntentHint,
+		DOMMode:     cr.DOMMode,
+		DOMSnapshot: toAgentDOMSnapshot(cr.DOMSnapshot),
 	})
 	if err != nil {
 		res.Fail(err, c)
@@ -175,6 +274,51 @@ func (h *Handler) AgentRunCancel(c *gin.Context) {
 		return
 	}
 	res.OkWithMsg("已停止生成", c)
+}
+
+// AgentRunToolResult 接收浏览器端执行的 DOM 原子工具回执并唤醒后端挂起协程。
+// @Summary 上报智能体页面 DOM 工具执行结果
+// @Tags ai
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param id path string true "运行态 ID"
+// @Param body body AgentRunToolResultRequest true "DOM 工具执行回执"
+// @Success 200 {object} kernel.Envelope[kernel.EmptyData]
+// @Router /ai/agent/runs/{id}/tool-result [post]
+func (h *Handler) AgentRunToolResult(c *gin.Context) {
+	if h.runs == nil {
+		res.Fail(apperr.New(apperr.CodeAIConfigMissing), c)
+		return
+	}
+	uri, ok := bindURI[AgentRunIDRequest](c)
+	if !ok {
+		return
+	}
+	cr, ok := bindJSON[AgentRunToolResultRequest](c)
+	if !ok {
+		return
+	}
+
+	uid := ctype.NewID(userID(c))
+	isAdmin := false
+	if claims := jwts.GetClaimsByGin(c); claims != nil {
+		isAdmin = claims.IsAdmin()
+	}
+
+	err := h.runs.SubmitToolResult(c.Request.Context(), uid, isAdmin, uri.ID, agent.ClientToolResult{
+		CallID:     cr.CallID,
+		SnapshotID: cr.SnapshotID,
+		OK:         cr.OK,
+		Message:    cr.Message,
+		Aborted:    cr.Aborted,
+		Snapshot:   toAgentDOMSnapshot(cr.Snapshot),
+	})
+	if err != nil {
+		res.Fail(err, c)
+		return
+	}
+	res.OkWithMsg("已接收工具执行回执", c)
 }
 
 func writeAgentSSEEvent(c *gin.Context, ev agent.Event) error {

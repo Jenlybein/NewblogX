@@ -122,6 +122,7 @@ describe('sceneLabel', () => {
     expect(sceneLabel('agent_chat')).toBe('智能体对话')
     expect(sceneLabel('article_companion')).toBe('阅读伴读')
     expect(sceneLabel('agent_router')).toBe('意图分流')
+    expect(sceneLabel('agent_dom')).toBe('页面操控')
   })
 
   it('空值显示 -', () => {

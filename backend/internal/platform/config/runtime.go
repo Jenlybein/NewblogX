@@ -71,6 +71,9 @@ func (c RuntimeConfig) clone() RuntimeConfig {
 	if c.AI.Agent.EnabledTools != nil {
 		out.AI.Agent.EnabledTools = append([]string(nil), c.AI.Agent.EnabledTools...)
 	}
+	if c.AI.Agent.EnabledClientActions != nil {
+		out.AI.Agent.EnabledClientActions = append([]string(nil), c.AI.Agent.EnabledClientActions...)
+	}
 	if c.AI.Providers != nil {
 		out.AI.Providers = make(map[string]*conf.AIProvider, len(c.AI.Providers))
 		for k, v := range c.AI.Providers {

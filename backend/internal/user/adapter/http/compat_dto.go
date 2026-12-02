@@ -61,11 +61,14 @@ type AdminUpdateRequest struct {
 	Status        *int8     `json:"status"`
 }
 
-// AdminListRequest 管理端用户列表查询参数（沿用 page/limit/key）。
+// AdminListRequest 管理端用户列表查询参数（支持关键词、角色、状态、禁言与分页）。
 type AdminListRequest struct {
-	Page  int    `form:"page"`
-	Limit int    `form:"limit"`
-	Key   string `form:"key"`
+	Page   int    `form:"page"`
+	Limit  int    `form:"limit"`
+	Key    string `form:"key"`
+	Role   *int8  `form:"role"`
+	Status *int8  `form:"status"`
+	Muted  *bool  `form:"muted"`
 }
 
 // AdminCreateRequest 管理员创建用户。

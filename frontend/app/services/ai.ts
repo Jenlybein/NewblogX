@@ -1,8 +1,12 @@
 import type {
+  AgentCapabilities,
+  AgentDOMElementMeta,
+  AgentDOMSnapshot,
   AgentMessage,
   AgentPageContext,
   AgentRunCreateInput,
   AgentRunCreateResult,
+  AgentRunToolResultInput,
   AiArticleMetainfo,
   AiArticleScoringRequest,
   AiArticleScoringResponseData,
@@ -13,11 +17,26 @@ import type {
 } from "~/types/api";
 import { brandFullName } from "~/utils/brand";
 
-export type { AgentPageContext, AgentRunCreateInput, AgentRunCreateResult };
+export type {
+  AgentCapabilities,
+  AgentDOMElementMeta,
+  AgentDOMSnapshot,
+  AgentPageContext,
+  AgentRunCreateInput,
+  AgentRunCreateResult,
+  AgentRunToolResultInput,
+};
 
 export type AiConversationMessage = AgentMessage;
 
-export type AgentRunEventType = "delta" | "status" | "ui_action" | "done" | "error" | "canceled";
+export type AgentRunEventType =
+  | "delta"
+  | "status"
+  | "ui_action"
+  | "dom_tool_call"
+  | "done"
+  | "error"
+  | "canceled";
 
 export interface AgentRunEvent {
   id: string;
@@ -454,12 +473,29 @@ export function parseAgentSseBlock(block: string): AgentRunEvent | null {
   };
 }
 
+export function getAgentCapabilities() {
+  return useNuxtApp().$api.request<AgentCapabilities>("/api/ai/agent/capabilities", {
+    method: "GET",
+  });
+}
+
 export function createAgentRun(input: AgentRunCreateInput) {
   return useNuxtApp().$api.request<AgentRunCreateResult>("/api/ai/agent/runs", {
     method: "POST",
     body: input,
     timeoutMs: AI_TIMEOUT_MS,
   });
+}
+
+export function submitAgentToolResult(runId: string, body: AgentRunToolResultInput) {
+  return useNuxtApp().$api.request<Record<string, never>>(
+    `/api/ai/agent/runs/${encodeURIComponent(runId)}/tool-result`,
+    {
+      method: "POST",
+      body,
+      timeoutMs: AI_TIMEOUT_MS,
+    },
+  );
 }
 
 export function cancelAgentRun(runId: string) {

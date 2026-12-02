@@ -428,4 +428,19 @@ describe("markdown 主题 CSS：自有主题，不再加载 github-markdown-css"
     expect(declarations).toMatch(/transition[\s\S]*?var\(--motion-fast\)/u);
     expect(declarations).not.toMatch(/@keyframes|animation-timeline|scroll-timeline/u);
   });
+
+  it("多列表格在窄面板内支持横向滚动，表头不折成单字竖排且列宽有下限", () => {
+    const wrap = ruleBody(".markdown-body .markdown-table-wrap");
+    const table = ruleBody(".markdown-body table");
+    const th = ruleBody(".markdown-body th");
+    const td = ruleBody(".markdown-body td");
+    const jellyCell = ruleBody(".markdown-body.jelly-panel__markdown td");
+
+    expect(wrap).toMatch(/overflow-x:\s*auto/u);
+    expect(table).toMatch(/width:\s*max-content/u);
+    expect(table).toMatch(/min-width:\s*100%/u);
+    expect(th).toMatch(/white-space:\s*nowrap/u);
+    expect(td).toMatch(/min-width:/u);
+    expect(jellyCell).toMatch(/min-width:/u);
+  });
 });

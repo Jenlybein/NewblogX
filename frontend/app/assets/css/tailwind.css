@@ -4590,7 +4590,8 @@ html {
 
   .article-aside-tab {
     position: fixed;
-    top: 43%;
+    /* 锚在右边缘中上部，确保 800px 窄屏与较矮视口下和右下角捏捏浮球及气泡保持垂直错位。 */
+    top: clamp(5.25rem, 28%, 34%);
     right: 0;
     z-index: 60;
     display: flex;

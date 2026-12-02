@@ -85,6 +85,13 @@ describe('新建模式：空表单，缺封面不发请求', () => {
 
     expect((inputOf(wrapper, 'banner-form-title').element as HTMLInputElement).value).toBe('')
     expect((inputOf(wrapper, 'banner-form-href').element as HTMLInputElement).value).toBe('')
+
+    // 取消按钮在左、主提交按钮在右（与全站所有弹窗顺序一致）；封面说明收进圆圈 i。
+    const actionButtons = wrapper.findAll('.banner-form__actions button')
+    expect(actionButtons[0]?.attributes('data-role')).toBe('banner-form-cancel')
+    expect(actionButtons[1]?.attributes('data-role')).toBe('banner-form-submit')
+    expect(wrapper.find('.banner-form__hint').exists()).toBe(false)
+    expect(wrapper.find('.admin-info-tip').exists()).toBe(true)
   })
 
   it('没有选封面就点创建 → 报错并且一条请求都不发', async () => {

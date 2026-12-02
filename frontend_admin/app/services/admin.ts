@@ -34,8 +34,10 @@ import type {
   OverviewData,
   HasMoreList,
   HotTopAdminItem,
+  DeadLetterDetail,
   DeadLetterListData,
   DeadLetterReplayResult,
+  LogChainResponse,
   ImageListResponseData,
   ListData,
   StyleProbeResponse,
@@ -63,6 +65,9 @@ import type {
   GroupTreeData,
   ModerationAppealItem,
 } from '~/types/api'
+import type { LogKind } from '~/utils/logs'
+
+export type { LogKind }
 
 function api() {
   return useNuxtApp().$api
@@ -175,8 +180,15 @@ export function getArticleReviewReasons() {
     .then(res => res.list ?? [])
 }
 
-export function getAdminUsers() {
-  return api().request<UserListResponseData>('/users/admin/list')
+export function getAdminUsers(query?: {
+  page?: number
+  limit?: number
+  key?: string
+  role?: number
+  status?: number
+  muted?: boolean
+}) {
+  return api().request<UserListResponseData>('/users/admin/list', { query })
 }
 
 export function createAdminUser(payload: { username: string; password: string; nickname?: string | null; email?: string | null }) {
@@ -513,7 +525,7 @@ export function probeImageStyles(object_key?: string) {
   })
 }
 
-export function getGlobalNotifications(query: { type: 1 | 2; page?: number; limit?: number }) {
+export function getGlobalNotifications(query: { type: 1 | 2; page?: number; limit?: number; key?: string }) {
   return api().request<HasMoreList<GlobalNotifListItem>>('/global_notif', { query })
 }
 
@@ -532,15 +544,42 @@ export function deleteGlobalNotifications(id_list: string[]) {
   return api().request<unknown, { id_list: string[] }>('/global_notif', { method: 'DELETE', body: { id_list } })
 }
 
-export type LogKind = 'runtime' | 'action' | 'login' | 'cdc' | 'ai'
-
 export function getLogs(kind: 'runtime', query: Record<string, unknown>): Promise<ListData<RuntimeLogRecord>>
 export function getLogs(kind: 'action', query: Record<string, unknown>): Promise<ListData<ActionAuditRecord>>
 export function getLogs(kind: 'login', query: Record<string, unknown>): Promise<ListData<LoginEventRecord>>
 export function getLogs(kind: 'cdc', query: Record<string, unknown>): Promise<ListData<CdcEventRecord>>
+export function getLogs(kind: 'replay', query: Record<string, unknown>): Promise<ListData<ReplayLogRecord>>
 export function getLogs(kind: 'ai', query: Record<string, unknown>): Promise<ListData<AICallRecord>>
 export function getLogs(kind: LogKind, query: Record<string, unknown>) {
   return api().request(`/logs/${kind}`, { query })
+}
+
+export function getLogDetail(kind: 'runtime', id: string): Promise<RuntimeLogRecord>
+export function getLogDetail(kind: 'action', id: string): Promise<ActionAuditRecord>
+export function getLogDetail(kind: 'login', id: string): Promise<LoginEventRecord>
+export function getLogDetail(kind: 'cdc', id: string): Promise<CdcEventRecord>
+export function getLogDetail(kind: 'replay', id: string): Promise<ReplayLogRecord>
+export function getLogDetail(kind: 'ai', id: string): Promise<AICallRecord>
+export function getLogDetail(kind: LogKind, id: string): Promise<Record<string, unknown>>
+export function getLogDetail(kind: LogKind, id: string) {
+  return api().request(`/logs/${kind}/${id}`)
+}
+
+/** 跨表全链路日志聚合查询（按 request_id / trace_id / cdc_job_id 串联 6 张表）。 */
+export function getLogChain(query: {
+  request_id?: string
+  request_id_prefix?: boolean
+  trace_id?: string
+  trace_id_prefix?: boolean
+  cdc_job_id?: string
+  cdc_job_id_prefix?: boolean
+  stream?: string
+  status?: string
+  start_at?: string
+  end_at?: string
+  limit?: number
+}) {
+  return api().request<LogChainResponse>('/logs/chain', { query })
 }
 
 /** AI token 用量趋势：今日/本周/本月/本年共用这一个接口，只换 range。 */
@@ -553,11 +592,22 @@ export function getAIUsage(range: 'today' | 'week' | 'month' | 'year') {
 export function getDeadLetters(query: {
   page?: number
   limit?: number
+  key?: string
   stream?: string
   status?: string
+  source_table?: string
+  action?: string
+  error_code?: string
   cdc_job_id?: string
+  start_at?: string
+  end_at?: string
 }) {
   return api().request<DeadLetterListData>('/logs/dead-letter', { query })
+}
+
+/** 单条死信详情（含完整 payload_json）。 */
+export function getDeadLetterDetail(id: string) {
+  return api().request<DeadLetterDetail>(`/logs/dead-letter/${id}`)
 }
 
 /**
@@ -586,7 +636,7 @@ export function deleteDeadLetters(idList: string[]) {
 }
 
 /** 回放日志：每次重投尝试的时间线（含跳过与不支持）。 */
-export function getReplayLogs(query: { page?: number; limit?: number; stream?: string; result?: string }) {
+export function getReplayLogs(query: Record<string, unknown>) {
   return api().request<ListData<ReplayLogRecord>>('/logs/replay', { query })
 }
 

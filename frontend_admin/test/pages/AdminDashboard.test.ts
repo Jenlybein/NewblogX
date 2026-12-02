@@ -38,12 +38,21 @@ vi.mock('~/components/admin/TrendChart.vue', () => ({
     },
   }),
 }))
+vi.mock('~/components/admin/AdminInfoTip.vue', () => ({
+  default: defineComponent({
+    name: 'AdminInfoTip',
+    props: { text: { type: String, default: '' } },
+    setup(props, { slots }) {
+      return () => h('span', { 'data-role': 'admin-info-tip', 'data-text': props.text }, slots.default?.() ?? props.text)
+    },
+  }),
+}))
 vi.mock('~/components/media/MetricCard.vue', () => ({
   default: defineComponent({
     name: 'MetricCard',
     props: { label: { type: String, required: true }, value: { type: Number, default: null }, suffix: { type: String, default: '' }, hint: { type: String, default: '' } },
     setup(props) {
-      return () => h('div', { 'data-role': `metric-${props.label}` }, `${props.label}=${props.value}`)
+      return () => h('div', { 'data-role': `metric-${props.label}` }, `${props.label}=${props.value === null ? '—' : props.value}`)
     },
   }),
 }))
@@ -114,11 +123,61 @@ async function mountPage() {
 }
 
 describe('站点概览：KPI 与趋势', () => {
-  it('两个访问 KPI 都用同一口径的提示', async () => {
-    const wrapper = await mountPage()
+  it('两个访问 KPI 都用同一口径的提示，且加载前为占位符 —', async () => {
+    let resolveSum!: (v: unknown) => void
+    adminApi.getDashboardSum.mockImplementation(() => new Promise((resolve) => { resolveSum = resolve }))
+
+    const wrapper = mount(AdminDashboard, { global: { stubs: { ClientOnly: { template: '<div><slot /></div>' } } } })
+    expect(wrapper.get('[data-role="metric-累计访问"]').text()).toContain('—')
+
+    resolveSum({
+      flow_count: 128, user_count: 9, article_count: 12, message_count: 3,
+      comment_count: 4, new_login_count: 1, new_sign_count: 2,
+    })
+    await flushPromises()
 
     expect(wrapper.get('[data-role="metric-累计访问"]').text()).toContain('128')
     expect(wrapper.get('[data-role="metric-近 7 日访问"]').text()).toContain('12')
+  })
+
+  it('首屏初始化不重复请求 getGrowthData(1, "week")，且不再渲染重复的 3 张独立火花线卡', async () => {
+    const wrapper = await mountPage()
+
+    const flowWeekCalls = adminApi.getGrowthData.mock.calls.filter(([type, range]) => type === 1 && range === 'week')
+    expect(flowWeekCalls).toHaveLength(1)
+    expect(wrapper.find('.admin-overview__sparks').exists()).toBe(false)
+  })
+
+  it('待审核数显示真实总数而非截断的 5 条，且汇总失败时系统健康标异常', async () => {
+    adminApi.getArticleReviewTasks.mockResolvedValue({
+      list: [{ id: '1' }, { id: '2' }],
+      count: 17,
+    })
+    const wrapper = await mountPage()
+    const health = wrapper.get('[data-role="admin-health"]')
+    expect(health.text()).toContain('17')
+    expect(health.text()).not.toContain('本周新增文章')
+
+    adminApi.getDashboardSum.mockRejectedValueOnce(new Error('boom'))
+    const failedWrapper = await mountPage()
+    expect(failedWrapper.get('[data-role="admin-health-tag"]').text()).toContain('异常')
+  })
+
+  it('仅在访问量趋势查看近 30 天或近 12 个月时提示 30 天保留窗口，发文量与注册量不提示', async () => {
+    const wrapper = await mountPage()
+    const trendCard = wrapper.get('[data-role="admin-trend"]')
+
+    await trendCard.findAll('button').find(b => b.text() === '近 12 个月')!.trigger('click')
+    await flushPromises()
+    expect(trendCard.text()).toContain('访问量只保留最近 30 天')
+
+    await trendCard.findAll('button').find(b => b.text() === '发文量')!.trigger('click')
+    await flushPromises()
+    expect(trendCard.text()).not.toContain('访问量只保留最近 30 天')
+
+    await trendCard.findAll('button').find(b => b.text() === '注册量')!.trigger('click')
+    await flushPromises()
+    expect(trendCard.text()).not.toContain('访问量只保留最近 30 天')
   })
 
   it('切换时间窗只重发趋势请求，不整页刷新', async () => {

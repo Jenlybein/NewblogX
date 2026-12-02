@@ -64,6 +64,7 @@ var adminRouteTemplates = []string{
 	"GET /api/logs/ai",
 	"GET /api/logs/ai/:id",
 	"GET /api/logs/dead-letter",
+	"GET /api/logs/dead-letter/:id",
 	"POST /api/logs/dead-letter/replay",
 	"DELETE /api/logs/dead-letter",
 	// 用户管理
@@ -320,9 +321,11 @@ var userRouteTemplates = []string{
 	"POST /api/ai/scoring/article",
 	"POST /api/ai/search/list",
 	"POST /api/ai/search/llm",
+	"GET /api/ai/agent/capabilities",
 	"POST /api/ai/agent/runs",
 	"GET /api/ai/agent/runs/:id/stream",
 	"POST /api/ai/agent/runs/:id/cancel",
+	"POST /api/ai/agent/runs/:id/tool-result",
 	// 横幅公开读
 	"GET /api/banners",
 }

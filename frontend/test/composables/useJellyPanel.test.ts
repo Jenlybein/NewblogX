@@ -22,6 +22,8 @@ import {
   type StreamAgentRunOptions,
 } from "~/services/ai";
 import { ApiBusinessError, ApiTimeoutError } from "~/services/http/errors";
+import type { AgentCapabilities, AgentRunToolResultInput } from "~/types/api";
+import type { JellyDomController } from "~/utils/jellyDomController";
 import {
   JELLY_MAX_ARTICLE_SCOPES,
   JELLY_MAX_MESSAGES_PER_SCOPE,
@@ -84,19 +86,22 @@ interface ControllableRunHandle {
   createCalls: AgentRunCreateInput[];
   streamCalls: Array<{ runId: string; after?: string; signal?: AbortSignal }>;
   cancelCalls: string[];
+  toolResultCalls: Array<{ runId: string; input: AgentRunToolResultInput }>;
   emitDelta: (chunk: string, cursor?: string) => void;
   emitUiAction: (payload: Record<string, unknown>, cursor?: string) => void;
+  emitDomToolCall: (payload: Record<string, unknown>, cursor?: string, replay?: boolean) => void;
   emitDone: (cursor?: string) => void;
   emitError: (message: string, cursor?: string) => void;
   failStreamWith: (error: unknown) => void;
 }
 
-function controllableAgentApi(): ControllableRunHandle {
+function controllableAgentApi(options: { capabilities?: AgentCapabilities } = {}): ControllableRunHandle {
   let runSeq = 0;
   let cursorSeq = 0;
   const createCalls: AgentRunCreateInput[] = [];
   const streamCalls: Array<{ runId: string; after?: string; signal?: AbortSignal }> = [];
   const cancelCalls: string[] = [];
+  const toolResultCalls: Array<{ runId: string; input: AgentRunToolResultInput }> = [];
 
   let currentOnEvent: ((ev: AgentRunEvent) => void) | null = null;
   let currentResolve: (() => void) | null = null;
@@ -108,13 +113,13 @@ function controllableAgentApi(): ControllableRunHandle {
       runSeq += 1;
       return { run_id: `run-${runSeq}` };
     },
-    streamRun(runId, options: StreamAgentRunOptions) {
-      streamCalls.push({ runId, after: options.after, signal: options.signal });
+    streamRun(runId, streamOptions: StreamAgentRunOptions) {
+      streamCalls.push({ runId, after: streamOptions.after, signal: streamOptions.signal });
       return new Promise<void>((resolve, reject) => {
-        currentOnEvent = options.onEvent ?? null;
+        currentOnEvent = streamOptions.onEvent ?? null;
         currentResolve = resolve;
         currentReject = reject;
-        options.signal?.addEventListener("abort", () => {
+        streamOptions.signal?.addEventListener("abort", () => {
           const err = new Error("The operation was aborted.");
           err.name = "AbortError";
           reject(err);
@@ -125,6 +130,17 @@ function controllableAgentApi(): ControllableRunHandle {
       cancelCalls.push(runId);
       return {};
     },
+    async submitToolResult(runId, input) {
+      toolResultCalls.push({ runId, input });
+      return { accepted: true };
+    },
+    ...(options.capabilities
+      ? {
+          async getCapabilities() {
+            return options.capabilities!;
+          },
+        }
+      : {}),
   };
 
   return {
@@ -132,6 +148,7 @@ function controllableAgentApi(): ControllableRunHandle {
     createCalls,
     streamCalls,
     cancelCalls,
+    toolResultCalls,
     emitDelta(chunk, cursor) {
       cursorSeq += 1;
       currentOnEvent?.({
@@ -145,6 +162,15 @@ function controllableAgentApi(): ControllableRunHandle {
       currentOnEvent?.({
         id: cursor ?? `1000-${cursorSeq}`,
         type: "ui_action",
+        data: payload,
+      });
+    },
+    emitDomToolCall(payload, cursor, replay) {
+      cursorSeq += 1;
+      currentOnEvent?.({
+        id: cursor ?? `1000-${cursorSeq}`,
+        type: "dom_tool_call",
+        ...(replay ? { replay: true } : {}),
         data: payload,
       });
     },
@@ -182,6 +208,8 @@ interface HarnessOverrides {
   agentApi?: JellyAgentRunApi;
   readerContext?: ReturnType<typeof createJellyReaderContext> | null;
   actionHost?: JellyPanelDeps["actionHost"];
+  loadDomController?: JellyPanelDeps["loadDomController"];
+  getCurrentPath?: JellyPanelDeps["getCurrentPath"];
   getUserId?: () => string;
   onRemoteAuthChanged?: (userId: string) => void;
   getQuickPrompts?: () => readonly string[];
@@ -219,6 +247,8 @@ function harness(overrides: HarnessOverrides = {}) {
       readerContext: overrides.readerContext ?? null,
       actionHost: overrides.actionHost,
       agentApi: overrides.agentApi ?? defaultApi,
+      loadDomController: overrides.loadDomController,
+      getCurrentPath: overrides.getCurrentPath,
       storage,
       syncTransport: overrides.syncTransport ?? null,
       getUserId: overrides.getUserId ?? (() => userId.value),
@@ -1145,5 +1175,347 @@ describe("useJellyPanel · Client Actions 自动执行、确认卡片、刷新�
 
     tabA.dispose();
     tabB.dispose();
+  });
+});
+
+describe("useJellyPanel · 页面 DOM 操控开关、懒加载与挂起恢复闭环（票 #550）", () => {
+  function fakeDomController(): JellyDomController & {
+    observe: ReturnType<typeof vi.fn>;
+    click: ReturnType<typeof vi.fn>;
+    input: ReturnType<typeof vi.fn>;
+    scroll: ReturnType<typeof vi.fn>;
+    cleanup: ReturnType<typeof vi.fn>;
+    dispose: ReturnType<typeof vi.fn>;
+  } {
+    const baseSnapshot = {
+      snapshot_id: "snap-1",
+      url: "/articles",
+      title: "文章列表",
+      summary: "[0]<button>按最新排序\n[1]<button>发布文章",
+      elements: [
+        { index: 0, tag: "button", text: "按最新排序", risk: "read" as const },
+        { index: 1, tag: "button", text: "发布文章", risk: "write" as const },
+      ],
+    };
+    return {
+      observe: vi.fn(async () => baseSnapshot),
+      click: vi.fn(async (index: number) => ({
+        ok: true,
+        message: `已点击元素 [${index}]`,
+        snapshot: { ...baseSnapshot, snapshot_id: `snap-after-click-${index}` },
+      })),
+      input: vi.fn(async (index: number, text: string) => ({
+        ok: true,
+        message: `已向 [${index}] 填入 ${text}`,
+        snapshot: { ...baseSnapshot, snapshot_id: `snap-after-input-${index}` },
+      })),
+      scroll: vi.fn(async () => ({
+        ok: true,
+        message: "已向下滚动",
+        snapshot: { ...baseSnapshot, snapshot_id: "snap-after-scroll" },
+      })),
+      cleanup: vi.fn(async () => undefined),
+      dispose: vi.fn(),
+    };
+  }
+
+  it("开关默认关闭：即使后端授权也不懒加载 PageController、不传 dom_mode 与 dom_snapshot", async () => {
+    const ctrlApi = controllableAgentApi({
+      capabilities: { dom_agent_allowed: true, dom_agent_mode: "full" },
+    });
+    const domCtrl = fakeDomController();
+    const loadDomController = vi.fn(async () => domCtrl);
+
+    const h = harness({
+      agentApi: ctrlApi.api,
+      loadDomController,
+      getCurrentPath: () => "/articles",
+    });
+    await flushPromises();
+
+    expect(h.panel.domAgentAllowed.value).toBe(true);
+    expect(h.panel.domAgentMode.value).toBe("full");
+    expect(h.panel.domModeEnabled.value).toBe(false);
+
+    const sendPromise = h.panel.send("随便聊点什么");
+    await flushPromises();
+    ctrlApi.emitDelta("你好！");
+    ctrlApi.emitDone();
+    await sendPromise;
+
+    expect(loadDomController).not.toHaveBeenCalled();
+    expect(ctrlApi.createCalls[0]?.dom_mode).toBeUndefined();
+    expect(ctrlApi.createCalls[0]?.dom_snapshot).toBeUndefined();
+    h.dispose();
+  });
+
+  it("显式开启后懒加载控制器、上报初始快照，并完成自动工具执行与高危确认卡闭环", async () => {
+    const ctrlApi = controllableAgentApi({
+      capabilities: { dom_agent_allowed: true, dom_agent_mode: "full" },
+    });
+    const domCtrl = fakeDomController();
+    const loadDomController = vi.fn(async () => domCtrl);
+
+    const h = harness({
+      agentApi: ctrlApi.api,
+      loadDomController,
+      getCurrentPath: () => "/articles",
+    });
+    await flushPromises();
+
+    h.panel.toggleDomMode();
+    expect(h.panel.domModeEnabled.value).toBe(true);
+
+    const sendPromise = h.panel.send("帮我按最新排序并确认发布");
+    await flushPromises();
+
+    expect(loadDomController).toHaveBeenCalledTimes(1);
+    expect(domCtrl.observe).toHaveBeenCalledWith("full");
+    expect(ctrlApi.createCalls[0]?.dom_mode).toBe(true);
+    expect(ctrlApi.createCalls[0]?.dom_snapshot?.snapshot_id).toBe("snap-1");
+
+    // 1. 收到 confirm=false 的只读点击：自动执行并回传 /tool-result
+    ctrlApi.emitDomToolCall({
+      call_id: "call-auto-1",
+      tool: "dom_click",
+      snapshot_id: "snap-1",
+      confirm: false,
+      label: "点击页面按钮「按最新排序」",
+      params: { index: 0, risk: "read", target_label: "按最新排序" },
+    });
+    await flushPromises();
+
+    expect(domCtrl.click).toHaveBeenCalledWith(0, "full", "snap-1");
+    expect(ctrlApi.toolResultCalls).toHaveLength(1);
+    expect(ctrlApi.toolResultCalls[0]).toMatchObject({
+      runId: "run-1",
+      input: {
+        call_id: "call-auto-1",
+        ok: true,
+        snapshot_id: "snap-1",
+        snapshot: {
+          snapshot_id: "snap-after-click-0",
+        },
+      },
+    });
+
+    // 2. 收到 confirm=true 的高危写点击：绝不自动点击，必须先生成确认卡片
+    ctrlApi.emitDomToolCall({
+      call_id: "call-confirm-1",
+      tool: "dom_click",
+      snapshot_id: "snap-after-click-0",
+      confirm: true,
+      label: "点击页面高危按钮「发布文章」",
+      params: { index: 1, risk: "high", target_label: "发布文章" },
+    });
+    await flushPromises();
+
+    expect(domCtrl.click).toHaveBeenCalledTimes(1);
+    const assistantMsg = h.panel.messages.value.find((m) => m.role === "assistant")!;
+    expect(assistantMsg.actions).toHaveLength(1);
+    expect(assistantMsg.actions![0]).toMatchObject({
+      actionId: "call-confirm-1",
+      action: "dom_click",
+      label: "点击页面高危按钮「发布文章」",
+      status: "pending",
+    });
+
+    // 用户点击「确认执行」→ 触发点击并回传 /tool-result
+    await h.panel.confirmActionCard(assistantMsg.id, "call-confirm-1");
+    await flushPromises();
+    expect(domCtrl.click).toHaveBeenCalledWith(1, "full", "snap-after-click-0");
+    expect(ctrlApi.toolResultCalls).toHaveLength(2);
+    expect(ctrlApi.toolResultCalls[1]?.input).toMatchObject({
+      call_id: "call-confirm-1",
+      ok: true,
+      snapshot_id: "snap-after-click-0",
+      snapshot: {
+        snapshot_id: "snap-after-click-1",
+      },
+    });
+    expect(assistantMsg.actions![0]?.status).toBe("confirmed");
+
+    // 3. 再收到一个 confirm=true 卡片，用户点「取消」→ 不点击，回传 ok=false 唤醒后端
+    ctrlApi.emitDomToolCall({
+      call_id: "call-cancel-1",
+      tool: "dom_click",
+      snapshot_id: "snap-after-click-1",
+      confirm: true,
+      label: "点击删除按钮",
+      params: { index: 1, risk: "high", target_label: "删除" },
+    });
+    await flushPromises();
+    h.panel.dismissActionCard(assistantMsg.id, "call-cancel-1");
+    await flushPromises();
+
+    expect(domCtrl.click).toHaveBeenCalledTimes(2);
+    expect(ctrlApi.toolResultCalls).toHaveLength(3);
+    expect(ctrlApi.toolResultCalls[2]?.input).toMatchObject({
+      call_id: "call-cancel-1",
+      ok: false,
+      message: "用户取消了该页面操作",
+    });
+
+    ctrlApi.emitDelta("全部处理完成。");
+    ctrlApi.emitDone();
+    await sendPromise;
+    await flushPromises();
+
+    expect(domCtrl.cleanup).toHaveBeenCalled();
+    h.dispose();
+  });
+
+  it("收到陈旧 snapshot_id 的 dom_click / dom_input 时绝不点击真实 DOM，而是带最新快照上报过期失败", async () => {
+    const ctrlApi = controllableAgentApi({
+      capabilities: { dom_agent_allowed: true, dom_agent_mode: "full" },
+    });
+    let observeCount = 0;
+    const domCtrl = fakeDomController();
+    domCtrl.observe = vi.fn(async () => {
+      observeCount += 1;
+      return {
+        snapshot_id: `snap-fresh-${observeCount}`,
+        url: "/articles",
+        title: "文章列表",
+        summary: `[0]<button>最新 />`,
+        elements: [{ index: 0, tag: "button", text: "最新", risk: "read" as const }],
+      };
+    });
+    const loadDomController = vi.fn(async () => domCtrl);
+
+    const h = harness({
+      agentApi: ctrlApi.api,
+      loadDomController,
+      getCurrentPath: () => "/articles",
+    });
+    await flushPromises();
+    h.panel.toggleDomMode();
+
+    const sendPromise = h.panel.send("帮我点一下");
+    await flushPromises();
+    expect(ctrlApi.createCalls[0]?.dom_snapshot?.snapshot_id).toBe("snap-fresh-1");
+
+    // 下发一个过期的 snapshot_id
+    ctrlApi.emitDomToolCall({
+      call_id: "call-stale-1",
+      tool: "dom_click",
+      snapshot_id: "snap-old-drifted",
+      confirm: false,
+      label: "点击旧索引",
+      params: { index: 0 },
+    });
+    await flushPromises();
+
+    expect(domCtrl.click).not.toHaveBeenCalled();
+    expect(ctrlApi.toolResultCalls).toHaveLength(1);
+    expect(ctrlApi.toolResultCalls[0]?.input).toMatchObject({
+      call_id: "call-stale-1",
+      snapshot_id: "snap-old-drifted",
+      ok: false,
+      message: "页面快照已过期，请重新观察页面",
+      snapshot: {
+        snapshot_id: "snap-fresh-2",
+      },
+    });
+
+    // 确认卡片同样拦截过期的 snapshot_id
+    ctrlApi.emitDomToolCall({
+      call_id: "call-stale-confirm",
+      tool: "dom_click",
+      snapshot_id: "snap-fresh-1",
+      confirm: true,
+      label: "点击确认按钮",
+      params: { index: 0 },
+    });
+    await flushPromises();
+    const assistantMsg = h.panel.messages.value.find((m) => m.role === "assistant")!;
+    await h.panel.confirmActionCard(assistantMsg.id, "call-stale-confirm");
+    await flushPromises();
+
+    expect(domCtrl.click).not.toHaveBeenCalled();
+    expect(ctrlApi.toolResultCalls).toHaveLength(2);
+    expect(ctrlApi.toolResultCalls[1]?.input).toMatchObject({
+      call_id: "call-stale-confirm",
+      snapshot_id: "snap-fresh-1",
+      ok: false,
+      message: "页面快照已过期，请重新观察页面",
+      snapshot: {
+        snapshot_id: "snap-fresh-3",
+      },
+    });
+
+    ctrlApi.emitDone();
+    await sendPromise;
+    h.dispose();
+  });
+
+  it("页面刷新断点续传发现残留挂起 DOM 调用时立即上报 aborted=true 释放后端锁，进入禁区路由自动关停开关", async () => {
+    const store = memoryStorage();
+    const nowTs = 50_000;
+    writeJellyChatBucket(
+      store,
+      "user-1",
+      "global",
+      {
+        rev: 3,
+        updatedAt: nowTs,
+        messages: [
+          { id: "u1", role: "user", content: "点一下发布" },
+          { id: "a1", role: "assistant", content: "", streaming: true },
+        ],
+        activeRun: {
+          runId: "run-stale-dom",
+          cursor: "200-1",
+          startedAt: nowTs - 1000,
+          assistantMessageId: "a1",
+          ownerTabId: "tab-before-refresh",
+          heartbeatAt: nowTs - 30_000,
+          pendingDomCallId: "call-pending-before-refresh",
+        },
+        executedActionIds: [],
+      },
+      nowTs,
+    );
+
+    const ctrlApi = controllableAgentApi({
+      capabilities: { dom_agent_allowed: true, dom_agent_mode: "full" },
+    });
+    const currentPath = ref("/articles");
+    const h = harness({
+      agentApi: ctrlApi.api,
+      storage: store,
+      tabId: "tab-after-refresh",
+      now: () => nowTs,
+      getCurrentPath: () => currentPath.value,
+    });
+    await flushPromises();
+
+    expect(ctrlApi.toolResultCalls).toHaveLength(1);
+    expect(ctrlApi.toolResultCalls[0]).toMatchObject({
+      runId: "run-stale-dom",
+      input: {
+        call_id: "call-pending-before-refresh",
+        ok: false,
+        aborted: true,
+      },
+    });
+
+    ctrlApi.emitDone();
+    await flushPromises();
+
+    // 开启页面操作后切入禁区路由 /studio/settings，开关自动关闭
+    h.panel.toggleDomMode();
+    expect(h.panel.domModeEnabled.value).toBe(true);
+    currentPath.value = "/studio/settings";
+    await nextTick();
+    expect(h.panel.isForbiddenDomPage.value).toBe(true);
+    expect(h.panel.domModeEnabled.value).toBe(false);
+
+    // 结构化 DOM 错误码分类
+    expect(classifyJellyPanelError({ code: "ai.dom_forbidden" }).text).toContain("未开启页面操控权限");
+    expect(classifyJellyPanelError({ code: "ai.dom_forbidden_route" }).text).toContain("安全隔离禁区");
+    expect(classifyJellyPanelError({ code: "ai.dom_snapshot_invalid" }).text).toContain("快照无效");
+
+    h.dispose();
   });
 });

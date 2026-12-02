@@ -20,6 +20,17 @@ export const TITLE_MAX = 128
 /** 描述上限，与后端 `collection.MaxDescriptionLen` 同一取值。 */
 export const DESCRIPTION_MAX = 512
 
+/** 合集与项目的卡片在字段上同形，供编辑弹窗与分组网格共用。 */
+export interface CollectionCardItem {
+  id: string
+  title: string
+  description: string
+  cover: string
+  fallback_cover: string
+  article_count: number
+  displayed: boolean
+}
+
 /** 表单里的三个可编辑字段（封面是已上传的图片地址）。 */
 export interface CollectionFormValues {
   title: string

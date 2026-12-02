@@ -249,6 +249,12 @@ ai:
       - set_theme
     max_tool_steps: 3
     site_faq: ""
+    # 页面 DOM 操控分级风控与独立资源配额（#550，严禁匿名游客）
+    dom_agent_scope: admin_only
+    dom_max_concurrent_runs: 5
+    dom_admin_max_steps: 8
+    dom_user_max_steps: 4
+    dom_daily_user_limit: 5
 
 # 邮件通道（腾讯云 SES）。
 # 后台「邮件」页填的就是这一段；默认凭据全空 + 模板 ID 为 0，

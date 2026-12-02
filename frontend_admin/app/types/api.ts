@@ -141,6 +141,9 @@ export type UserListResponseData = ListData<UserListItem>
 /** 一条死信：某次同步失败留下的证据。字段与 `cdc_dead_letter` 表一一对应。 */
 export type DeadLetterItem = RequiredSchema<"internal_analytics_adapter_http.DeadLetterItemResponse">;
 
+/** 单条死信详情（含完整 payload_json）。 */
+export type DeadLetterDetail = RequiredSchema<"internal_analytics_adapter_http.DeadLetterDetailResponse">;
+
 export type DeadLetterListData = ListData<DeadLetterItem>;
 
 /** 重投单条结果。result 取值 success / failed / skipped / unsupported。 */
@@ -148,6 +151,9 @@ export type DeadLetterReplayResult = RequiredSchema<"internal_analytics_adapter_
 
 /** 回放日志（ClickHouse replay_event_logs）：每次重投尝试的时间线。 */
 export type ReplayLogRecord = RequiredSchema<"myblogx_internal_analytics_adapter_clickhouse.ReplayEventRecord">;
+
+/** 跨表全链路日志聚合响应（GET /logs/chain）。 */
+export type LogChainResponse = RequiredSchema<"internal_analytics_adapter_http.ChainQueryResponse">;
 
 export type ImageListItem = RequiredSchema<"internal_media_adapter_http.ImageItem">;
 

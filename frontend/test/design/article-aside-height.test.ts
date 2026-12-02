@@ -212,4 +212,13 @@ describe("本票改动只用语义 token", () => {
       expect(findColorLiterals(block)).toEqual([]);
     }
   });
+
+  it("窄屏（≤1100px，含 800px 视口）右侧「文章栏」贴片与右下角捏捏浮球垂直错位互不遮挡", () => {
+    const narrow = narrowAsideBlock(css());
+    const tab = blockAfter(narrow, ".article-aside-tab {");
+
+    // 避开右下角 56px 捏捏浮球与其气泡：贴片锚在右边缘中上部（不再停在 43% 与矮屏浮球/气泡相撞）。
+    expect(tab).not.toMatch(/top:\s*43%/u);
+    expect(tab).toMatch(/top:\s*clamp\(/u);
+  });
 });

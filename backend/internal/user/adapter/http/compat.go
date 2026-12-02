@@ -154,6 +154,12 @@ func (h *Handler) AdminUnmute(c *gin.Context) {
 // @Tags user
 // @Produce json
 // @Security BearerAuth
+// @Param page query int false "页码"
+// @Param limit query int false "每页条数"
+// @Param key query string false "关键词（匹配用户名或昵称）"
+// @Param role query int false "角色筛选（1 管理员 / 2 普通用户 / 3 访客）"
+// @Param status query int false "状态筛选（1 正常 / 2 封禁 / 3 禁用）"
+// @Param muted query bool false "是否仅看禁言中用户"
 // @Success 200 {object} kernel.Envelope[kernel.ListData[AdminUserItemResponse]]
 // @Router /users/admin/list [get]
 func (h *Handler) AdminList(c *gin.Context) {
@@ -162,11 +168,21 @@ func (h *Handler) AdminList(c *gin.Context) {
 		res.FailWithMsg("参数错误", c)
 		return
 	}
-	items, total, err := h.svc.AdminList(c.Request.Context(), viewer(c), domain.Query{
+	query := domain.Query{
 		Keyword: req.Key,
+		Muted:   req.Muted,
 		Page:    req.Page,
 		Size:    req.Limit,
-	})
+	}
+	if req.Role != nil {
+		role := domain.Role(*req.Role)
+		query.Role = &role
+	}
+	if req.Status != nil {
+		status := domain.Status(*req.Status)
+		query.Status = &status
+	}
+	items, total, err := h.svc.AdminList(c.Request.Context(), viewer(c), query)
 	if err != nil {
 		res.Fail(err, c)
 		return

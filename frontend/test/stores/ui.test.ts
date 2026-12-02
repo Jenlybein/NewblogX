@@ -48,12 +48,14 @@ describe("ui store · 主题切换（light / dark / system）与弹窗", () => {
     expect(store.authModalOpen).toBe(false);
   });
 
-  it("水合首帧延迟同步系统暗色偏好：水合期与 SSR 一致，app:mounted 后切到系统暗色", async () => {
-    let mountedHook: (() => void) | null = null;
+  it("水合首帧延迟同步系统暗色偏好：水合期与 SSR 一致，app:suspense:resolve 后切到系统暗色", async () => {
+    let resolveHook: (() => void) | null = null;
     vi.stubGlobal("__useNuxtAppMock", () => ({
       isHydrating: true,
-      hook: (name: string, fn: () => void) => {
-        if (name === "app:mounted") mountedHook = fn;
+      hooks: {
+        hookOnce: (name: string, fn: () => void) => {
+          if (name === "app:suspense:resolve") resolveHook = fn;
+        },
       },
     }));
     vi.stubGlobal("matchMedia", (query: string) => ({
@@ -68,17 +70,19 @@ describe("ui store · 主题切换（light / dark / system）与弹窗", () => {
     // 水合阶段无 cookie 时与 SSR 保持浅色一致（首屏背景已由前置脚本钉暗，不闪白也不水合报错）。
     expect(store.theme).toBe("light");
 
-    expect(mountedHook).toBeTypeOf("function");
-    mountedHook!();
+    expect(resolveHook).toBeTypeOf("function");
+    resolveHook!();
     expect(store.theme).toBe("dark");
   });
 
-  it("水合首帧延迟同步暗色 cookie：避免 30s 匿名 SSR 浅色缓存与暗色访问者水合错配", async () => {
+  it("水合首帧延迟同步暗色 cookie：避免 app:mounted 抢先切暗导致异步页水合错配", async () => {
     cookieRef.value = "dark";
+    let resolveHook: (() => void) | null = null;
     let mountedHook: (() => void) | null = null;
     vi.stubGlobal("__useNuxtAppMock", () => ({
       isHydrating: true,
       hook: (name: string, fn: () => void) => {
+        if (name === "app:suspense:resolve") resolveHook = fn;
         if (name === "app:mounted") mountedHook = fn;
       },
     }));
@@ -92,9 +96,11 @@ describe("ui store · 主题切换（light / dark / system）与弹窗", () => {
 
     const store = await createUiStore();
     expect(store.theme).toBe("light");
+    // 不应挂在 app:mounted（顶层 await 页面此时尚未水合）
+    expect(mountedHook).toBeNull();
 
-    expect(mountedHook).toBeTypeOf("function");
-    mountedHook!();
+    expect(resolveHook).toBeTypeOf("function");
+    resolveHook!();
     expect(store.theme).toBe("dark");
   });
 });

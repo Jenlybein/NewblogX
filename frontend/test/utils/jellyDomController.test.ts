@@ -80,10 +80,11 @@ describe("jellyDomController · 物理隔离属性同步", () => {
     expect(document.getElementById("submit-btn")?.getAttribute("data-page-agent-not-interactive")).toBeNull();
     expect(document.getElementById("deny-btn")?.getAttribute("data-page-agent-not-interactive")).toBe("true");
 
-    // 站长进入 /studio/write：正文编辑器与发布按钮再次物理隐身
+    // 站长进入 /studio/write：正文编辑器与发布按钮已放开（发布由后端确认槽二次把关），data-agent-deny 仍隐身
     syncDomGuardAttributes(document, "full", "/studio/write");
-    expect(document.getElementById("editor-ta")?.getAttribute("data-page-agent-not-interactive")).toBe("true");
-    expect(document.getElementById("submit-btn")?.getAttribute("data-page-agent-not-interactive")).toBe("true");
+    expect(document.getElementById("editor-ta")?.getAttribute("data-page-agent-not-interactive")).toBeNull();
+    expect(document.getElementById("submit-btn")?.getAttribute("data-page-agent-not-interactive")).toBeNull();
+    expect(document.getElementById("deny-btn")?.getAttribute("data-page-agent-not-interactive")).toBe("true");
   });
 });
 

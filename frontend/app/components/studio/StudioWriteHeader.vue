@@ -110,7 +110,7 @@ quaternary :loading="props.draftPending" :disabled="props.draftDisabled"
 :title="props.draftDisabled ? '站点当前不允许保存草稿（站点策略）' : undefined"
 @click="emit('saveDraft')">{{ props.draftLabel }}</NButton>
 <NButton
-type="primary" data-agent-deny="true" :disabled="props.publishDisabled"
+type="primary" :disabled="props.publishDisabled"
 :title="props.publishDisabled ? '站点当前不允许发布文章（站点策略）' : undefined"
 @click="emit('openPublish')">{{ props.isEditMode ? "更新" : "发布" }}</NButton>
 <NuxtLink

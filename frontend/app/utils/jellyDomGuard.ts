@@ -6,9 +6,9 @@ import type { AgentCapabilities, AgentDOMElementMeta, AgentDOMSnapshot } from "~
 //   - 本文件零浏览器/Vue 运行时强依赖，所有策略与脱敏规则均可单测 100% 覆盖；
 //   - 线协议类型全部从 OpenAPI 生成的 `~/types/api` 派生，绝不手写重复接口；
 //   - 与 Go 后端 `internal/ai/agent/dom_policy.go` 保持同口径，实现前后端双端纵深防御：
-//     1. 绝对禁区路由（/studio/settings、/studio/profile、/studio/recent-logins、/admin、/api）拒绝观察与操控；
+//     1. 绝对禁区路由（/studio/settings 个人资料与账号安全设置、/admin、/api）拒绝观察与操控；
 //     2. 绝对禁区元素（捏捏面板、登录弹窗、密码/验证码/文件输入框、data-agent-ignore 子树）物理跳过；
-//     3. 角色差异化物理隐身（data-agent-deny、写作页编辑器与发布按钮、普通用户态下全部写/高危按钮不分配编号）；
+//     3. 角色差异化物理隐身（data-agent-deny、普通用户态下全部写/高危按钮不分配编号）；
 //     4. 快照体积硬上限（<= 120 交互元素、<= 8000 字符）。
 
 export type DomAgentMode = AgentCapabilities["dom_agent_mode"];
@@ -38,8 +38,6 @@ export const DOM_ELEMENT_TEXT_MAX_CHARS = 160;
 
 export const FORBIDDEN_DOM_ROUTE_PREFIXES = [
   "/studio/settings",
-  "/studio/profile",
-  "/studio/recent-logins",
   "/admin",
   "/api",
 ] as const;
@@ -321,17 +319,7 @@ export function isDeniedElementForMode(
   }
 
   const tag = String(meta.tag ?? "").trim().toLowerCase();
-  const role = String(meta.role ?? "").trim().toLowerCase();
   const risk = classifyDomElementRisk(meta);
-
-  if (isStudioWriteRoute(pathname)) {
-    if (meta.inEditor || tag === "textarea" || role === "textbox") {
-      return true;
-    }
-    if (risk === "write" || risk === "high") {
-      return true;
-    }
-  }
 
   if (mode === "readonly") {
     // 普通用户允许向非敏感文本/搜索输入框预填，但不允许点击任何写操作/高危/语义不明按钮。

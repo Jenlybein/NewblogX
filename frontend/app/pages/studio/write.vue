@@ -392,12 +392,11 @@ useNoIndexPage();
         @jump="handleTocJump"
         @close="showToc = false" />
 
-      <section class="write-page__pane write-page__pane--editor" data-agent-deny="true">
+      <section class="write-page__pane write-page__pane--editor">
         <textarea
           ref="editorTextareaRef"
           v-model="form.content"
           class="write-page__textarea"
-          data-agent-deny="true"
           :readonly="writeReadOnly"
           :aria-readonly="writeReadOnly"
           placeholder="从这里开始写作…"

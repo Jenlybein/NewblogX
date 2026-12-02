@@ -166,7 +166,7 @@ function cancelAvatarCrop() {
 </script>
 
 <template>
-  <div>
+  <div data-agent-ignore="true">
     <NCard class="studio-list-card" :bordered="false">
       <div class="studio-toolbar">
         <div>

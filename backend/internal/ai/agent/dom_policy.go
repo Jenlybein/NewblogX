@@ -111,10 +111,12 @@ func ResolveDOMAgentCapability(aiConf conf.AI, userID ctype.ID, isAdmin bool) (b
 	}
 }
 
+// forbiddenDOMRoutePrefixes 定义页面 DOM 操控的绝对安全隔离禁区：
+// 仅禁止修改个人资料与账号安全设置（/studio/settings）以及管理后台（/admin）、裸接口（/api）；
+// 个人主页（/users/...）、我的文章（/studio/profile）、登录设备（/studio/recent-logins）、
+// 写作页（/studio/write）等均已放开，其中的写/高危按钮按角色走确认槽或只读拦截。
 var forbiddenDOMRoutePrefixes = []string{
 	"/studio/settings",
-	"/studio/profile",
-	"/studio/recent-logins",
 	"/admin",
 	"/api",
 }
@@ -381,16 +383,6 @@ func EvaluateDOMClickPolicy(mode DOMAgentMode, snap *DOMSnapshot, index int) DOM
 		displayLabel = fmt.Sprintf("%s #%d（未标注名称）", elem.Tag, elem.Index)
 	}
 
-	// 写作页严禁通过通用 DOM 点击发布/保存/提交按钮或编辑器正文区域。
-	if IsStudioWriteRoute(snap.URL) && isElementWriteOrHighRisk(elem) {
-		return DOMPolicyEvaluation{
-			Decision: DOMDecisionDeny,
-			Label:    displayLabel,
-			Reason:   "写作页禁止通过通用页面操作触发发布、保存或提交动作，请由作者本人手动确认操作",
-			Element:  elem,
-		}
-	}
-
 	highOrWrite := isElementWriteOrHighRisk(elem)
 	if mode == DOMAgentModeReadOnly {
 		if highOrWrite {
@@ -457,17 +449,6 @@ func EvaluateDOMInputPolicy(mode DOMAgentMode, snap *DOMSnapshot, index int, tex
 	for _, kw := range domSensitiveInputKeywords {
 		if strings.Contains(combined, kw) {
 			return DOMPolicyEvaluation{Decision: DOMDecisionDeny, Reason: "禁止向敏感凭证或验证码输入框写入内容", Element: elem}
-		}
-	}
-
-	// 写作页严禁通用 dom_input 覆写编辑器正文。
-	if IsStudioWriteRoute(snap.URL) {
-		if elem.Tag == "textarea" || elem.Role == "textbox" || elem.Risk == "high" || elem.Risk == "write" {
-			return DOMPolicyEvaluation{
-				Decision: DOMDecisionDeny,
-				Reason:   "写作页禁止使用通用页面输入修改文章正文内容",
-				Element:  elem,
-			}
 		}
 	}
 

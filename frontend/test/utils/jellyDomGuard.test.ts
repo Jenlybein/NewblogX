@@ -18,9 +18,7 @@ describe("jellyDomGuard · 路径禁区与归一化", () => {
     const forbidden = [
       "/studio/settings",
       "/studio/settings/security?tab=password",
-      "/studio/profile",
-      "/studio/profile/drafts",
-      "/studio/recent-logins",
+      "/studio/settings?section=profile",
       "/admin",
       "/admin/settings/ai",
       "/api/ai/agent/runs",
@@ -48,6 +46,11 @@ describe("jellyDomGuard · 路径禁区与归一化", () => {
       "/articles?page=2&sort=latest",
       "/article/1001#section-2",
       "/search?keyword=Go",
+      "/users/1001",
+      "/studio/dashboard",
+      "/studio/profile",
+      "/studio/profile/drafts",
+      "/studio/recent-logins",
       "/studio/write",
       "https://blog.example.com/articles?sort=hot",
     ];
@@ -139,11 +142,12 @@ describe("jellyDomGuard · 角色差异化物理隐身与快照硬上限", () =>
     expect(isDeniedElementForMode(writeBtn, "full", "/articles")).toBe(false);
     expect(isDeniedElementForMode({ tag: "input", type: "password" }, "full", "/articles")).toBe(true);
 
-    // /studio/write：编辑器正文与发布/保存按钮对所有角色（含站长）一律拒绝
-    expect(isDeniedElementForMode({ tag: "textarea", placeholder: "写作" }, "full", "/studio/write")).toBe(true);
-    expect(isDeniedElementForMode({ tag: "div", role: "textbox" }, "full", "/studio/write")).toBe(true);
-    expect(isDeniedElementForMode({ tag: "div", inEditor: true }, "full", "/studio/write")).toBe(true);
-    expect(isDeniedElementForMode({ tag: "button", text: "发布" }, "full", "/studio/write")).toBe(true);
+    // /studio/write：已放开站长编辑与发布（发布/保存由后端确认槽把关），普通用户仍拒绝发布按钮
+    expect(isDeniedElementForMode({ tag: "textarea", placeholder: "写作" }, "full", "/studio/write")).toBe(false);
+    expect(isDeniedElementForMode({ tag: "div", role: "textbox" }, "full", "/studio/write")).toBe(false);
+    expect(isDeniedElementForMode({ tag: "div", inEditor: true }, "full", "/studio/write")).toBe(false);
+    expect(isDeniedElementForMode({ tag: "button", text: "发布" }, "full", "/studio/write")).toBe(false);
+    expect(isDeniedElementForMode({ tag: "button", text: "发布" }, "readonly", "/studio/write")).toBe(true);
     expect(isDeniedElementForMode({ tag: "button", text: "目录" }, "full", "/studio/write")).toBe(false);
   });
 

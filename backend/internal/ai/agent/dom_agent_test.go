@@ -59,8 +59,7 @@ func TestValidateDOMSnapshotAndForbiddenRoutes(t *testing.T) {
 	forbidden := []string{
 		"/studio/settings",
 		"/studio/settings/security",
-		"/studio/profile",
-		"/studio/recent-logins",
+		"/studio/settings?section=profile",
 		"/admin",
 		"/admin/site/ai/agent",
 		"/api/users/detail",
@@ -78,6 +77,20 @@ func TestValidateDOMSnapshotAndForbiddenRoutes(t *testing.T) {
 		})
 		if !apperr.IsCode(err, apperr.CodeAIDOMForbiddenRoute) {
 			t.Fatalf("禁区路由 %q 期望 CodeAIDOMForbiddenRoute，得到 %v", u, err)
+		}
+	}
+
+	// 我的文章（/studio/profile）、登录设备（/studio/recent-logins）、写作页与个人主页均已放开，仅锁个人资料/账号设置与后台。
+	allowedRoutes := []string{
+		"/studio/profile",
+		"/studio/recent-logins",
+		"/studio/write",
+		"/studio/dashboard",
+		"/users/1001",
+	}
+	for _, u := range allowedRoutes {
+		if agent.IsForbiddenDOMRoute(u) {
+			t.Fatalf("应放行非个人资料修改路由 %q", u)
 		}
 	}
 
@@ -161,7 +174,7 @@ func TestDOMClickAndInputPolicyGuardrails(t *testing.T) {
 		t.Fatalf("站长点击语义不明按钮必须强制确认卡，得到 %+v", evAmbig)
 	}
 
-	// 3. 输入框护栏：禁止密码框，放行搜索框；写作页禁止 textarea 正文输入
+	// 3. 输入框护栏：禁止密码框，放行搜索框；写作页放开正文输入且发布按钮走确认卡（普通用户仍拒绝发布）
 	if ev := agent.EvaluateDOMInputPolicy(agent.DOMAgentModeFull, snap, 4, "secret"); ev.Decision != agent.DOMDecisionDeny {
 		t.Fatalf("密码框必须禁止 dom_input，得到 %+v", ev)
 	}
@@ -176,11 +189,14 @@ func TestDOMClickAndInputPolicyGuardrails(t *testing.T) {
 			{Index: 1, Tag: "button", Text: "发布"},
 		},
 	}
-	if ev := agent.EvaluateDOMInputPolicy(agent.DOMAgentModeFull, writeSnap, 0, "覆盖正文"); ev.Decision != agent.DOMDecisionDeny {
-		t.Fatalf("写作页正文 textarea 必须拒绝 dom_input，得到 %+v", ev)
+	if ev := agent.EvaluateDOMInputPolicy(agent.DOMAgentModeFull, writeSnap, 0, "补充正文段落"); ev.Decision != agent.DOMDecisionAuto {
+		t.Fatalf("站长在写作页输入正文应放行，得到 %+v", ev)
 	}
-	if ev := agent.EvaluateDOMClickPolicy(agent.DOMAgentModeFull, writeSnap, 1); ev.Decision != agent.DOMDecisionDeny {
-		t.Fatalf("写作页发布按钮必须拒绝通用 dom_click，得到 %+v", ev)
+	if ev := agent.EvaluateDOMClickPolicy(agent.DOMAgentModeFull, writeSnap, 1); ev.Decision != agent.DOMDecisionConfirm {
+		t.Fatalf("站长在写作页点击发布按钮应弹出确认卡而非硬拒绝，得到 %+v", ev)
+	}
+	if ev := agent.EvaluateDOMClickPolicy(agent.DOMAgentModeReadOnly, writeSnap, 1); ev.Decision != agent.DOMDecisionDeny {
+		t.Fatalf("普通用户点击写作页发布按钮仍应拒绝，得到 %+v", ev)
 	}
 }
 

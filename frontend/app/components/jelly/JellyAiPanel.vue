@@ -100,7 +100,7 @@ const domTierLabel = computed(() => {
 
 const domPermissionDescription = computed(() => {
   if (isForbiddenDomPage.value) {
-    return "当前页面属于账号或管理敏感区，已自动禁用页面操控。";
+    return "当前页面涉及个人资料或账号敏感设置，已自动禁用页面操控。";
   }
   if (domAgentMode.value === "readonly") {
     return "开启后仅用虚拟指针做浏览、滚动与筛选，写/删除按钮已物理屏蔽。";

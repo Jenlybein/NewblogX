@@ -7,7 +7,7 @@
 > - 新增只读工具、前端白名单动作、DOM 操控规则、业务场景或模型档位时，对照命名与安全底线；
 > - 排查跨页断流、虚拟指针层级、KV Cache 命中率、并发锁或后台日志链路时。
 >
-> **前置基础与权威决策**：底层 8 家模型接入、Token 审计与三层基础开关见 [`ai-integration.md`](./ai-integration.md)；架构取舍记录在 [ADR-0038](../adr/0038-ai-agent-multi-model-routing-and-resumable-runs.md)（并同步修订 [ADR-0010](../adr/0010-jelly-replaces-traditional-ai-entry.md)、[ADR-0028](../adr/0028-ai-daily-quota.md)、[ADR-0029](../adr/0029-admin-nav-three-levels-and-site-split.md)、[ADR-0037](../adr/0037-publish-chain-gates-and-serial-filtering.md)），全模块严格遵守**零 DDL**（[GLOSSARY.md](../../GLOSSARY.md)）、**单组件后台子页**与 **`archcheck`** 约束。
+> **前置基础与权威决策**：底层 8 家模型接入、Token 审计与三层基础开关见 [`ai-integration.md`](./ai-integration.md)；架构取舍记录在 [ADR-0038](../adr/0038-ai-agent-multi-model-routing-and-resumable-runs.md)（并关联 [ADR-0028](../adr/0028-ai-daily-quota.md)、[ADR-0029](../adr/0029-admin-nav-three-levels-and-site-split.md)、[ADR-0037](../adr/0037-publish-chain-gates-and-serial-filtering.md)），全模块严格遵守**零 DDL**（[GLOSSARY.md](../../GLOSSARY.md)）、**单组件后台子页**与 **`archcheck`** 约束。
 
 ---
 

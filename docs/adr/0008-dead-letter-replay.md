@@ -1,7 +1,7 @@
-# ADR-0008：死信重投（DLQ Replay）——让"同步失败"有闭环
+# ADR-0008：文章搜索投影唯一路径、软删语义与死信重投（DLQ Replay）
 
 - 状态：已交付
-- 日期：2026-10（v1 归档期）
+- 日期：2026-10（v1 归档期；已合并原 ADR-0009 文章搜索投影决策）
 - 来源：v1 归档期决策
 
 ## 背景与问题
@@ -45,7 +45,16 @@ pending ──重投失败──> pending（retry_count+1、error_code/error_msg
 | `image_ref_river` · 删除 | `{owner_id, ref_type}` | 直接重新清理该对象的图片引用（payload 自洽） | ✅ |
 | `image_ref_river` · 新增/更新 | `{table,row}` / `{table,before,after}` | `row` 是 `[]any`，JSON 往返后数字变 float64、时间变字符串，重建行快照会**静默算错**候选图 | ❌ 返回 `unsupported` + "重新保存该业务对象" |
 
-**`es_projection` 的 payload 必须带 `ids`。** 没有主键就只能全量重建索引（几分钟、期间新旧文档混杂）；带上主键后，重投是"重算这几篇"而不是"重建全库"。（历史 stream `es_river` 的 payload 是完整 ES bulk body，可原样重发，但该路径已随 [ADR-0009](./0009-es-sync-article-projection-only.md) 删除；死信页保留该 stream 名仅为历史记录可读。）
+**`es_projection` 的 payload 必须带 `ids`。** 没有主键就只能全量重建索引；带上主键后，重投是"重算这几篇"而不是"重建全库"。
+
+### 6. ES 同步只留文章搜索投影与软删三层语义
+
+删除旧的「配置驱动通用规则（`river.rule` / `es_river`）」路径，ES 同步只保留文章搜索投影一条代码路径（固定 6 张源表，保留 `master` 位点与 canal dump 用于全量初始化）。
+
+文章软删在 MySQL 里是 `deleted_at` 的 UPDATE，索引删除由三层共同保证：
+1. **发件箱订阅者**：`article.deleted` 触发 `articlesync.DeleteESDocs` 按 `_id` 幂等删除（404 视为成功），失败走重试 / 死信；
+2. **增量软删分支**：`articlesync` 检测 `deleted_at` 变更（空→时间发 delete，时间→空重建文档）；
+3. **读侧标记兜底**：ES 文档带 `is_deleted` 布尔标记（`articlesync.SoftDeleteMarkerField`），读侧所有列表查询统一过滤 `is_deleted=false`。
 
 ### 3. "不支持"与"失败"必须是两种结果
 
@@ -95,10 +104,10 @@ pending ──重投失败──> pending（retry_count+1、error_code/error_msg
 ## 当前生效约束
 
 1. 零 DDL：只用 `cdc_dead_letter` 已有列（`status` / `retry_count` / `error_*` / `updated_at`）；
-2. 新增契约接口的响应必须用 `kernel.Envelope[ListData[T]]`（后端注解引用真实 DTO）；
-3. `TestContractMatchesRoutes` 会自动要求这 3 个新接口在路由表里存在；
-4. 新增 stream 时，执行器必须显式返回 `ErrUnsupported` 而不是默认"支持"；
-5. 重投执行器必须幂等（这是不引入 `replaying` 中间态的前提，破坏幂等必须先补中间态）。
+2. 新增契约接口的响应必须用 `kernel.Envelope[ListData[T]]`，且经 `TestContractMatchesRoutes` 对账；
+3. 新增 stream 时，执行器必须显式返回 `ErrUnsupported` 而不是默认"支持"；重投执行器必须幂等（不引入 `replaying` 中间态的前提）；
+4. ES 同步**只有文章搜索投影一条路径**，表清单单一来源为 `article_search_projection.go`，禁止恢复配置驱动通用同步；重试若需加强加在 `articlesync` 批量写里；
+5. 软删的索引删除语义必须三层齐备（发件箱订阅者 / 增量 `deleted_at` 分支 / `is_deleted` 标记兜底），读侧所有 ES 列表查询必须过滤 `is_deleted=false`；历史数据补齐用 `./server -es -s article-sync`。
 
 ## 相关代码与文档
 

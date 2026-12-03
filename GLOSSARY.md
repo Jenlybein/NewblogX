@@ -2,7 +2,7 @@
 
 本文件是本仓库**术语的单一权威**：文档、代码注释、评审意见与 engineering skills 都使用这里的写法，不要漂移到同义词（尤其是各词条 `_Avoid_` 里列的旧名）。
 
-词条只回答"这个概念是什么、代码里在哪"。查"为什么这么设计、否掉了什么、代价是什么"去 `docs/adr/`（ADR-0001 起，一条决策一个文件；编号连续，历史旧稿查 git），不在这里。
+词条只回答"这个概念是什么、代码里在哪"。查"为什么这么设计、否掉了什么、代价是什么"去 [`docs/adr/`](./docs/adr/README.md)（现行 26 条决策，历史旧稿查 git），不在这里。
 
 ---
 
@@ -182,7 +182,7 @@ river 记录在 `/app/var/master.yaml` 的 binlog 进度；删了会从头重扫
 **投影（projection）**：
 把 binlog 行按主键回库重读、重算成 ES 文档或引用记录的动作（不是"把这一行复制过去"）。
 位置：`internal/platform/cdc/river/article_search_projection.go`、`projection_replay.go`。
-_Avoid_: 配置驱动的"通用规则同步"（ADR-0009 已删除；新增一张表要走三步代码登记）。
+_Avoid_: 配置驱动的"通用规则同步"（已随 [ADR-0008](./docs/adr/0008-dead-letter-replay.md) 删除；新增一张表要走三步代码登记）。
 
 **outbox 中继（outboxrelay）**：
 扫描 outbox 表把领域事件投递给消费方，失败按退避重试、耗尽后落死信。
@@ -422,7 +422,7 @@ _Avoid_: 让前端读 `.env`（不读；且每份 env 只能写本应用前缀�
 
 **Jelly（捏捏）**：
 读者站右下角常驻的果冻方块软体角色，同时是读者站 **AI 的唯一对话入口**：挂载在根壳层 `frontend/app/app.vue`（覆盖含 `/studio/**` 在内的全部读者站页面，跳页不销毁面板；管理后台没有它）。点它打开从角色生长出来的非遮罩软面板，接入全站智能体运行态三接口（支持阅读页上下文伴读、多标签页实时同步、5 分钟断点续传与白名单前端动作）；关闭或收起面板不中断后台生成，仅显式点击「停止生成」触发取消。位置**纯 CSS 固定右下角、不可拖拽**（`position: fixed` + `right`/`bottom` 吃安全区，不持久化坐标），也能**收进窗口右边缘**：收起后只留贴右边缘**垂直中部**的薄玻璃把手（可见 16px、命中区 ≥44×44、`z-index: 50`），收起状态存 `jelly:drawer-collapsed`（脏值 / 读不到存储时一律按展开）。
-位置：根壳层 `frontend/app/app.vue`、组件 `frontend/app/components/jelly/{JellyLauncher,JellyAiPanel}.vue`、状态与同步 `frontend/app/composables/{useJellyAssistant,useJellyPanel,useJellyReaderContext,useJellyActions}.ts` 与 `frontend/app/utils/jellyChatSync.ts`（六态 `idle` / `hover` / `press` / `open` / `collapsed` / `disabled`）。取舍见 [ADR-0010](./docs/adr/0010-jelly-replaces-traditional-ai-entry.md) 与 [ADR-0038](./docs/adr/0038-ai-agent-multi-model-routing-and-resumable-runs.md)。
+位置：根壳层 `frontend/app/app.vue`、组件 `frontend/app/components/jelly/{JellyLauncher,JellyAiPanel}.vue`、状态与同步 `frontend/app/composables/{useJellyAssistant,useJellyPanel,useJellyReaderContext,useJellyActions}.ts` 与 `frontend/app/utils/jellyChatSync.ts`（六态 `idle` / `hover` / `press` / `open` / `collapsed` / `disabled`）。取舍见 [ADR-0038](./docs/adr/0038-ai-agent-multi-model-routing-and-resumable-runs.md)。
 _Avoid_: 叫它"AI 对话框""聊天机器人"（它是入口角色，不是对话组件）；旧入口"首页右栏 AI 卡片 + 居中模态框"也不指代它；说「创作区 `/studio/**` 隐藏捏捏」或「关面板就中断生成」（均已升级）。
 
 **JellyBin（果冻盒）**：
@@ -480,7 +480,7 @@ _Avoid_: 在组件里写 `rounded-[18px]` 一类裸圆角字面量。
 _Avoid_: 叫它"首屏卡片 / hero 卡片"（卡片形态已废）；把它当成可复用的版式模板（只允许出现在首页首屏）；用「线条场」指代已删除的那 15 条横条（它是历史实现，不是版式元素）。
 
 **首屏指针尾迹（home pointer trail）**：
-首屏深墨背景板上跟随指针的纯装饰图层，有两个样式：**像素尾迹**（默认）与**指针墨流**（`deco.home_trail = smoke`）。两者共用同一个图层位，都不吃点击、不进 Tab 序列；`prefers-reduced-motion` 下都不启动。取舍见 [ADR-0031](./docs/adr/0031-home-trail-pixel-smoke-switch.md)。
+首屏深墨背景板上跟随指针的纯装饰图层，有两个样式：**像素尾迹**（默认）与**指针墨流**（`deco.home_trail = smoke`）。两者共用同一个图层位，都不吃点击、不进 Tab 序列；`prefers-reduced-motion` 下都不启动。取舍见 [ADR-0014](./docs/adr/0014-deco-segment-and-cursor-charm.md)。
 _Avoid_: 把"尾迹"当成一个具体实现（它现在是可切换的样式；别再说"首屏只可能是墨流"）。
 
 **像素尾迹（pixel trail）**：
@@ -499,8 +499,8 @@ _Avoid_: 叫它"粒子 / 鼠标拖尾"（它是稳定流体模拟，不是一串
 _Avoid_: 叫它"横幅图 / banner 海报"（它是首屏面板里的封面图，不是通用横幅）；再说"重新取景 / 调焦点 / 改缩放"（取景体系已退场，改构图只能重选原图重新定形）。
 
 **头像定形（avatar squaring）**：
-个人头像在**上传到服务器之前**于客户端完成的文件级改动：把任意比例的图片**裁成 1:1 并降采样到固定边长（256）**，产出的是一张新 PNG，原图不上传、不入库。它改动的是**图片文件本身**；封面定形同理——轮播 / 文章 / 合集 / 项目封面也在上传前按 16:9 裁切并降采样（见 [ADR-0013](./docs/adr/0013-banner-framing-as-parameters.md)），两者是并列且互不包含的两个概念，都不再有"参数 + 渲染层复现"的中间态。**裁剪区域怎么来**：与目标比例相差 ≤1% 时自动居中裁；不合规时弹出**裁剪窗**由作者自己选区域（拖动 + 1–3× 缩放，确认后把结果烤进新文件，取消即中止本次上传），两条路径的产物都是新文件，任何裁剪参数都不入库。
-位置：`frontend/app/components/studio/SettingsProfileSection.vue` 的头像上传入口与其客户端处理工具；封面对应在创作页 / 后台媒体运营 / 合集 / 项目的封面上传处；裁剪窗与定形工具由两端逐字节同源的 `imageShaping` 家族提供。取舍见 [ADR-0013](./docs/adr/0013-banner-framing-as-parameters.md)（封面上传前定形）。
+个人头像在**上传到服务器之前**于客户端完成的文件级改动：把任意比例的图片**裁成 1:1 并降采样到固定边长（256）**，产出的是一张新 PNG，原图不上传、不入库。它改动的是**图片文件本身**；封面定形同理——轮播 / 文章 / 合集 / 项目封面也在上传前按 16:9 裁切并降采样（见 [ADR-0034](./docs/adr/0034-image-display-styles-and-audit-gate.md)），两者是并列且互不包含的两个概念，都不再有"参数 + 渲染层复现"的中间态。**裁剪区域怎么来**：与目标比例相差 ≤1% 时自动居中裁；不合规时弹出**裁剪窗**由作者自己选区域（拖动 + 1–3× 缩放，确认后把结果烤进新文件，取消即中止本次上传），两条路径的产物都是新文件，任何裁剪参数都不入库。
+位置：`frontend/app/components/studio/SettingsProfileSection.vue` 的头像上传入口与其客户端处理工具；封面对应在创作页 / 后台媒体运营 / 合集 / 项目的封面上传处；裁剪窗与定形工具由两端逐字节同源的 `imageShaping` 家族提供。取舍见 [ADR-0034](./docs/adr/0034-image-display-styles-and-audit-gate.md)。
 _Avoid_: 叫它「取景」「crop」（取景体系已删除）；说成"改已有头像文件"（每次上传产生的是新文件）；把它当成服务端或存储侧裁切——裁剪窗只在浏览器里、上传前出现。
 
 **品牌资产例外（brand asset exception）**：
@@ -530,7 +530,7 @@ _Avoid_: 叫「颈部」——参考组件里那条「凹曲连接面 + 渐变�
 _Avoid_: 在组件里写 `{ type: "spring", stiffness: 200 }`；把弹簧当成"档位 C 的替代"。
 
 > 说明：本节新增词条（中性石墨阶、功能蓝、液态玻璃层、圆角阶梯、品牌资产例外、动效档位）出自 [ADR-0011](./docs/adr/0011-neutral-glass-visual-system.md)。该 ADR 已**交付**，上述词条描述的都是当前生效的实现口径；「语义色 token」词条中两端逐字节同源的约定已由 `scripts/check-token-parity.mjs` 保证，两份 `tokens.css` 现逐字节一致。
-> 「轮播封面 / 头像定形」两个词条源自封面与头像的上传前定形：封面口径见 [ADR-0013](./docs/adr/0013-banner-framing-as-parameters.md)（已交付）；词条只定义概念，取舍（为什么改成上传前定形、为什么不存参数、历史封面为什么不迁移）见该 ADR。旧的「取景 / 焦点 / 缩放」三条词条已随取景体系退场删除；`crop` 契约字段、`banner.crop_invalid` 错误码与通用取景表在代码、契约与建表脚本中均不存在。
+> 「轮播封面 / 头像定形」两个词条源自封面与头像的上传前定形：封面口径见 [ADR-0034](./docs/adr/0034-image-display-styles-and-audit-gate.md)（已交付）；旧的取景体系（`crop` 字段、通用取景表）已彻底下线。
 
 ---
 
@@ -747,12 +747,12 @@ _Avoid_: 把「投稿」与「发布」「存草稿」混用；说"每天能发 
 ② 从已有评分结果派生的风险标签（低分 / 维度塌陷 / 篇幅异常），**纯函数、不落库**；
 ③ 模型合规判定，花钱、有延迟，结论落一条「风险记录」。
 ①② 仍合并成一次**提交时的同步扫描**，但①只剩评分派生标签：命中 `medium` 及以上（低分）即直接拒（`REJECTED`，不给改，留 `risk_check` 复盘任务）；`none` / `low` 立刻以「已发布 + `pending_review`」落库，作者拿到「已发布」回执，只有第③层判 `clean` 才转 `visible`。③ 判 `suspect` / `violation` 但风险不足门槛、或重试一次仍失败，改回 `EXAMINING` 并建人工任务。站点「文章免审核」开启时仍是全部直接真发布。
-位置：第③层与风险记录见 [ADR-0024](./docs/adr/0024-risk-models.md)，自动拒落点见 [ADR-0025](./docs/adr/0025-risk-gated-publish.md)；词面退场见 [ADR-0032](./docs/adr/0032-content-filter.md)；同步扫描见 `internal/article/app/submit_risk.go`、`submit_outcome.go`。
+位置：第③层合规判定、风险记录与风险分流见 [ADR-0037](./docs/adr/0037-publish-chain-gates-and-serial-filtering.md)；内容过滤见 [ADR-0032](./docs/adr/0032-content-filter.md)；同步扫描见 `internal/article/app/submit_risk.go`、`submit_outcome.go`。
 易混：它不是「内容过滤」——机审判「能不能发」，过滤改「文本长什么样」，两件事互不替代；② 也不是「再评一次分」（复用已有分数，零新增调用）；同步扫描与审核列表标红用的是同一份 `moderation.Evaluate`，口径不会漂移。
 _Avoid_: 说「三层机审」还含词表那一层（那一层已退场）；把机审说成「三次 AI 调用」；说「标红只是给管理员看」（`medium` 及以上直接拒）；把风险标签当成文章的字段。
 **待可见（pending review visibility）**：
 `visibility_status` 的一个系统取值（不是新状态、不是新列，零 DDL 边界内）：文章状态已是 `StatusPublished`，作者立刻拿到"已发布"回执，但匿名访客与其他读者读不到——公开读面只认 `published + visible`。只有模型合规判定通过才转 `visible`；判存疑 / 判定失败则改回 `EXAMINING` 交人工。作者本人与管理员的既有可见性豁免不受影响。作者不能通过"改可见性"接口自己提前放行，管理员也不能手工 show 掉它（要放行只能走审核通过）。
-位置：`internal/article/domain/status.go` 的 `VisibilityPendingReview`、`internal/article/domain/rule.go` 的 `CanSetVisibility`、[ADR-0025](./docs/adr/0025-risk-gated-publish.md)。
+位置：`internal/article/domain/status.go` 的 `VisibilityPendingReview`、`internal/article/domain/rule.go` 的 `CanSetVisibility`、[ADR-0037](./docs/adr/0037-publish-chain-gates-and-serial-filtering.md)。
 易混：它不是「审核中」（状态仍是已发布，只是对读者隐藏），也不是「用户主动隐藏」（那是 `user_hidden`，作者随时可改）。
 _Avoid_: 说"已发布就一定公开可见"；把它当成第五个文章状态。
 
@@ -875,7 +875,7 @@ _Avoid_: 说「风险记录」时指它（会与模型合规结论混淆）；�
 _Avoid_: 把禁言做成永久（它有到期时间）；说「禁言 = 登不上」。
 **风险记录（risk record）**：
 一篇文章**最近一次**模型合规判定的结论：结论档（干净 / 存疑 / 违规）、风险级别、命中的类别与依据、判定时的策略版本与模型名。它只存"当前结论"，不存历史；审核列表的红点从它读，文章表与审核任务表**都不加列**（零 DDL 硬约束）。
-位置：概念见 发布治理设计评审 §四；决定见 [ADR-0024](./docs/adr/0024-risk-models.md)；自动拒与落点见 [ADR-0025](./docs/adr/0025-risk-gated-publish.md)。
+位置：决定与分流见 [ADR-0037](./docs/adr/0037-publish-chain-gates-and-serial-filtering.md)。
 易混：它不是「评分记录」——评分判"写得好不好"，风险记录判"能不能发"；两者可以互相矛盾（评分 82 但命中违规），矛盾时以风险结论为准。
 _Avoid_: 把它当成文章的 `risk_level` 列；把它的历史价值当成已实现（刻意不存历史）。
 
@@ -920,7 +920,7 @@ _Avoid_: 把样式当成"生成新文件"（它只是 URL 后缀）；上传时�
 
 **图片定形（image framing）**：
 上传前在浏览器里把图裁成目标比例并降采样（头像 1:1 → 256×256，封面 16:9），**只上传定形后的新文件**，原图不入库；比例不合规时弹裁剪窗由作者自选露出区域，不存任何取景参数。
-位置：`frontend/app/utils/imageShaping.ts` + `frontend/app/composables/useImageCropUpload.ts`（以及后台逐字节同源副本）；决策见 [ADR-0013](./docs/adr/0013-banner-framing-as-parameters.md)。
+位置：`frontend/app/utils/imageShaping.ts` + `frontend/app/composables/useImageCropUpload.ts`（以及后台逐字节同源副本）；决策见 [ADR-0034](./docs/adr/0034-image-display-styles-and-audit-gate.md)。
 _Avoid_: 说"裁剪参数存库里"（不存；读侧固定居中）；把原图也传上去事后裁。
 
 ---
@@ -960,34 +960,28 @@ _Avoid_: 再把「邮件」「短信」挂回站点配置的原位置（唯一�
 _Avoid_: 往里加"通道有没有配好""限流阈值""密钥掩码"（能力面一旦承载信息就变成泄漏面）；让读者站为了画验证码去读 `mail` / `sms` / `captcha` 段。
 
 **发布判定（publish judge）**：
-把文章推向"对读者可见"的那道**唯一**关口：评分 → 质量闸门 → 合规判定，按这个顺序在**一处**跑完，前一步没有结论就轮不到下一步。因此任何"把文章推向可见"的新逻辑都必须加进它内部，不能另起一个订阅者——否则"先闸门后放行"就只有约定、没有保障。
-位置：`backend/internal/article/app/publish_judge.go`（`Service.JudgePendingPublish` 与未导出协作者 `publishJudge`）、`backend/app/publish_judge.go`（合成根里的 outbox 薄适配器）；相邻概念见十二、的「发布质量闸门」「机审」「待可见」；决定见 [ADR-0030](./docs/adr/0030-async-quality-gate.md) 与 [ADR-0023](./docs/adr/0023-quality-gate.md)。
-易混：它不是「发布质量闸门」（闸门只是其中一步，评分与合规判定不归闸门管）；也不是"提交时的同步扫描"（那判断文章一开始该进队列还是直接拒）。
-_Avoid_: 把它叫「质量闸门」或「合规判定」；说"闸门过了就会自动可见"（还差合规判定）；用"订阅者注册顺序"解释它的顺序（顺序必须是代码事实，不能只是注释里的承诺）。
+把文章推向"对读者可见"的那道**唯一**关口：评分 → 质量闸门 → AI 合规判定，按串行短路顺序在**一处**跑完，前一步不通过就短路后续模型调用。任何把文章推向可见的新逻辑都必须加进它内部。
+位置：`backend/internal/article/app/publish_judge.go`（`Service.JudgePendingPublish` 与未导出协作者 `publishJudge`）、`backend/app/publish_judge.go`；决定见 [ADR-0023](./docs/adr/0023-quality-gate.md) 与 [ADR-0037](./docs/adr/0037-publish-chain-gates-and-serial-filtering.md)。
+易混：它不是「发布质量闸门」（闸门只是其中一步）；也不是提交时的同步扫描。
+_Avoid_: 把它叫「质量闸门」或「合规判定」；用"订阅者注册顺序"解释它的顺序。
 
 **文章审核设置（article review settings）**：
-「站点配置 → 内容修改与发布」下的第四页（`/site/article-review`，2026-11-27 从「文章发布」拆出、并放进内容组 —— 审核规则与"改词表 / 定发布线"是同一条内容生产链上的第三步），**文章侧**审核规则的唯一配置入口：**内容审核**（免审核开关）、**投稿配额**（一天能交几篇）、**发布质量闸门**（及格线 / 灰带 / 档界，木桶判定）、**质量达标自动放行**（下一条）。命中词的自动处置（下下条）住在 `content_filter` 段，因此跟着**关键词过滤页**的设置面板走，不在这页 —— 一个页面只碰一个配置段，避免"改完这页却要存那段"。它写的是 `site.article` 块，与「文章发布」**共用一个配置段**，所以保存走**字段级补丁**：两页各自只覆盖自己声明的字段。
-位置：`frontend_admin/app/components/settings/SettingsArticleReview.vue`；路由 `/site/article-review`（**路由前缀仍是 `/site`**：它编辑的是 `site.article` 块，而菜单归属回答的是"谁在用这一页"，两件事分开）；`site.article` 的字段归属与读写会话见 `utils/runtimeConfigOwnership.ts`（`RUNTIME_CONFIG_SLICES`）与 `composables/useRuntimeSectionEditor.ts`；决定见 [ADR-0029](./docs/adr/0029-admin-nav-three-levels-and-site-split.md)（第二版）与 [ADR-0023](./docs/adr/0023-quality-gate.md)。
-易混：与「文章审核」（`/review/article`）不是一件事——那一页是**队列**（这一篇批不批），这一页是**规则**（要不要审、审多严）。
-_Avoid_: 把两页都叫「文章审核」；在「文章发布」页再放一份免审核开关（双入口必然漂移）；直接整段 PUT（会把兄弟页的字段写回旧值）。
-
-**质量达标自动放行（quality auto release）**：
-`site.article.quality_auto_release` 开关（默认关）。开启后，**发布判定**里质量闸门判定通过就不再等第③层 AI 合规判定，直接转 visible。它跳过的是"等 AI 判定"这一步，**不是**"判定失败也放行"：质量不达标（退回草稿）与拿不到分数（重试 → 3 次转人工）两条路径完全不受影响。代价：这类文章不留 AI 合规结论（审核页「合规」显示「未判定」），事后"AI 判违规自动撤下"的兜底对它不生效。
-位置：`backend/app/publish_judge.go` 的 `judgePublish`（`verdict.Passed` 之后、`deps.compliance` 之前那一个分支）；`conf.Site.Article.QualityAutoRelease`；决定见 [ADR-0030](./docs/adr/0030-async-quality-gate.md) 的补丁段。
-易混：与「免审核」不是一回事——免审核在**提交时**就直接 published+visible，连质量闸门都不走；自动放行是"走完质量闸门、跳过合规判定"。
-_Avoid_: 说它等于"AI 判定通过后免人工"（现状本来就是 AI clean 后自动可见）；把它当成"AI 不可用时的兜底"（AI 不可用走的是失败关闭）。
+「站点配置 → 内容修改与发布 → 文章审核设置」下的两个四级单组件子页：**审核规则**（`/site/article-review`，编辑 `site.article` 的免审核、投稿配额、评分总开关 `score_enabled`、发布质量闸门、AI 合规开关 `ai_compliance_enabled` 与 `ai_failure_action`）与**关键词命中处理**（`/site/article-review/keywords`，编辑 `content_filter.auto_dispose`）。两页共用聚合端点 `PUT /site/article-review`（`RuntimeConfigService.Mutate` 同事务原子落库，缺键保现值）。
+位置：`frontend_admin/app/components/settings/{SettingsArticleReview,SettingsHitDisposition}.vue`、`utils/runtimeConfigOwnership.ts`；决定见 [ADR-0029](./docs/adr/0029-admin-nav-three-levels-and-site-split.md) 与 [ADR-0037](./docs/adr/0037-publish-chain-gates-and-serial-filtering.md)。
+易混：与「文章审核」（`/review/article`）不同——后者是待审队列，这里是审核规则。
+_Avoid_: 把两页都叫「文章审核」；再提已删除的 `quality_auto_release` 开关（已由 `ai_compliance_enabled=false` 覆盖）。
 
 **命中词自动处置（auto dispose of filter hits）**：
-`content_filter.auto_dispose` 段里的两个动作：拦截档命中时"只打星（照常发布）/ 拒发"，观察档命中时目前只有"只打星"。默认两档都打星（与改造前逐字节一致）；`reject` 是显式 opt-in，且**只作用于文章标题 / 摘要 / 正文**（评论、昵称、私信、合集仍是打星）。拒发时文章**不落库**、不建审核任务、错误文案不含命中词，但**命中记录照旧写进关键词风险**（拒绝 ≠ 不记录）。
-位置：`conf.ContentFilter.AutoDispose`；引擎侧 `platform/contentfilter` 的 `Hit.Masked`（是否真被打星，白名单覆盖时为 false）→ `filter/app` 的 `BlockTierMasked` → `article/app` 的 create/update 一处拒绝（`article.content_blocked`）；后台在**关键词过滤页 → 保留期面板**里的「命中词自动处置」卡（它与 `content_filter` 段同源，跟着词表页走，不在「文章审核设置」页 —— 那页只写 `site.article` 块）；决定见 [ADR-0032](./docs/adr/0032-content-filter.md) 的补丁段。
-易混：与「发布判定」无关（那管质量与合规，这管文本里有没有不许出现的词）；与「关键词风险」的四个处置动作也不是同一层（那是**事后**对你记下的命中记录做处置，这是**落库前**的自动处置）。
-_Avoid_: 把它说成"命中即拒"的全站规则（只有文章面生效）；用白名单覆盖的命中触发拒发（白名单命中不算 block 命中）；在评论面上开这个开关（本期不做，误伤代价太高且没有改稿再投的退路）。
+`content_filter.auto_dispose` 定义发布链第①环的命中处置：拦截词 `block_action` 支持三档（`release` 打星照发 / `draft` 退草稿 / `reject` 落已拒绝），观察词 `watch_action` 支持两档（`release` / `draft`）；评论面收敛为二档（`release` 打星，其余一律拒收）；旧值 `mask` 读面自动映射为 `release`。非放行即短路后续质量评分与 AI 合规判定，命中记录照旧写入关键词风险。
+位置：`conf.ContentFilter.AutoDispose`、`internal/article/app/filter.go`（`dispositionAfterFilter`）、后台 `/site/article-review/keywords`；决定见 [ADR-0032](./docs/adr/0032-content-filter.md) 与 [ADR-0037](./docs/adr/0037-publish-chain-gates-and-serial-filtering.md)。
+易混：与「关键词风险」的事后四个处置动作不同，这里是落库前的自动处置。
+_Avoid_: 说成只有「打星 / 拒发」两档；用白名单覆盖的命中触发拒发或退草稿。
 
 **评论管理（comment moderation）**：
-后台「文章管理 → 评论管理」页（`/articles/comments`，2026-11-27），管理端处置读者站评论的入口：五维筛选（内容关键词 / 用户 ID 或昵称 / 文章 ID / 时间区间 / 状态）+ 单条与批量删除 + **禁言**与**封禁**发布人 + 查看文章。删除与作者在文章页点「删除」走**同一套**业务逻辑（级联同根回复、清点赞、扣文章评论数），不是另一条路径。**删除解决这一次，封禁解决这个人**：禁言只拦发布类动作（登录、浏览、点赞照旧），封禁是账号状态置封禁并吊销会话。读者站文章页也给了行内删除入口，可见性 = 管理员 / 评论作者 / 文章作者（`domain.CanDelete`）。
-位置：`frontend_admin/app/components/articles/CommentManager.vue`；后端 `GET /api/comments/admin/list`、`DELETE /api/comments/admin`、`POST /api/comments/admin/mute`、`POST /api/comments/admin/ban`（`internal/comment/{domain,app,adapter}` + `app/comment_wiring.go` 的账号处置桥接）；决定见 [ADR-0035](./docs/adr/0036-comment-moderation.md)。
-易混：与「关键词风险」不同（那管文本命中）；与「用户管理」的封禁入口是**同一个动作**（这里只是从评论场景直达，改了账号状态就等于那边改了）。
-_Avoid_: 把"删评论"当成"处理这个人"（删完还会继续刷，封/禁才治人）；在管理端另造一条绕过 `Service.Remove` 的删除路径（计数与级联会漂）；把「已删除」判据写成只看 `status`（软删只写 `deleted_at`，`status` 仍是 2）。
+后台「文章管理 → 评论管理」页（`/articles/comments`），管理端处置读者站评论的入口：五维筛选 + 单条/批量删除 + 禁言（1/7/30/永久 `MuteForever`）+ 封禁 + 查看文章。所有删除统一走 `comment/app.Service.Remove`（级联同根回复、清点赞、扣 `comment_count`）。读者站文章页对管理员 / 评论作者 / 文章作者提供行内删除。
+位置：`frontend_admin/app/components/articles/CommentManager.vue`、`/api/comments/admin/*`、`backend/app/comment_wiring.go`；决定见 [ADR-0032](./docs/adr/0032-content-filter.md)。
+易混：与「关键词风险」不同；与「用户管理」的封禁是同一个动作。
+_Avoid_: 另造绕过 `Service.Remove` 的删除路径；把「已删除」判据写成只看 `status`（软删只写 `deleted_at`）。
 
 **站点界面（site appearance）**：
 「站点配置」下的三级分组（2026-11-27），放"读者站长什么样"的两页：**装饰**（`/site/deco`）与**右栏卡片**（`/site/sidebar-cards`）。与「用户操作 / 验证码与通知」分开的理由是：那两组改的是"谁能做什么、消息怎么发"这类策略，这两页只影响外观，混在一起会让人以为它们也是开关。

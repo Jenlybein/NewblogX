@@ -24,29 +24,6 @@
   - 修改时减少历史遗留的不必要代码；没必要解耦的代码不强行解耦。
   - 以下接口可以加入（需判断还有哪些可以加入）：`BannerList`、标签列表。
 
-## 数据库与数据模型
-
-- setting 把 jwt 过期时间改回来。
-- ID 发放改为号段模式：先去数据库申请一段 ID（比如 100000 ~ 100999），然后这 1000 个 ID 在内存里自己发，发完再去数据库申请下一段。
-- 检查 redis 有没有持久化，避免数据回退。
-- User 表可以细化分表：
-  - `UserConfModel`、`UserStatModel` 不变。
-  - `UserAuthModel`：Password / Email / OpenID / TokenVersion / LastPasswordChangedAt。
-  - `UserModel`：Username / Status / Role / RegisterSource（还可以考虑怎么进一步分化）。
-  - `UserProfileModel`：IP / Addr / Nickname / Avatar / Abstract / gender / 签名。
-- 新增 `UserStatModel`：ViewCount / FansCount / FollowCount。
-  - FansCount / FollowCount：做同步事务更新冗余字段。
-  - ViewCount 大概方向：
-    - 统计逻辑：用户主页每 1 个独立访客访问 +1，同一人当日多次访问仅计 1 次，游客访问不统计。
-    - 去重方案：Redis HSETNX 记录 {访客ID:被访者ID}（具体 key 细节设置你来补充），整组 key 每日 0 点过期。
-    - 数据库：新增 `UserViewDailyModel`（Model、UserID、ViewerUserID、ViewDate），建立唯一索引。
-    - DB 更新方式：SQL 事务完成两个操作（原子插入日访问记录 + 更新总 ViewCount），无需提前查询。
-    - 执行流程：Redis 写入式判重 → 无重复则数据库 INSERT + UPDATE → DB 失败时回滚 Redis。
-    - 口径：「HSETNX 抢占式判重 + DB 事务两条 SQL + DB 唯一索引兜底 + 事务失败后最佳努力 HDEL 回滚 Redis」。
-  - 接口升级：`api/user_api/profile_api/user_base_info.go` 返回字段增加 ViewCount / FansCount / FollowCount / FavoritesVisibility / FollowVisibility / FansVisibility / HomeStyleID。
-- 校准系统：新增 cron 任务，定时校准冗余数据。平时校准不需要每天重算整个历史，只需获取今日有新插入的数据，然后做增量更新即可。
-- 项目的原子性问题需要解决：redis 先存，mysql 后事务存，然后再回来确定 redis 是否真的成功存。
-
 ## 登录、安全与限流
 
 - 可选用更新的交互式验证码：<http://gocaptcha.wencodes.com/guide/>
@@ -88,4 +65,10 @@
 - 站点配置修改的接口是否已经完善？
 - [P2] 写路径的副作用边界还不稳定，DB、缓存、消息仍然容易分叉。评论创建是典型例子：先写评论，再改审核状态，再起 goroutine 写站内消息，再回写 Redis 计数（`comment_create.go` line 72、line 85）；消息服务本身又直接用全局 DB 写表（`article_message.go` line 12）；文章删除虽然已经从 hook 迁出来了，但仍在事务体内直接改 Redis（`delete.go` line 18、line 84）。这类「主事务 + 最佳努力副作用」以后很适合收成显式领域服务 + post-commit / outbox。
 - [P2] 私信已改为双通道：HTTP 落库（`POST /chat/messages`，带幂等键）是唯一发送通道，WebSocket 只做"新消息 / 已读"通知；`internal/chat/adapter/http/handler.go` 的 WS 循环现在只剩鉴权、连接生命周期与下行通知，原 `chat_ws.go` 那个"鉴权回退 + 票据 + 收件人校验 + 限流 + 落库 + 在线路由"的超级处理器问题随拆分消失。**决策已记录在 [ADR-0018](./adr/0018-chat-dual-channel-http-write-ws-notify.md)**；river 跳过私信事件的判据已改为装配处显式传入的 `OutboxWiringOptions{DeliverChatPush}`，并有角色守卫测试（原先 `chatPushHub == nil` 的隐式耦合已消除）。发送侧准入已收成**私信发送资格**（一次判完、一律失败关闭，同一条私信 ADR）；WS ack/retry 仍是明确的非目标，不排期。
-- [已完成 / 不再排期] 取景参数体系与通用取景表已全量退场（#203 契约与索引、#205 文档与物理下线）：焦点 / 缩放、`crop` 契约字段与错误码、两端取景窗、`picture_crop_models` 及其监听、删除主体时的孤儿行清理均已删除；封面改为上传前按 16:9 定形（[ADR-0013](./adr/0013-banner-framing-as-parameters.md)）。旧封面不迁移，按居中兜底渲染。
+- [已完成 / 不再排期] 取景参数体系与通用取景表已全量退场（#203 契约与索引、#205 文档与物理下线）：焦点 / 缩放、`crop` 契约字段与错误码、两端取景窗、`picture_crop_models` 及其监听、删除主体时的孤儿行清理均已删除；封面改为上传前按 16:9 定形（[ADR-0034](./adr/0034-image-display-styles-and-audit-gate.md)）。旧封面不迁移，按居中兜底渲染。
+
+
+
+**受控 Research 的一点实事求是的余量观察**：    
+
+- `route=direct`（`model_calls == 2`）在 110 道可答题中仅触发 **3 次**（虽然 `rewrite_target` 的单题平均检索数已从 `3.72` 压降到 `2.48`，但多数单事实题仍走 2~3 要点 `parallel` 路径，所以 P50 延迟仍停在 ~~13s）。这是由该模型面对中文复合句式偏保守导致的；如果未来想把简单题 P50 压到 3~~5 秒，可以后续再考虑加前置轻量路由器或在提示词里加 2 组中文 `direct` 少样本示例。

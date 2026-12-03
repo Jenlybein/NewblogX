@@ -106,5 +106,4 @@ scripts/perf/
   fixture/              自检夹具
   probes/               收尾用的过渡/水合探针（默认不进 CI）
   test/                 自检用例（node --test）
-  baselines/            基线存档（report.json + report.md）
 ```

@@ -2,7 +2,7 @@
 
 - 状态：已交付
 - 日期：2026-12-01
-- 来源：后台信息架构重组（#481）、发布链路闸门拆分（#497 / ADR-0037）、AI 助手四子页聚合与 `ai.enable` 归位（#534 / #535 / #538 / ADR-0038）· 关联 [ADR-0020](./0020-config-section-registry-and-named-sections.md) · [ADR-0032](./0032-content-filter.md) · [ADR-0033](./0033-captcha-configurable-and-redis-store.md) · [ADR-0036](./0036-comment-moderation.md)
+- 来源：后台信息架构重组（#481）、发布链路闸门拆分（#497 / ADR-0037）、AI 助手四子页聚合与 `ai.enable` 归位（#534 / #535 / #538 / ADR-0038）· 关联 [ADR-0020](./0020-config-section-registry-and-named-sections.md) · [ADR-0032](./0032-content-filter.md) · [ADR-0033](./0033-captcha-configurable-and-redis-store.md)
 
 ## 背景与问题
 

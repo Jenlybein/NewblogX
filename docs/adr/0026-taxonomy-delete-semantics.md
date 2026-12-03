@@ -2,7 +2,7 @@
 
 - 状态：已交付
 - 日期：2026-11-09
-- 来源：用户 2026-11-09 的批量决策（[#319](https://github.com/Jenlybein/NewblogX/issues/319) Implementation Decisions）· 落地票 [#322](https://github.com/Jenlybein/NewblogX/issues/322) / [#325](https://github.com/Jenlybein/NewblogX/issues/325) · 关联 [ADR-0009](./0009-es-sync-article-projection-only.md)（分类置空经 CDC 自动重算搜索投影）· 术语见 [GLOSSARY · 标签 / 分类](../../GLOSSARY.md)
+- 来源：用户 2026-11-09 的批量决策（[#319](https://github.com/Jenlybein/NewblogX/issues/319) Implementation Decisions）· 落地票 [#322](https://github.com/Jenlybein/NewblogX/issues/322) / [#325](https://github.com/Jenlybein/NewblogX/issues/325) · 关联 [ADR-0008](./0008-dead-letter-replay.md)（分类置空经 CDC 自动重算搜索投影）· 术语见 [GLOSSARY · 标签 / 分类](../../GLOSSARY.md)
 
 ## 背景与问题
 

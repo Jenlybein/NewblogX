@@ -19,7 +19,7 @@
 skills/
 ├── README.md          # 本文件（不是 skill，加载器会跳过根下的普通文件）
 ├── jelly-voice/
-│   └── SKILL.md       # 读者站「捏捏」：口吻、称呼、禁用语
+│   └── SKILL.md       # 读者站「捏捏」智能体：口吻、称呼、禁用语与边界
 ├── moderation/
 │   └── SKILL.md       # 投稿机审：判定规则与注意事项
 └── scoring/

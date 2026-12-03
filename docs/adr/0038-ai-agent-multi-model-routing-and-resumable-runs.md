@@ -1,7 +1,7 @@
-# ADR-0038：AI 智能体三层模型路由、零向量 Graph 编排、白名单前端动作与 5 分钟断点续传
+# ADR-0038：捏捏（Jelly）常驻形态与 AI 智能体架构（模型路由、Graph 编排、前端动作与断点续传）
 
 - 状态：已交付
-- 日期：2026-12-01
+- 日期：2026-12-01（已合并原 ADR-0010 捏捏前端入口与 DOM 操控修订）
 - 来源：GitHub [#534](https://github.com/Jenlybein/NewblogX/issues/534)（父 Spec）及子票 [#535](https://github.com/Jenlybein/NewblogX/issues/535)–[#540](https://github.com/Jenlybein/NewblogX/issues/540)
 
 ## 背景与问题
@@ -90,12 +90,14 @@
 6. **KV Cache 前缀铁律**：静态 System 与工具定义清单（字典序）中严禁混入时间戳、随机数或用户私有标识，动态划词与本轮问题只能追加在消息末尾。
 7. **前端动作安全底线**：`navigate_page` 必须经前后端双重同源读者页路由白名单校验；第 3 档写操作（`like_article` / `bookmark_article` / `follow_author` / `create_draft_with_outline`）前后端双重强制 `confirm: true`，绝不自动执行；前端必须凭 `action_id` 幂等防重。
 8. **竞态门禁**：`myblogx/internal/ai/agent` 与 `myblogx/internal/ai/agent/tools` 必须保持登记在 `scripts/ci-race-packages.txt` 中。
+9. **捏捏（Jelly）唯一前端入口（原 ADR-0010 并入）**：读者站 AI 唯一入口为挂在根壳层 `frontend/app/app.vue`（`<ClientOnly>` 内、`<NuxtLayout>` 外）的捏捏（含 `/studio/**`，管理后台无捏捏），仅受 `ai.assistant_enabled` 控制显隐、`ai.enable` 控制睡着态；固定右下角不可拖拽，面板为非遮罩软面板（桌面右下角生长、移动底部抽屉），可收进右边缘中部薄玻璃把手（`jelly:drawer-collapsed`，命中区 ≥44×44）；六态优先级 `disabled > press > open > collapsed > hover > idle`；**关闭面板、收起把手、跳页或刷新均不得取消后台运行态**，仅显式点击「停止生成」才调用 `cancel`；全部动效尊重 `prefers-reduced-motion`。
+10. **受控页面 DOM 操控兜底**：`ai.agent.dom_agent_scope` 默认 `disabled`（`admin_only` 仅站长 `full`；`authenticated_users` 站长 `full`、普通用户 `readonly`、匿名 `none`）；前端按需懒加载 `@page-agent/page-controller` 并物理隔离禁区路由/敏感输入框/`[data-agent-deny]`；后端 `dom_policy.go` 基于最新 `snapshot_id` 验真，写操作/高危按钮对普通用户硬拒绝、对站长强制确认卡；DOM 工具单步串行、初始快照追加尾部保 KV Cache、独立并发子池与 `SceneAgentDOM` 日额度。
 
 ## 相关代码与文档
 
 - 路由与配置：[backend/conf/conf_ai.go](../../backend/conf/conf_ai.go) · [backend/internal/ai/routing.go](../../backend/internal/ai/routing.go) · [backend/internal/site/app/ai_routing.go](../../backend/internal/site/app/ai_routing.go) · [backend/internal/platform/llm/chat.go](../../backend/internal/platform/llm/chat.go) · [backend/internal/platform/llm/factory.go](../../backend/internal/platform/llm/factory.go)
 - 运行态与 Redis：[backend/internal/ai/agent/manager.go](../../backend/internal/ai/agent/manager.go) · [backend/internal/ai/agent/hub.go](../../backend/internal/ai/agent/hub.go) · [backend/internal/platform/redis/redis_ai_run/store.go](../../backend/internal/platform/redis/redis_ai_run/store.go) · [backend/internal/ai/adapter/http/agent.go](../../backend/internal/ai/adapter/http/agent.go) · [backend/internal/platform/http/router/ai_router.go](../../backend/internal/platform/http/router/ai_router.go)
 - Graph、工具、伴读与动作：[backend/internal/ai/agent/graph_runner.go](../../backend/internal/ai/agent/graph_runner.go) · [backend/internal/ai/agent/prompt_builder.go](../../backend/internal/ai/agent/prompt_builder.go) · [backend/internal/ai/agent/article_loader.go](../../backend/internal/ai/agent/article_loader.go) · [backend/internal/ai/agent/client_actions.go](../../backend/internal/ai/agent/client_actions.go) · [backend/internal/ai/agent/tools/toolkit.go](../../backend/internal/ai/agent/tools/toolkit.go) · [backend/internal/ai/agent/tools/cache.go](../../backend/internal/ai/agent/tools/cache.go)
-- 前端读者站：[frontend/app/app.vue](../../frontend/app/app.vue) · [frontend/app/composables/useJellyPanel.ts](../../frontend/app/composables/useJellyPanel.ts) · [frontend/app/composables/useJellyReaderContext.ts](../../frontend/app/composables/useJellyReaderContext.ts) · [frontend/app/composables/useJellyActions.ts](../../frontend/app/composables/useJellyActions.ts) · [frontend/app/utils/jellyChatSync.ts](../../frontend/app/utils/jellyChatSync.ts) · [frontend/app/components/jelly/JellyAiPanel.vue](../../frontend/app/components/jelly/JellyAiPanel.vue)
+- 前端读者站：[frontend/app/app.vue](../../frontend/app/app.vue) · [frontend/app/components/jelly/JellyLauncher.vue](../../frontend/app/components/jelly/JellyLauncher.vue) · [frontend/app/components/jelly/JellyAiPanel.vue](../../frontend/app/components/jelly/JellyAiPanel.vue) · [frontend/app/composables/useJellyAssistant.ts](../../frontend/app/composables/useJellyAssistant.ts) · [frontend/app/composables/useJellyPanel.ts](../../frontend/app/composables/useJellyPanel.ts) · [frontend/app/composables/useJellyReaderContext.ts](../../frontend/app/composables/useJellyReaderContext.ts) · [frontend/app/composables/useJellyActions.ts](../../frontend/app/composables/useJellyActions.ts) · [frontend/app/utils/jellyChatSync.ts](../../frontend/app/utils/jellyChatSync.ts)
 - 管理后台：[frontend_admin/app/utils/menu.ts](../../frontend_admin/app/utils/menu.ts) · [frontend_admin/app/utils/runtimeConfigOwnership.ts](../../frontend_admin/app/utils/runtimeConfigOwnership.ts) · [frontend_admin/app/pages/site/ai/](../../frontend_admin/app/pages/site/ai/)
-- 文档与关联 ADR：[AI 智能体设计方案](../architecture/ai-agent-design.md) · [AI 接入](../architecture/ai-integration.md) · [ADR-0010](./0010-jelly-replaces-traditional-ai-entry.md) · [ADR-0028](./0028-ai-daily-quota.md) · [ADR-0029](./0029-admin-nav-three-levels-and-site-split.md) · [GLOSSARY · AI](../../GLOSSARY.md)
+- 文档与关联 ADR：[AI 智能体设计方案](../architecture/ai-agent-design.md) · [AI 接入](../architecture/ai-integration.md) · [ADR-0028](./0028-ai-daily-quota.md) · [ADR-0029](./0029-admin-nav-three-levels-and-site-split.md) · [GLOSSARY · AI](../../GLOSSARY.md)

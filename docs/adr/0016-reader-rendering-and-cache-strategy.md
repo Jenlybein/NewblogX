@@ -102,7 +102,8 @@
 23. 验收指标：**切页内容可见 P95 < 300 ms、首屏内容可见 < 800 ms、首屏字体下载 < 100 KB**，由仓库内 Playwright 探测脚本按同口径测量（依赖单独声明、默认不进 CI）；分享卡片是硬需求，文章页 `og:*` 必须由服务端输出，微信/QQ 预览退化视为回归。
 24. 字体与渲染边界变更必须同步更新设计门禁：[fonts.test.ts](../../frontend/test/design/fonts.test.ts)（零 CJK `@font-face` + preload 字节 < 100 KB）、[tokens.test.ts](../../frontend/test/design/tokens.test.ts)、[foundation-tokens.test.ts](../../frontend/test/design/foundation-tokens.test.ts)、[readerTheme.test.ts](../../frontend/test/utils/readerTheme.test.ts)、[motion-foundation.test.ts](../../frontend/test/design/motion-foundation.test.ts) 断言 `var(--motion-fast)` 且不出现 `var(--motion-base)`；按现行口径改写而不是删除断言。
 25. 匿名 SSR 缓存门禁锁 TTL 30s、键不随请求身份变化、非白名单路由不进缓存（[ssr-anonymous-cache.test.ts](../../frontend/test/gates/ssr-anonymous-cache.test.ts)）与"SSR 输出不含用户态"（[ssr-anonymity.test.ts](../../frontend/test/gates/ssr-anonymity.test.ts)）。
-26. 不做：CDN / 边缘渲染、ISR 持久化、per-user 缓存键、跨进程缓存失效、点赞状态的服务端缓存、把收藏改成 toggle、把所有缓存合成一个统一模块、CDC 实时并账（非目标）、给既有表加列（零 DDL、本批无新表无 ALTER）。
+26. **文章正文内联 SVG 两层白名单（原 ADR-0017 并入）**：后端入库消毒（`backend/utils/markdown/md_safe_depends.go` bluemonday 策略）与前端渲染清洗（`useArticleMarkdown.ts` `html: true` + `sanitizeArticleHtml` DOMPurify，读者站与后台预览共用）**必须同时按同一份口径放行** SVG 绘图元素/属性与 `div/center/figure/figcaption` 排版标签，严禁放行 `script`、`foreignObject`、`animate*`、`on*` 事件属性与 `javascript:` 等非绘图协议；不迁移存量文章，不放行 SVG 文件上传。
+27. 不做：CDN / 边缘渲染、ISR 持久化、per-user 缓存键、跨进程缓存失效、点赞状态的服务端缓存、把收藏改成 toggle、把所有缓存合成一个统一模块、CDC 实时并账（非目标）、给既有表加列（零 DDL、本批无新表无 ALTER）。
 
 ## 相关代码与文档
 

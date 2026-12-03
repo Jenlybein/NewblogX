@@ -1,9 +1,9 @@
-# ADR-0034：图片展示样式与审核闸门
+# ADR-0034：图片上传前定形、展示样式与审核闸门
 
-- 状态：已接受
-- 日期：2026-11-27
-- 来源：图片样式派发与内容审核闭环（票 409–417）· 关联 [ADR-0013](./0013-banner-framing-as-parameters.md)（上传前定形，本 ADR 沿用其"只上传定形后的新文件"）· 违规计分账本在 `moderation` 模块，本 ADR 只决定"什么时候记"
-- 术语：[GLOSSARY · 图片与审核](../../GLOSSARY.md)
+- 状态：已交付
+- 日期：2026-11-27（已合并原 ADR-0013 封面上传前定形决策）
+- 来源：封面定形（#200/#203/#204）· 图片样式派发与内容审核闭环（#409–#417）
+- 术语：[GLOSSARY · 图片与审核 / 头像定形](../../GLOSSARY.md)
 
 ## 背景与问题
 
@@ -57,6 +57,7 @@
 
 ## 当前生效约束
 
+- **上传前定形（原 ADR-0013 并入）**：轮播、文章、合集三种封面统一走零依赖手写 canvas（`imageShaping.ts`，两端同源门禁）在上传前按 **16:9** 裁切降采样并预览，比例不合规弹裁剪窗由作者自选区域，只上传定形后的新文件（原图不入库、取消即中止）；头像同理按 **1:1 / 256px / PNG** 定形。读者端封面固定 `object-fit: cover` 居中渲染，**不存任何取景/crop 参数**（旧取景表 `picture_crop_models` 已物理下线），禁止服务端或存储侧裁切构图。
 - **上传入口**：读者站头像（`/studio/settings`）、文章封面与正文插图（`/studio/write`）、私信图（`/messages/chat`）；后台轮播封面（`/admin/media/banners`）、合集封面（`/admin/collections` 编辑浮层）。新增入口**必须**走 `POST /api/images/upload-tasks`。
 - **配置**（`runtime_config.storage`）：`audit_enabled`、`audit_gate_enabled`、`audit_timeout_seconds`（默认 60）、`audit_auto_delete_block`、`whitelist`（默认 `bmp/jpg/jpeg/png`）、四档样式名与私有读、下载有效期。
 - **状态短名是契约枚举**，与 `domain.Status` 同源；五份含 `audit_status` 的 DTO（`CreateTaskResponse` / `CompleteTaskResponse` / `TaskStatusResponse` / `ImageItem` / `AuditResponse`）均带一致的 `enums` 注解，新增状态必须同时改 `domain`、swagger 注解与两端重新生成。

@@ -6,7 +6,7 @@
 
 ## 背景与问题
 
-读者站目前只有一个"活的东西"——右下角的**捏捏**（[ADR-0010](./0010-jelly-replaces-traditional-ai-entry.md)）。但捏捏承载的是功能语义（读者站 AI 的唯一入口），任何能点的东西都会被读成功能而不是性格，所以它不能用来做纯装饰。站点站标（与 favicon 同一张画）在页头之外、与页面本身几乎没有联系。
+读者站目前只有一个"活的东西"——右下角的**捏捏**（[ADR-0038](./0038-ai-agent-multi-model-routing-and-resumable-runs.md)）。但捏捏承载的是功能语义（读者站 AI 的唯一入口），任何能点的东西都会被读成功能而不是性格，所以它不能用来做纯装饰。站点站标（与 favicon 同一张画）在页头之外、与页面本身几乎没有联系。
 
 管理侧同时有两个问题：这类装饰一旦做进前端，视觉参数就硬编码在代码里——想调挂绳长度、摆动速度或临时全站关掉，都得改代码发版；而原有承载业务语义的运行时配置段里没有"纯装饰"的容身处。
 
@@ -89,7 +89,8 @@
 17. 启用条件三条同时满足：`(hover: hover) and (pointer: fine)`、系统未开启减少动态、后台总开关为真。触屏与减少动态下永不渲染。
 18. 描边收尾固定为起始宽度的 0.6 倍、不进配置；必须用填充带形多边形，不得退回等宽 `stroke`。
 19. 挂件不得成为第二个功能入口、不得进入 Tab 序列、不得避让捏捏；指针端离开窗口时只冻结、绝不瞬移。术语统一：链的第 0 个节点称「指针端节点」，不用「绳头」。
-20. 不做触屏与移动端适配、不做读者个人开关、不做实时预览、不引入第三方动画/物理库、不做第二种装饰、不做 canvas/WebGL 渲染路径、不做"跟随显示器刷新率"参数、不做第二套帧率、不做配置实时推送、不把 `fps_cap` 做成按主题或按页面。
+20. **首屏指针尾迹（`deco.home_trail`，原 ADR-0031 并入）**：只接受 `pixel`（默认，自实现 canvas 网格盖章淡出，不引第三方包）与 `smoke`（指针墨流），未知/空值两侧统一回落 `pixel`；跟随弹簧参数只能来自 `SPRING_TRAIL` / `SPRING_TRAIL_TAIL`；颜色只从 CSS token（默认 `--jelly-yellow`）读；两套互斥共用 `.home-cover__ink` 图层位（`pointer-events: none`、`aria-hidden`），`prefers-reduced-motion: reduce` 与隐藏/离屏/静止时必须停 rAF。
+21. 不做触屏与移动端适配、不做读者个人开关、不做实时预览、不引入第三方动画/物理库、不做"跟随显示器刷新率"参数、不做第二套帧率、不做配置实时推送、不把 `fps_cap` 做成按主题或按页面。
 
 ## 相关代码与文档
 
@@ -98,5 +99,5 @@
 - 读者站：[frontend/app/utils/decoCharm.ts](../../frontend/app/utils/decoCharm.ts)（生成常量与 clamp/normalize）· [frontend/app/utils/charmTether.ts](../../frontend/app/utils/charmTether.ts)（带形路径几何）· [frontend/app/utils/charmPointerFollow.ts](../../frontend/app/utils/charmPointerFollow.ts)（指针端跟随）· [frontend/app/composables/useCursorCharm.ts](../../frontend/app/composables/useCursorCharm.ts)（门控与唯一发布口）· [frontend/app/components/deco/CursorCharm.vue](../../frontend/app/components/deco/CursorCharm.vue)
 - 后台：[frontend_admin/app/utils/decoParams.ts](../../frontend_admin/app/utils/decoParams.ts)（生成元数据，表单纯元数据驱动）· [frontend_admin/app/types/api.ts](../../frontend_admin/app/types/api.ts)
 - 门禁与夹具：[backend/conf/testdata/deco-charm-normalization.json](../../backend/conf/testdata/deco-charm-normalization.json)（122 条用例）· [frontend/test/utils/decoCharmPointerFollow.test.ts](../../frontend/test/utils/decoCharmPointerFollow.test.ts) · [frontend/test/composables/useCursorCharmPointerFollow.test.ts](../../frontend/test/composables/useCursorCharmPointerFollow.test.ts)
-- 上游：[ADR-0011](./0011-neutral-glass-visual-system.md)（视觉系统与动效预算）· [ADR-0010](./0010-jelly-replaces-traditional-ai-entry.md)（捏捏是读者站 AI 的唯一入口）· [ADR-0003](./0003-generated-contract-single-source.md)（契约以代码生成为单一来源）· [spec issue #35](https://github.com/Jenlybein/NewblogX/issues/35)
+- 上游：[ADR-0011](./0011-neutral-glass-visual-system.md)（视觉系统与动效预算）· [ADR-0038](./0038-ai-agent-multi-model-routing-and-resumable-runs.md)（捏捏是读者站 AI 的唯一入口）· [ADR-0003](./0003-generated-contract-single-source.md)（契约以代码生成为单一来源）· [spec issue #35](https://github.com/Jenlybein/NewblogX/issues/35)
 - 词汇：[GLOSSARY · 光标挂件 / 挂绳 / 指针端](../../GLOSSARY.md)

@@ -25,12 +25,19 @@ var (
 	reMalformedHeadingLink = regexp.MustCompile(`\[((?:\\.|[^\]])+)\]\((#{1,6})\s+([^)]+?)\s*\)`)
 )
 
+// 两个引擎都**不挂** extension.DefinitionList。
+//
+// 定义列表写法（一行 `术语`，下一行 `: 定义`）会产出 DefinitionList 节点，而 Markdown→Markdown
+// 的渲染器（mdrenderer）没有它的渲染器 —— 命中就报 unsupported node，MdToSafe 返回空串，
+// 作者一保存正文就整段消失（`术语\n: 定义\n\n正文` 必现，2026-12-06 复盘）。
+// 前端也从来没装 definition-list 插件：读者看到的本来就是「术语」+「: 定义」两行文字。
+// 去掉扩展之后，后端解析与读者所见一致，内容也不会再被"不认识的节点"吃掉。
+//
 // newRawHTMLEngine 造一份"原样输出 HTML"的引擎。
 func newRawHTMLEngine() goldmark.Markdown {
 	return goldmark.New(
 		goldmark.WithExtensions(
 			extension.GFM,
-			extension.DefinitionList,
 			mathjax.MathJax,
 		),
 		goldmark.WithRendererOptions(
@@ -45,7 +52,6 @@ func newSafeEngine() goldmark.Markdown {
 	return goldmark.New(
 		goldmark.WithExtensions(
 			extension.GFM,
-			extension.DefinitionList,
 			mathjax.MathJax,
 		),
 		goldmark.WithRendererOptions(
@@ -83,7 +89,17 @@ var rawHTMLMarkdownEngine = newRawHTMLEngine()
 //
 // 下方不再保留 safeEngine 的包级变量，就是为了杜绝有人不小心又把它共享出去。
 
-func getRawHTML(md string) string {
+func getRawHTML(md string) (out string) {
+	// 与 MdToSafe 同一条底线：第三方解析器 panic 不许把请求打挂。
+	// 这一条覆盖 MdToHTMLSafe / MdToText / MdToPlainText 三条读路径 ——
+	// goldmark-mathjax 的块解析器在「上一块先关、下一块还开着」时会对 nil 做类型断言
+	// （事故形状见 math_blocks.go 的注释）。
+	defer func() {
+		if r := recover(); r != nil {
+			out = degradeMarkdown(normalizeMarkdownSyntax(md))
+		}
+	}()
+
 	md = normalizeMarkdownSyntax(md)
 	source := []byte(md)
 	doc := rawHTMLMarkdownEngine.Parser().Parse(text.NewReader(source))

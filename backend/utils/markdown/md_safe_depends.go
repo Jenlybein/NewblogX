@@ -171,7 +171,16 @@ func buildSafeInlineMathNodes(node *mathjax.InlineMath, source []byte) []gast.No
 }
 
 func buildSafeMathBlockNodes(node *mathjax.MathBlock, source []byte) []gast.Node {
+	// 兜底路径：正常的块级公式在解析前就被 maskMathBlocks 整块搬走了（见 math_blocks.go），
+	// 这里只在「mask 没认出来」时才会走到（例如别的扩展造出的 MathBlock）。
+	// 留着它是因为 mdrenderer 没有 MathBlock 渲染器：漏网一个就会把整篇正文写成空串。
 	content := strings.TrimRight(extractMathBlockText(node, source), "\n")
+	if strings.TrimSpace(content) == "" {
+		// 内容为空 = 作者只留了一个未闭合的 `$$`：整块丢掉。
+		// 不丢的话会把它变成一条"渲染出来什么都没有"的空公式，而且消毒不幂等
+		//（第二轮会被 maskMathBlocks 当空公式再删一次）。
+		return nil
+	}
 	textBlock := gast.NewTextBlock()
 	rawNode := gast.NewString([]byte("$$\n" + content + "\n$$"))
 	rawNode.SetRaw(true)

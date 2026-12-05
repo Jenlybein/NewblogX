@@ -99,8 +99,30 @@ func SanitizeRichTextHTML(html string) string {
 
 // Markdown 内容过滤，确保安全合规
 func MdToSafe(md string) string {
+	safe, ok := safeMarkdown(md)
+	if ok {
+		return safe
+	}
+	// 走到这里说明第三方解析器 panic 了。宁可退化成「HTML 全部转义的源码」，也不要
+	// 500，更不要把正文写成空串 —— 内容还在，只是标签变成可见文本（详见 degradeMarkdown）。
+	return degradeMarkdown(md)
+}
+
+// safeMarkdown 是 MdToSafe 的本体：ok=false 表示解析/渲染过程中 panic。
+func safeMarkdown(md string) (out string, ok bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			ok = false
+		}
+	}()
+
 	md = normalizeMarkdownSyntax(md)
-	source := []byte(md)
+
+	// 块级公式先整块搬走：既保住列表 / 引用里的缩进，也不让 goldmark-mathjax 的块解析器
+	// 碰到 `$$`（它的 Close 会把 context 键置 nil，空块 / 嵌套形状必 panic）。
+	// 机制与事故复盘见 math_blocks.go。
+	masked, blocks := maskMathBlocks(md)
+	source := []byte(masked)
 
 	// 每次调用新建一份干净引擎：mdrenderer 的渲染状态粘在实例上且无法外部重置，
 	// 复用会让上一次的残留状态污染本次输出（根因与取舍详见 init.go 注释）。
@@ -111,9 +133,18 @@ func MdToSafe(md string) string {
 
 	var buf bytes.Buffer
 	if err := eng.Renderer().Render(&buf, source, doc); err != nil {
-		return ""
+		return "", true
 	}
-	return buf.String()
+	return restoreMathBlocks(buf.String(), blocks), true
+}
+
+// degradeMarkdown 是「消毒器自己崩了」时的最后一道：把 HTML 元字符转义后原样返回。
+//
+// 为什么不是返回空串：空串会把作者的正文直接写没；整篇转义只是让标签变成可见文本 ——
+// 读者看到的是源码，但内容还在，也不会漏过脚本。Markdown 语法（标题 / 列表 / 公式）
+// 不受影响，因为它不依赖这三个字符。
+func degradeMarkdown(md string) string {
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(md)
 }
 
 // 提取纯文本前 n 个字符

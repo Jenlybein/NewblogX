@@ -676,6 +676,45 @@ export const MARKDOWN_THEME_CSS = `/* ==========================================
   line-height: 1.65;
 }
 
+/* ---- 内联 SVG 图（.svg-block 包裹或裸 <svg>）----
+ * 为什么单开一段：正文里的手写 SVG 是**原始 HTML**，不归 markdown-it 管 —— 作者
+ * （或模型起草）常写 \`width="820" height="424"\` 这类固有像素宽；正文列宽由
+ * \`--type-measure\`（92ch ≈ 818px）决定，列比它窄时图就按固有宽度画出去：
+ * shadow 的 :host 不裁、页面也没有别的横向兜底，于是压过右栏间隙、把文档撑出
+ * 横向滚动条（线上 387631490596343809 的三张图都是 820 宽，桌面 1250 窗口只差
+ * 2px、窄一档就差 100px+，所以时好时坏）。
+ *
+ * 口径与表格一致（见 .markdown-table-wrap）：外层负责横向滚动，图本身缩放。
+ * 两处 !important 压的是 payload 里的内联样式（\`style="width:820px"\` 只有
+ * !important 压得住；\`width\` 属性是表现属性，普通声明即可，但同一条规则更省心）。
+ * 换成"清洗后删掉 svg 的宽高属性"也能做，但那会把 24×24 的小图标一并放进
+ * 「撑满容器」的路径，得再写一套尺寸启发式，反而更脆。 */
+.markdown-body .svg-block {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  margin: 1.5em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line-strong) transparent;
+}
+
+.markdown-body svg {
+  max-width: 100% !important;
+  height: auto !important;
+}
+
+/* 图例式 SVG 是块级内容：独占一行、水平居中；顺手去掉 inline 元素的基线缝
+ * （默认 display:inline 时图下方多出几像素，看着像图注没对齐）。 */
+.markdown-body .svg-block > svg,
+.markdown-body > svg,
+.markdown-body figure > svg {
+  display: block;
+  margin-inline: auto;
+}
+
 .markdown-body details {
   margin: 1.5em 0;
   padding: 0.75em 1em;
@@ -697,6 +736,14 @@ export const MARKDOWN_THEME_CSS = `/* ==========================================
 
   .markdown-body pre code {
     font-size: 13px;
+  }
+
+  /* 图不再继续往下缩：820 宽的图缩到 335 宽时，图里 13px 的字只剩 5px，
+   * 属于"修好溢出、修坏可用性"。给个可读下限，超出的部分交给 .svg-block 横滚
+   * （min-width > max-width 时按规范由 min 生效，max-width 的 !important 不影响它）。
+   * 只挂在作者显式声明过的 .svg-block 上，避免把正文里的小图标一起撑大。 */
+  .markdown-body .svg-block > svg {
+    min-width: 560px;
   }
 }
 `;

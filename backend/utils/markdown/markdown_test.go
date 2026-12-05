@@ -201,6 +201,34 @@ func TestMdToSafeNormalizeMalformedHeadingLink(t *testing.T) {
 	}
 }
 
+// TestMdToSafeKeepsDefinitionListShape 钉住「定义列表写法不再把正文写成空串」。
+//
+// 事故形状：`术语\n: 定义\n\n正文` 一保存，正文整篇变空。原因是 goldmark 的
+// extension.DefinitionList 产出 DefinitionList 节点，而 Markdown→Markdown 渲染器没有它的
+// 渲染器，命中就报 unsupported node，MdToSafe 只能返回空串。
+// 前端没有 definition-list 插件（读者看到的本来就是两行普通文字），所以去掉扩展即可。
+func TestMdToSafeKeepsDefinitionListShape(t *testing.T) {
+	md := "术语\n: 定义\n\n正文段\n"
+	safe := markdown.MdToSafe(md)
+
+	if strings.TrimSpace(safe) == "" {
+		t.Fatal("MdToSafe 不应把定义列表写法写成空串（正文会消失）")
+	}
+	for _, want := range []string{"术语", "定义", "正文段"} {
+		if !strings.Contains(safe, want) {
+			t.Fatalf("MdToSafe 丢了 %q: %s", want, safe)
+		}
+	}
+	// 幂等：第二次保存不该再变形。
+	if again := markdown.MdToSafe(safe); again != safe {
+		t.Fatalf("定义列表写法不幂等：\n一轮 %q\n二轮 %q", safe, again)
+	}
+	// 摘要走 MdToText：内容也不该被吃掉。
+	if text := markdown.MdToText(safe); !strings.Contains(text, "术语") {
+		t.Fatalf("MdToText 丢了内容: %q", text)
+	}
+}
+
 func TestMdToContentParts(t *testing.T) {
 	md := "# 一级标题\n你好啊啊啊\n## 二级标题 1\n哈哈哈哈\n### 三级标题 1\n## 二级标题 2\n测试测试"
 	parts := markdown.MdToContentParts(md)

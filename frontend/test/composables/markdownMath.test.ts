@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { renderArticleMarkdown } from "~/composables/useArticleMarkdown";
-import { normalizeMathBlocks, renderMath } from "~/utils/markdownMath";
+import { hasMathExpression, normalizeMathBlocks, renderMath } from "~/utils/markdownMath";
 
 /**
  * 公式渲染回归。
@@ -123,5 +123,24 @@ describe("`$$…$$` 归一", () => {
   it("引用的前缀被逐行剥掉，不会混进公式内容", () => {
     const out = normalizeMathBlocks(["> $$", "> \\frac{1}{2}", "> $$"].join("\n"));
     expect(out).toBe("> $$ \\frac{1}{2} $$");
+  });
+});
+
+describe("按需公式探测（hasMathExpression）", () => {
+  it("无公式 / 价格 / 转义美元符返回 false，不触发 KaTeX JS 与 CSS 加载", () => {
+    expect(hasMathExpression("")).toBe(false);
+    expect(hasMathExpression("# 普通技术文章\n\n```go\nfmt.Println(1)\n```")).toBe(false);
+    expect(hasMathExpression("价格 $5 和 $10 之间不是公式。")).toBe(false);
+    expect(hasMathExpression("美元写作 \\$1.5 与 \\$2.5。")).toBe(false);
+    expect(hasMathExpression("只有一个 $ 符号也不算公式。")).toBe(false);
+    expect(hasMathExpression("$ x$ 开括号后带空格不是公式")).toBe(false);
+  });
+
+  it("行内 `$...$` 与块级 `$$...$$` 返回 true", () => {
+    expect(hasMathExpression("输入 $\\vec{x}$ 结束")).toBe(true);
+    expect(hasMathExpression("$E = mc^2$")).toBe(true);
+    expect(hasMathExpression("$$ x = 1 $$")).toBe(true);
+    expect(hasMathExpression("$$\nx = 1\n$$")).toBe(true);
+    expect(hasMathExpression("价格 $5 之后跟真公式 $x + y$")).toBe(true);
   });
 });

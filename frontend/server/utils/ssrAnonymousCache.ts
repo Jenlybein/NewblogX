@@ -170,15 +170,23 @@ export function createSsrAnonymousCacheStore(options: SsrAnonymousCacheStoreOpti
       return entry;
     },
     write(key: string, response: Omit<CachedAnonymousSsrHtml, "expiresAt">) {
-      purgeExpired();
+      const timestamp = now();
       if (!entries.has(key) && entries.size >= maxEntries) {
-        // Map 按插入顺序迭代：删掉最老的条目，保证内存有上界。
-        const oldestKey = entries.keys().next().value;
-        if (oldestKey !== undefined) {
-          entries.delete(oldestKey);
+        purgeExpired();
+        if (entries.size >= maxEntries) {
+          // Map 按插入顺序迭代：删掉最老的条目，保证内存有上界。
+          const oldestKey = entries.keys().next().value;
+          if (oldestKey !== undefined) {
+            entries.delete(oldestKey);
+          }
         }
       }
-      entries.set(key, { ...response, expiresAt: now() + ttlMs });
+      entries.set(key, {
+        statusCode: response.statusCode,
+        headers: { ...response.headers },
+        body: response.body,
+        expiresAt: timestamp + ttlMs,
+      });
     },
     clear() {
       entries.clear();
@@ -191,4 +199,59 @@ export function createSsrAnonymousCacheStore(options: SsrAnonymousCacheStoreOpti
 }
 
 export type SsrAnonymousCacheStore = ReturnType<typeof createSsrAnonymousCacheStore>;
+
+export type StorableAnonymousSsrEntry = Omit<CachedAnonymousSsrHtml, "expiresAt">;
+
+export interface SsrInFlightLeader<T> {
+  role: "leader";
+  settle: (value: T | null) => void;
+}
+
+export interface SsrInFlightFollower<T> {
+  role: "follower";
+  promise: Promise<T | null>;
+}
+
+export type SsrInFlightClaim<T> = SsrInFlightLeader<T> | SsrInFlightFollower<T>;
+
+/**
+ * 同 URL 并发回源单飞合并器（零陈旧窗口）：
+ * 仅在 30s 匿名 SSR 缓存失效瞬间把同时抵达的相同匿名请求合并为一次服务端渲染，
+ * 渲染结束即从内存表移除；遇到不可缓存响应或异常时以 null 释放等待者，永不挂起。
+ */
+export function createSsrInFlightCoalescer<T>() {
+  const pending = new Map<string, Promise<T | null>>();
+
+  return {
+    claim(key: string): SsrInFlightClaim<T> {
+      const existing = pending.get(key);
+      if (existing) {
+        return { role: "follower", promise: existing };
+      }
+
+      let settled = false;
+      let resolvePromise!: (value: T | null) => void;
+      const promise = new Promise<T | null>((resolve) => {
+        resolvePromise = resolve;
+      });
+      pending.set(key, promise);
+
+      const settle = (value: T | null) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (pending.get(key) === promise) {
+          pending.delete(key);
+        }
+        resolvePromise(value);
+      };
+
+      return { role: "leader", settle };
+    },
+    size() {
+      return pending.size;
+    },
+  };
+}
 

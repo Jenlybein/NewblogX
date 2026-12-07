@@ -25,7 +25,7 @@ describe("首屏指针墨流", () => {
     expect(indexVue).toContain("<HomeInkFluid");
     expect(indexVue).toContain('class="home-cover__ink"');
     expect(indexVue).toContain("HomeInkFluid");
-    expect(indexVue).toContain("import HomeInkFluid");
+    expect(indexVue).toMatch(/import\s+HomeInkFluid|import\(["']~\/components\/home\/HomeInkFluid\.vue["']\)/u);
 
     const ink = indexVue.slice(indexVue.indexOf(".home-cover__ink {"), indexVue.indexOf("}", indexVue.indexOf(".home-cover__ink {")));
     expect(ink).toContain("pointer-events: none");

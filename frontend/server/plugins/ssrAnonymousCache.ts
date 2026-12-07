@@ -2,7 +2,9 @@ import {
   anonymousCacheKey,
   cacheRequestShape,
   createSsrAnonymousCacheStore,
+  createSsrInFlightCoalescer,
   isStorableAnonymousSsrResponse,
+  type StorableAnonymousSsrEntry,
 } from "../utils/ssrAnonymousCache";
 
 /**
@@ -35,21 +37,13 @@ export default defineNitroPlugin((nitroApp) => {
   }
 
   const cache = createSsrAnonymousCacheStore();
+  const coalescer = createSsrInFlightCoalescer<StorableAnonymousSsrEntry>();
   const baseURL = String(useRuntimeConfig().app.baseURL || "/");
 
-  nitroApp.hooks.hook("render:before", (context) => {
-    const url = getRequestURL(context.event);
-    const request = cacheRequestShape(url.pathname, url.search, context.event.method, baseURL);
-    if (!request) {
-      return;
-    }
-
-    const cached = cache.read(anonymousCacheKey(request));
-    if (!cached) {
-      setResponseHeader(context.event, "x-ssr-cache", "MISS");
-      return;
-    }
-
+  function applyCacheHit(
+    context: { event: Parameters<typeof setResponseHeader>[0]; response?: unknown },
+    cached: StorableAnonymousSsrEntry,
+  ) {
     // 标记这次是"缓存命中"：否则下面的 render:response 会把同一份 HTML 再存一遍，
     // 命中一次就顺延一次 TTL，30 秒的失效语义会被热门页面悄悄改掉。
     context.event.context.ssrAnonymousCache = CACHE_HIT_MARKER;
@@ -59,6 +53,40 @@ export default defineNitroPlugin((nitroApp) => {
       statusCode: cached.statusCode,
       headers: { ...cached.headers },
     };
+  }
+
+  nitroApp.hooks.hook("render:before", async (context) => {
+    const url = getRequestURL(context.event);
+    const request = cacheRequestShape(url.pathname, url.search, context.event.method, baseURL);
+    if (!request) {
+      return;
+    }
+
+    const key = anonymousCacheKey(request);
+    const cached = cache.read(key);
+    if (cached) {
+      applyCacheHit(context, cached);
+      return;
+    }
+
+    const claim = coalescer.claim(key);
+    if (claim.role === "follower") {
+      const shared = await claim.promise;
+      if (shared) {
+        applyCacheHit(context, shared);
+        return;
+      }
+      setResponseHeader(context.event, "x-ssr-cache", "MISS");
+      return;
+    }
+
+    context.event.context.ssrAnonymousCacheKey = key;
+    context.event.context.ssrAnonymousCacheSettle = claim.settle;
+    // 兜底释放：若渲染中途抛错或连接断开未触达 render:response，确保等待者不会永久挂起。
+    const releaseOnEnd = () => claim.settle(null);
+    context.event.node?.res?.once("close", releaseOnEnd);
+    context.event.node?.res?.once("finish", releaseOnEnd);
+    setResponseHeader(context.event, "x-ssr-cache", "MISS");
   });
 
   nitroApp.hooks.hook("render:response", (response, context) => {
@@ -66,16 +94,28 @@ export default defineNitroPlugin((nitroApp) => {
       return;
     }
 
-    const url = getRequestURL(context.event);
-    const request = cacheRequestShape(url.pathname, url.search, context.event.method, baseURL);
-    if (!request || !isStorableAnonymousSsrResponse(response)) {
+    const settle = context.event.context.ssrAnonymousCacheSettle as
+      | ((value: StorableAnonymousSsrEntry | null) => void)
+      | undefined;
+    const cachedKey = context.event.context.ssrAnonymousCacheKey as string | undefined;
+    let key = cachedKey;
+    if (!key) {
+      const url = getRequestURL(context.event);
+      const request = cacheRequestShape(url.pathname, url.search, context.event.method, baseURL);
+      key = request ? anonymousCacheKey(request) : undefined;
+    }
+
+    if (!key || !isStorableAnonymousSsrResponse(response)) {
+      settle?.(null);
       return;
     }
 
-    cache.write(anonymousCacheKey(request), {
+    const entry: StorableAnonymousSsrEntry = {
       statusCode: response.statusCode,
-      headers: response.headers,
+      headers: { ...response.headers },
       body: response.body,
-    });
+    };
+    cache.write(key, entry);
+    settle?.(entry);
   });
 });

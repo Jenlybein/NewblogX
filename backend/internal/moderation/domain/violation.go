@@ -181,24 +181,6 @@ func (p Punishment) MuteDays() int {
 	}
 }
 
-// severityRank 给档位排序，用于"封禁期内再违规升一档"。
-func (p Punishment) severityRank() int {
-	switch p {
-	case PunishmentNone:
-		return 0
-	case PunishmentMute1Day:
-		return 1
-	case PunishmentMute7Days:
-		return 2
-	case PunishmentMute30Days:
-		return 3
-	case PunishmentManualReview:
-		return 4
-	default:
-		return 0
-	}
-}
-
 // Next 返回升一档后的处罚。
 //
 // 用途：封禁期内再次违规。不重新按分数算 —— 否则一个刚被封一天的账号

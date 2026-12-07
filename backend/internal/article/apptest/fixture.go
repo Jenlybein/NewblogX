@@ -46,9 +46,6 @@ func (b *ArticleBuilder) Author(id domain.UserID) *ArticleBuilder { b.p.AuthorID
 // Title 设定标题。
 func (b *ArticleBuilder) Title(t string) *ArticleBuilder { b.p.Title = t; return b }
 
-// Abstract 设定摘要。
-func (b *ArticleBuilder) Abstract(s string) *ArticleBuilder { b.p.Abstract = s; return b }
-
 // Content 设定正文。
 func (b *ArticleBuilder) Content(s string) *ArticleBuilder { b.p.Content = s; return b }
 
@@ -69,9 +66,6 @@ func (b *ArticleBuilder) Category(id domain.CategoryID) *ArticleBuilder {
 
 // Cover 设定封面。
 func (b *ArticleBuilder) Cover(u string) *ArticleBuilder { b.p.Cover = u; return b }
-
-// Tags 设定标签。
-func (b *ArticleBuilder) Tags(ids ...domain.TagID) *ArticleBuilder { b.p.Tags = ids; return b }
 
 // Deleted 标记已删除。
 func (b *ArticleBuilder) Deleted() *ArticleBuilder { b.p.Deleted = true; return b }

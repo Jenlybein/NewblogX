@@ -318,6 +318,3 @@ func NewService(cfg domain.Config) *app.Service {
 	return app.New(NewRepo(), NewTaskStore(), NewAuditStore(), Storage{}, &IDs{}, Clock{}, nil,
 		func() domain.Config { return cfg })
 }
-
-// NewDefaultService 用空配置组装服务（路由表测试用）。
-func NewDefaultService() *app.Service { return NewService(domain.Config{}) }

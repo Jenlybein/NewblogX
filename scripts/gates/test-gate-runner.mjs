@@ -54,7 +54,13 @@ function out(r) {
 function readVersionFile(file) {
   const text = fs.readFileSync(file, 'utf8');
   const get = key => text.match(new RegExp(`^\\s*${key}\\s*=\\s*(\\S+)\\s*$`, 'm'))?.[1];
-  return { module: get('SWAG_MODULE'), version: get('SWAG_VERSION') };
+  return {
+    module: get('SWAG_MODULE'),
+    version: get('SWAG_VERSION'),
+    tlaVersion: get('TLA_VERSION'),
+    tlaUrl: get('TLA_JAR_URL'),
+    tlaSha256: get('TLA_SHA256'),
+  };
 }
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'blogx-gate-runner-test-'));
@@ -82,6 +88,7 @@ function tempRegistry(mutate) {
         'backend-test',
         'archcheck',
         'skills-format',
+        'verification',
         'contract-freshness',
         'contract-freshness-cases',
         'frontend-typecheck',
@@ -105,26 +112,26 @@ function tempRegistry(mutate) {
       const uncovered = gates.filter(g => !Array.isArray(g.canaries) || g.canaries.length === 0);
       if (uncovered.length) bad('每道门禁都登记了对应的演练节号', coveredIds(uncovered));
       else ok('每道门禁都登记了对应的演练节号');
-      // #287 AC1/AC4/AC6：清单正好 14 道仓库级门禁 —— 14 个演练节号里 13 个由
+      // #287 AC1/AC4/AC6：清单正好 15 道仓库级门禁 —— 14 个演练节号里 13 个由
       // 清单门禁负责，第 14 个（生成式装饰参数校验）按 AC4 不进清单，必须由
       // notGates 显式豁免；既没人负责又没登记的节号照样算漏。
-      // 14 这个数字来自 #309：运行时策略 skill 门禁（skills-format）与 archcheck
-      // 共用第 3 节演练（它自带 --self-test，人造成违规用例就写在脚本里），
-      // 因此门禁多一道、演练节号不变。
+      // 14 → 15：继 #309（skills-format）之后，#562 的形式化验证台账与有界 TLA+
+      // 门禁（verification）同样与 archcheck 共用第 3 节演练（自带 --self-test
+      // 人造违规用例），因此门禁再多一道、演练节号保持 1..14 不变。
       const canaryFile = JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts', 'gates', 'gates.json'), 'utf8'));
       const wanted = (canaryFile.canaries || []).map(c => c.id);
       const notGates = new Set(canaryFile.notGates || []);
       const covered = new Set(gates.flatMap(g => g.canaries || []));
       const unregistered = wanted.filter(id => !covered.has(id) && !notGates.has(id));
       const bothSides = [...notGates].filter(id => covered.has(id));
-      if (gates.length !== 14 || wanted.length !== 14 || unregistered.length || bothSides.length) {
+      if (gates.length !== 15 || wanted.length !== 14 || unregistered.length || bothSides.length) {
         bad(
-          '清单正好 14 道门禁；14 个演练节号里 13 个有门禁负责、第 14 个按 notGates 显式豁免' +
+          '清单正好 15 道门禁；14 个演练节号里 13 个有门禁负责、第 14 个按 notGates 显式豁免' +
           `（门禁 ${gates.length} 道，没人负责也没豁免的演练 ${unregistered.join(',') || '无'}，` +
           `既豁免又有门禁认领的 ${bothSides.join(',') || '无'}）`,
           JSON.stringify(gates.map(g => g.id), null, 2),
         );
-      } else ok('清单正好 14 道门禁；14 个演练节号里 13 个有门禁负责、第 14 个按 notGates 显式豁免');
+      } else ok('清单正好 15 道门禁；14 个演练节号里 13 个有门禁负责、第 14 个按 notGates 显式豁免');
     }
   }
 
@@ -262,9 +269,77 @@ function coveredIds(gates) {
   const v = cli(['versions', '--json']);
   let got = null;
   try { got = JSON.parse(v.stdout); } catch (e) { /* 下面统一报 */ }
-  if (v.status !== 0 || !got || got.swag?.module !== expected.module || got.swag?.version !== expected.version) {
-    bad('versions --json 从 tool-versions.env 读出安装 ref', out(v));
-  } else ok('versions --json 从 tool-versions.env 读出安装 ref');
+  if (
+    v.status !== 0 ||
+    !got ||
+    got.swag?.module !== expected.module ||
+    got.swag?.version !== expected.version ||
+    !expected.tlaVersion ||
+    !expected.tlaUrl ||
+    !expected.tlaSha256 ||
+    got.tla?.version !== expected.tlaVersion ||
+    got.tla?.url !== expected.tlaUrl ||
+    got.tla?.sha256 !== expected.tlaSha256
+  ) {
+    bad('versions --json 从 tool-versions.env 读出 swag 与 tla 版本', out(v));
+  } else ok('versions --json 从 tool-versions.env 读出 swag 与 tla 版本');
+
+  const dryTla = cli(['tla', '--dry-run'], { script: INSTALLER });
+  if (
+    dryTla.status !== 0 ||
+    !out(dryTla).includes(expected.tlaUrl || 'MISSING') ||
+    !out(dryTla).includes(expected.tlaSha256 || 'MISSING')
+  ) {
+    bad('安装 tla 的步骤从单一版本来源推出（含 URL 与 SHA256）', out(dryTla));
+  } else ok('安装 tla 的步骤从单一版本来源推出（含 URL 与 SHA256）');
+
+  const fakeSha = 'a'.repeat(64);
+  const tamperedTla = path.join(tmp, 'tool-versions-tla.env');
+  fs.writeFileSync(
+    tamperedTla,
+    `SWAG_MODULE=${expected.module}\nSWAG_VERSION=${expected.version}\n` +
+    `TLA_VERSION=v9.8.7-canary\nTLA_JAR_URL=https://example.invalid/tla2tools.jar\nTLA_SHA256=${fakeSha}\n`,
+  );
+  const dryTlaTampered = cli(['tla', '--dry-run', '--versions-file', tamperedTla], { script: INSTALLER });
+  if (
+    dryTlaTampered.status !== 0 ||
+    !out(dryTlaTampered).includes('v9.8.7-canary') ||
+    !out(dryTlaTampered).includes('https://example.invalid/tla2tools.jar') ||
+    !out(dryTlaTampered).includes(fakeSha)
+  ) {
+    bad('换一份版本文件，tla 安装步骤跟着变（无第二份字面版本）', out(dryTlaTampered));
+  } else ok('换一份版本文件，tla 安装步骤跟着变（无第二份字面版本）');
+
+  const partialTla = path.join(tmp, 'tool-versions-tla-partial.env');
+  fs.writeFileSync(
+    partialTla,
+    `SWAG_MODULE=${expected.module}\nSWAG_VERSION=${expected.version}\nTLA_VERSION=v9.8.7-canary\n`,
+  );
+  const dryTlaPartial = cli(['tla', '--dry-run', '--versions-file', partialTla], { script: INSTALLER });
+  if (dryTlaPartial.status === 0) {
+    bad('tla 版本缺少 URL 或 SHA256 时必须拒绝', out(dryTlaPartial));
+  } else ok('tla 版本缺少 URL 或 SHA256 时必须拒绝');
+
+  // 幂等缓存命中：已有 SHA256 吻合的 jar 时直接通过（无需联网）。
+  const cacheRoot = path.join(tmp, 'tools-cache-hit');
+  const hitDir = path.join(cacheRoot, 'tla', 'v0.0.1-cache');
+  fs.mkdirSync(hitDir, { recursive: true });
+  const hitPayload = 'synthetic-tla-jar-content';
+  fs.writeFileSync(path.join(hitDir, 'tla2tools.jar'), hitPayload);
+  const hitSha = '337083bb8758c326bed3112c19c524b21069c256655386f370888d6147239a1f';
+  const hitEnv = path.join(tmp, 'tool-versions-tla-hit.env');
+  fs.writeFileSync(
+    hitEnv,
+    `SWAG_MODULE=${expected.module}\nSWAG_VERSION=${expected.version}\n` +
+    `TLA_VERSION=v0.0.1-cache\nTLA_JAR_URL=http://127.0.0.1:1/unreachable.jar\nTLA_SHA256=${hitSha}\n`,
+  );
+  const hitRun = cli(['tla', '--versions-file', hitEnv], {
+    script: INSTALLER,
+    env: { BLOGX_TOOLS_CACHE: cacheRoot },
+  });
+  if (hitRun.status !== 0) {
+    bad('tla 缓存命中且 SHA256 一致时幂等通过（不重复下载）', out(hitRun));
+  } else ok('tla 缓存命中且 SHA256 一致时幂等通过（不重复下载）');
 
   const dry = cli(['swag', '--dry-run'], { script: INSTALLER });
   const want = `go install ${expected.module}@${expected.version}`;

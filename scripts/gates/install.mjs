@@ -14,7 +14,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ROOT } from './registry.mjs';
-import { DEFAULT_VERSIONS_FILE, INSTALL_SUITES, installSteps } from './tools.mjs';
+import { DEFAULT_VERSIONS_FILE, INSTALL_SUITES, ensureTlaJar, installSteps } from './tools.mjs';
 
 function die(message) {
   console.error(`✗ ${message}`);
@@ -52,6 +52,26 @@ if (!suite) die(`没有指定安装套件（可用：${INSTALL_SUITES.join(' / '
 if (!INSTALL_SUITES.includes(suite)) die(`未知安装套件 ${suite}（可用：${INSTALL_SUITES.join(' / ')}）`);
 
 const plan = installSteps(suite, { dir, versionsFile });
+
+if (plan.kind === 'download-verify') {
+  const line = `$ ${plan.steps[0].command.join(' ')}`;
+  console.log(line);
+  if (!dryRun) {
+    try {
+      const result = await ensureTlaJar({ versionsFile });
+      if (result.cached) {
+        console.log(`  命中缓存且 SHA256 校验通过：${result.dest}`);
+      } else {
+        console.log(`  已下载并校验 SHA256（${result.size} bytes）：${result.dest}`);
+      }
+    } catch (err) {
+      console.error(`✗ 安装失败：${err.message}`);
+      process.exit(1);
+    }
+    console.log(`✓ 安装完成：${suite}（${plan.artifact.version}）`);
+  }
+  process.exit(0);
+}
 
 for (const step of plan.steps) {
   const line = `$ ${step.command.join(' ')}${step.cwd === '.' ? '' : `   (cwd: ${step.cwd})`}`;

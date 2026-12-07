@@ -35,7 +35,7 @@ func TestDLQReplayStateMachineProperty(t *testing.T) {
 	var seq int
 
 	proptest.CheckBounded(t, 15, func(rt *rapid.T) {
-		if err := db.Exec("DELETE FROM cdc_dead_letter_models").Error; err != nil {
+		if err := db.Exec("DELETE FROM " + (deadletter.Record{}).TableName()).Error; err != nil {
 			rt.Fatalf("clear dead letter table: %v", err)
 		}
 		seq++

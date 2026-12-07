@@ -275,8 +275,8 @@ func TestIntegrationOutboxRelayStateMachineProperty(t *testing.T) {
 		if err := db.Exec("DELETE FROM outbox_event_models").Error; err != nil {
 			rt.Fatalf("clear outbox_event_models: %v", err)
 		}
-		if err := db.Exec("DELETE FROM cdc_dead_letter_models").Error; err != nil {
-			rt.Fatalf("clear cdc_dead_letter_models: %v", err)
+		if err := db.Exec("DELETE FROM " + (deadletter.Record{}).TableName()).Error; err != nil {
+			rt.Fatalf("clear cdc_dead_letter: %v", err)
 		}
 
 		maxAttempts := rapid.IntRange(1, 3).Draw(rt, "maxAttempts")

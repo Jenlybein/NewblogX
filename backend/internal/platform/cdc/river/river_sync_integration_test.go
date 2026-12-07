@@ -41,6 +41,8 @@ func newCountingMockES(t testing.TB, hits *atomic.Int64) *elasticsearch.Client {
 func TestUpdateProjectionSkipsUnchangedProjectedColumns(t *testing.T) {
 	db := mysqlcontainer.DB(t,
 		&schema.UserRow{},
+		&schema.UserConfRow{},
+		&schema.UserStatRow{},
 		&schema.CategoryRow{},
 		&schema.TagRow{},
 		&schema.ArticleRow{},

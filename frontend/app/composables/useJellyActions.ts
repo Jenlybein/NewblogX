@@ -423,7 +423,7 @@ export function useJellyActions(deps: JellyActionsDeps) {
 
   /** 用户在确认卡片上显式点击「确认执行」后，调用真实站内写接口。 */
   async function executeConfirmationCard(card: JellyActionCard): Promise<JellyActionCardExecutionResult> {
-    if (card.status === "confirmed") {
+    if (card.status === "confirmed" || isAlreadyExecuted(card.actionId)) {
       return { status: "confirmed", resultText: card.resultText || "已完成执行" };
     }
 

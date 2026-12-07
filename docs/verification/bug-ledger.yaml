@@ -1721,8 +1721,10 @@ bugs:
       - "commit:522513c4"
     classification: deterministic_regression
     non_property_reason: "手写 API 响应字段名错误，改为 `openapi.d.ts` 派生类型编译期守卫 + 服务层回归用例。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/composables/useVerificationCodeFlow.test.ts#图形码关闭时直接发码、记录 emailId 并启动倒计时锁定"
+      - "frontend/test/components/FavoriteFolderModal.test.ts#收藏夹选择器：＋/✓ 切换"
+    status: bound
   - id: BUG-135
     batch: T10
     module: frontend
@@ -1731,8 +1733,10 @@ bugs:
       - "commit:b0dc79eb"
     classification: deterministic_regression
     non_property_reason: "第三方包内部 chunk 路径变更导致的构建失败，改用公开 API 并由构建/单测固定。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/services/mermaid-runtime.test.ts#mermaid runtime whitelist"
+      - "frontend/test/components/MarkdownShadowPreview.test.ts#loads the mermaid runtime only for mermaid blocks and reuses cached svg output"
+    status: bound
   - id: BUG-136
     batch: T10
     module: frontend
@@ -1741,8 +1745,10 @@ bugs:
       - "commit:d0c62452"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/services/http-auth.prop.test.ts#BUG-136: HTTP withRequestTimeout aborts stalled requests into ApiTimeoutError without auth retry"
+      - "frontend/test/services/http-timeout.test.ts#withRequestTimeout"
+    status: bound
   - id: BUG-137
     batch: T10
     module: frontend
@@ -1752,8 +1758,10 @@ bugs:
       - "commit:02582416"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/services/http-auth.prop.test.ts#BUG-137: auth refreshSession single-flight deduplication without self-await deadlock"
+      - "frontend/test/stores/auth.test.ts#auth store"
+    status: bound
   - id: BUG-138
     batch: T10
     module: frontend
@@ -1762,8 +1770,10 @@ bugs:
       - "commit:87db4efe"
     classification: deterministic_regression
     non_property_reason: "纯 CSS 视觉样式与圆角 token 规范修正，无随机输入域，由设计门禁断言。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/design/rounding.test.ts#全站圆角落位：反例字面量归零"
+      - "frontend/test/design/chat-markdown-theme.test.ts#聊天面 markdown 主题收口（暗色下不许白块）"
+    status: bound
   - id: BUG-139
     batch: T10
     module: frontend
@@ -1772,8 +1782,11 @@ bugs:
       - "commit:10c30f7f"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/site-theme-seo.prop.test.ts#BUG-139: theme preference precedence, root class symmetry, and init script properties"
+      - "frontend/test/utils/themePreference.test.ts#parseThemeCookie：只认合法值"
+      - "frontend/test/utils/themeClass.test.ts#themeClass：站点根类"
+    status: bound
   - id: BUG-140
     batch: T10
     module: frontend
@@ -1783,8 +1796,9 @@ bugs:
       - "commit:cfe1f1f8"
     classification: deterministic_regression
     non_property_reason: "图表主题 CSS token 接线问题，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/design/mermaid-theme.test.ts#mermaid themeVariables 由语义 token 派生"
+    status: bound
   - id: BUG-141
     batch: T10
     module: frontend
@@ -1795,8 +1809,10 @@ bugs:
       - "pr:#16"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/site-theme-seo.prop.test.ts#BUG-141: siteIconLinks suppresses empty/placeholder icons and infers MIME by extension"
+      - "frontend/test/utils/siteIcon.test.ts#isPlaceholderSiteIcon"
+    status: bound
   - id: BUG-142
     batch: T10
     module: frontend
@@ -1806,8 +1822,10 @@ bugs:
       - "commit:fd625988"
     classification: deterministic_regression
     non_property_reason: "静态 PNG 位图资产缺少 alpha 通道，无随机输入域，由品牌资产测试守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/design/brand-assets.test.ts#品牌资产：暗色专用变体已退场（票 #19）"
+      - "frontend/test/components/BrandLogo.test.ts#历史 white 输入不再产出白底 PNG，回落到通用透底资产"
+    status: bound
   - id: BUG-143
     batch: T10
     module: frontend
@@ -1816,8 +1834,10 @@ bugs:
       - "commit:4bbc00bf"
     classification: deterministic_regression
     non_property_reason: "一次性 TS/ESLint 编译与模板绑定修复，由 `typecheck`/`lint` 门禁守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/services/mermaid-runtime.test.ts#mermaid runtime whitelist"
+      - "frontend/test/components/HomeSidebar.test.ts#HomeSidebar：右栏只由卡片数据决定"
+    status: bound
   - id: BUG-144
     batch: T10
     module: frontend
@@ -1828,8 +1848,9 @@ bugs:
       - "pr:#30"
     classification: deterministic_regression
     non_property_reason: "纯 CSS `top`/sticky 布局偏移，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/design/scroll-chrome.test.ts#创作页顶栏贴顶吸附（这一页没有站点页头）"
+    status: bound
   - id: BUG-145
     batch: T10
     module: frontend
@@ -1840,8 +1861,9 @@ bugs:
       - "pr:#34"
     classification: deterministic_regression
     non_property_reason: "SSR 首屏动画初始不透明度样式缺陷，由渲染/设计门禁静态断言 `h1` 初始可见。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/design/home-entrance.test.ts#首屏不走进场动画：h1 是关键内容，不能带 SSR initial（opacity:0）"
+    status: bound
   - id: BUG-146
     batch: T10
     module: frontend
@@ -1851,8 +1873,10 @@ bugs:
       - "commit:b6198ac9"
     classification: deterministic_regression
     non_property_reason: "纯首屏视觉排版与 CSS 几何调整，无随机输入域（线条场后于 `2a4f7d0b` 退役）。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/design/banner-framing.test.ts#封面固定 16:9：跨端只有一份形状、两端取值一致"
+      - "frontend/test/components/BannerCarousel.test.ts#空轮播：降级为统一空态（不是空白/报错）"
+    status: bound
   - id: BUG-147
     batch: T10
     module: frontend
@@ -1861,8 +1885,10 @@ bugs:
       - "commit:3c829199"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/site-theme-seo.prop.test.ts#BUG-147: site runtime config bootstrap preserves partial success and sidebar card projections"
+      - "frontend/test/gates/site-runtime-config-parity.test.ts#运行时配置类型来自九段具名契约"
+    status: bound
   - id: BUG-148
     batch: T10
     module: frontend
@@ -1873,8 +1899,10 @@ bugs:
       - "pr:#59"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/site-theme-seo.prop.test.ts#BUG-148: login capabilities boolean matrix projects exact backend json tags"
+      - "frontend/test/components/AuthModal.test.ts#站点关掉手机号登录时，默认 tab 退回密码登录"
+    status: bound
   - id: BUG-149
     batch: T10
     module: frontend
@@ -1884,8 +1912,11 @@ bugs:
       - "commit:14d60e0f"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/deco-motion.prop.test.ts#BUG-149: cover 16:9 imageShaping crop and preview geometry invariants"
+      - "frontend/test/design/banner-framing.test.ts#封面固定 16:9：跨端只有一份形状、两端取值一致"
+      - "frontend/test/utils/image-shaping-parity.test.ts#两端定形工具逐字节同源门禁（真实仓库为绿）"
+    status: bound
   - id: BUG-150
     batch: T10
     module: frontend
@@ -1895,8 +1926,10 @@ bugs:
       - "commit:98fc00bf"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/deco-motion.prop.test.ts#BUG-150: cursor charm free-end sway weighting and zero-frequency settling properties"
+      - "frontend/test/composables/useCursorCharm.test.ts#useCursorCharm：启用条件"
+    status: bound
   - id: BUG-151
     batch: T10
     module: frontend
@@ -1908,8 +1941,11 @@ bugs:
       - "issue:#94"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/deco-motion.prop.test.ts#BUG-151: cursor charm damped pointer follow bounds and substep finiteness properties"
+      - "frontend/test/utils/decoCharmPointerFollow.test.ts#指针端平滑跟随：真的在跟，而不是硬赋值（验收项 1 前半）"
+      - "frontend/test/composables/useCursorCharmPointerFollow.test.ts#useCursorCharm：指针端平滑跟随"
+    status: bound
   - id: BUG-152
     batch: T10
     module: frontend
@@ -1922,8 +1958,9 @@ bugs:
       - "issue:#79"
     classification: deterministic_regression
     non_property_reason: "第三方 `MotionValue` API 误用（`off()` 不存在，应调 `on()` 返回的取消订阅函数），固定生命周期挂载/卸载单测即可锁死。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/composables/useParallax.test.ts#卸载（路由切换销毁）时按 MotionValue 真实 API 取消订阅，不抛异常（#80 回归）"
+    status: bound
   - id: BUG-153
     batch: T10
     module: frontend
@@ -1932,8 +1969,9 @@ bugs:
       - "commit:b2c79267"
     classification: deterministic_regression
     non_property_reason: "单条 Nuxt `routeRules` 路由配置项，由渲染边界门禁断言。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/gates/rendering-boundary.test.ts#/articles 是服务端 301 到 /search，不是普通 SPA（爬虫/无 JS 客户端仍拿到 301）"
+    status: bound
   - id: BUG-154
     batch: T10
     module: frontend
@@ -1943,8 +1981,11 @@ bugs:
       - "commit:3d385b7b"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/reader-swr-cache.prop.test.ts#BUG-154: reader SWR private-field stripping, cache keys, and anonymous SSR cache properties"
+      - "frontend/test/gates/ssr-anonymity.test.ts#SSR 输出不得含用户态（ADR-0016 约束 2）"
+      - "frontend/test/gates/ssr-anonymous-cache.test.ts#匿名 SSR 缓存：TTL 与路由边界（ADR-0016 决策 5）"
+    status: bound
   - id: BUG-155
     batch: T10
     module: frontend
@@ -1954,8 +1995,10 @@ bugs:
       - "commit:755fbd69"
     classification: deterministic_regression
     non_property_reason: "TS 类型签名错误，由 `pnpm typecheck` 编译期门禁保证。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/composables/useReaderSwrAsyncData.test.ts#useReaderSwrAsyncData：useAsyncData 之上的 30s SWR"
+      - "frontend/test/gates/rendering-boundary.test.ts#渲染边界白名单（ADR-0016 决策 1）"
+    status: bound
   - id: BUG-156
     batch: T10
     module: frontend
@@ -1966,8 +2009,10 @@ bugs:
       - "issue:#89"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/services/http-auth.prop.test.ts#BUG-156: write methods never auto-replay, auth error classification, and concurrent 401 verify coalescing"
+      - "frontend/test/services/http-errors.test.ts#http error helpers"
+    status: bound
   - id: BUG-157
     batch: T10
     module: frontend
@@ -1978,8 +2023,9 @@ bugs:
       - "issue:#89"
     classification: deterministic_regression
     non_property_reason: "浏览器 DOM 滚动容器（`scrollIntoView` vs 容器 `scrollTop`）与窄屏断点条件缺陷，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/toc.test.ts#目录跟随的滚动决策"
+    status: bound
   - id: BUG-158
     batch: T10
     module: frontend
@@ -1989,8 +2035,9 @@ bugs:
       - "pr:#142"
     classification: deterministic_regression
     non_property_reason: "Nuxt SSR 与客户端水合时机差异（首帧读 `window`/`matchMedia`），固定 SSR vs client 挂载用例即可验证。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/composables/useSectionReveal.test.ts#减少动态：挂载前保持 SSR 基线（水合一致），挂载后直接可见无过渡（不做淡入）"
+    status: bound
   - id: BUG-159
     batch: T10
     module: frontend
@@ -2000,8 +2047,9 @@ bugs:
       - "pr:#182"
     classification: deterministic_regression
     non_property_reason: "纯 CSS 布局与覆盖定位问题，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/design/banner-veil.test.ts#底部渐黑：只压底部，上半透明"
+    status: bound
   - id: BUG-160
     batch: T10
     module: frontend
@@ -2011,8 +2059,11 @@ bugs:
       - "pr:#183"
     classification: deterministic_regression
     non_property_reason: "CSS 作用域与响应式高度布局问题，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/design/publish-dialog-scope.test.ts#发布弹窗 · 尺寸约束归属"
+      - "frontend/test/design/editorial-hero.test.ts#高度 clamp(380px, 62vh, 620px)，且没有卡片边框与纸面底色"
+      - "frontend/test/pages/outline-detail.test.ts#合集详情页：目录树"
+    status: bound
   - id: BUG-161
     batch: T10
     module: frontend
@@ -2022,8 +2073,10 @@ bugs:
       - "pr:#184"
     classification: deterministic_regression
     non_property_reason: "轮播定时器启停与 CSS `pointer-events: none` 穿透问题，固定行为/样式用例即可验证。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/components/BannerCarousel.test.ts#BannerCarousel：自动轮播"
+      - "frontend/test/design/hero-overlay-clickthrough.test.ts#首屏装饰层点击穿透"
+    status: bound
   - id: BUG-162
     batch: T10
     module: frontend
@@ -2035,8 +2088,12 @@ bugs:
       - "issue:#234"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/reader-swr-cache.prop.test.ts#BUG-162: favorite write patch null-safety and manual SWR refresh bypasses fresh cache"
+      - "frontend/test/components/FavoriteFolderModal.test.ts#再点 ✓ 从该夹移出（不是\"加入\"）"
+      - "frontend/test/components/ImageCropDialog.test.ts#ImageCropDialog · 弹层尺寸（票 242）"
+      - "frontend/test/composables/useChatSocket.test.ts#useChatSocket（WS 只做通知，不做发送）"
+    status: bound
   - id: BUG-163
     batch: T10
     module: frontend
@@ -2046,8 +2103,9 @@ bugs:
       - "commit:393766bb"
     classification: deterministic_regression
     non_property_reason: "纯 CSS 网格列宽与 `max-width` 视觉布局调整，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/design/tokens.test.ts#正文列自己不再收窄：靠放大行宽减少留白，而不是把整列缩进去（验收反馈）"
+    status: bound
   - id: BUG-164
     batch: T10
     module: frontend
@@ -2058,8 +2116,11 @@ bugs:
       - "issue:#250"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/reader-swr-cache.prop.test.ts#BUG-164: pickArticlePrivateState syncs authoritative counts alongside booleans without NaN/negatives"
+      - "frontend/test/gates/reader-private-state.test.ts#用户私有态取数契约（ADR-0016 / 票 #235）"
+      - "frontend/test/pages/articleActionsLayout.test.ts#hero：只留质量评分 + 编辑"
+    status: bound
   - id: BUG-165
     batch: T10
     module: frontend
@@ -2068,8 +2129,10 @@ bugs:
       - "commit:bac65c60"
     classification: gate_canary
     non_property_reason: "静态 lint 与 `check:tokens` 正则门禁命中修复，无业务输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/gates/design-tokens.test.ts#设计 token 漂移门禁：扫描规则"
+      - "scripts/check-design-tokens.mjs#checkProject"
+    status: bound
   - id: BUG-166
     batch: T10
     module: frontend
@@ -2086,8 +2149,11 @@ bugs:
       - "issue:#289"
     classification: deterministic_regression
     non_property_reason: "视觉几何与 SVG 样式返工（目录轨道折线/颈部连接已随迭代移除），以固定几何单测与设计门禁覆盖。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/tocRail.test.ts#buildTocRailNodes：层级定缩进，测量定 y"
+      - "frontend/test/utils/folderCardGeometry.test.ts#缩放系数：容器宽度 / 基宽 321"
+      - "frontend/test/design/message-center.test.ts#颈部整体退役：样式表里没有任何连接形状（选择器、渐变、SVG 全部消失）"
+    status: bound
   - id: BUG-167
     batch: T10
     module: frontend
@@ -2096,8 +2162,10 @@ bugs:
       - "commit:3376a33d"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/site-theme-seo.prop.test.ts#BUG-167: article SEO / JSON-LD and canonical URLs omit empty/whitespace author, tags, and query strings"
+      - "frontend/test/utils/seo.test.ts#canonicalArticleUrl：文章页的规范地址"
+    status: bound
   - id: BUG-168
     batch: T10
     module: frontend
@@ -2106,8 +2174,9 @@ bugs:
       - "commit:0044eaad"
     classification: deterministic_regression
     non_property_reason: "表单必填校验与结果展示接线，固定组件/交互用例即可验证。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/composables/useStudioPublish.test.ts#质量不达标：把分数/差额/问题交给页面，而不是当成普通提交失败"
+    status: bound
   - id: BUG-169
     batch: T10
     module: frontend
@@ -2117,8 +2186,9 @@ bugs:
       - "commit:2f7c604f"
     classification: gate_canary
     non_property_reason: "静态 import 路径规范违规，由前端源码路径门禁拦截。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/gates/src-dir-imports.test.ts#门禁：app/ 内不得用相对路径跨出 srcDir"
+    status: bound
   - id: BUG-170
     batch: T10
     module: frontend
@@ -2129,8 +2199,10 @@ bugs:
       - "issue:#319"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/content-fuzz.prop.test.ts#BUG-170: listPayload and taxonomyOptions {list, count} mapping properties"
+      - "frontend/test/services/category.test.ts#列表响应 → 条目：data 恒为 {list,count}"
+    status: bound
   - id: BUG-171
     batch: T10
     module: frontend
@@ -2139,8 +2211,10 @@ bugs:
       - "commit:e6080d46"
     classification: deterministic_regression
     non_property_reason: "Naive UI 列表插槽 flex 布局缺陷，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/components/RelationCard.test.ts#关系卡片：按钮文案按关系与视图决定"
+      - "frontend/test/pages/studioRelationsPage.test.ts#关注与粉丝：三个视图"
+    status: bound
   - id: BUG-172
     batch: T10
     module: frontend
@@ -2150,8 +2224,10 @@ bugs:
       - "pr:#332"
     classification: deterministic_regression
     non_property_reason: "单张/多张轮播 CSS 占位高度差异，固定 1 张与 >=2 张渲染快照用例即可。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/components/BannerCarousel.test.ts#单张带标题时挂 is-single：把少掉的控件行高度补回来（标题才不会掉到最下沿）"
+      - "frontend/test/design/banner-veil.test.ts#单张轮播：控件行的高度要补回来，标题不能掉到最下沿"
+    status: bound
   - id: BUG-173
     batch: T10
     module: frontend
@@ -2161,8 +2237,10 @@ bugs:
       - "pr:#334"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/content-fuzz.prop.test.ts#BUG-173: visibleOutlineRows allows collapsing ancestor folders of the active article"
+      - "frontend/test/components/OutlineTree.test.ts#收起的文件夹只隐藏后代，点箭头发出 toggle 事件由父页面保存状态"
+    status: bound
   - id: BUG-174
     batch: T10
     module: frontend
@@ -2172,8 +2250,9 @@ bugs:
       - "pr:#338"
     classification: deterministic_regression
     non_property_reason: "纯 CSS 纵横比与 `flex-shrink` 样式缺陷，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/components/AppAvatar.test.ts#头像图片按短边裁切、头像盒不被 flex 压缩（不会变椭圆或被拉宽）"
+    status: bound
   - id: BUG-175
     batch: T10
     module: frontend
@@ -2184,8 +2263,9 @@ bugs:
       - "issue:#359"
     classification: gate_canary
     non_property_reason: "CSS 全局与 scoped 类名碰撞属于静态样式表冲突，由 `global-class-collision` 设计门禁拦截。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/design/global-class-collision.test.ts#全局样式与组件作用域类名不冲突"
+    status: bound
   - id: BUG-176
     batch: T10
     module: frontend
@@ -2195,8 +2275,10 @@ bugs:
       - "pr:#363"
     classification: deterministic_regression
     non_property_reason: "UI 信息排版、对比度与折叠交互修缮，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/components/ProfileHeroCard.test.ts#头部只留关注 / 粉丝两个数字（文章数归右栏成就，阅读量已去重）"
+      - "frontend/test/components/ProfileCollectionShelf.test.ts#ProfileCollectionShelf：收藏架与文章卡片复用同一形态"
+    status: bound
   - id: BUG-177
     batch: T10
     module: frontend
@@ -2206,8 +2288,10 @@ bugs:
       - "pr:#370"
     classification: fuzz
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/content-fuzz.prop.test.ts#BUG-177: highlight splitHighlight / stripHighlight fuzz safety properties"
+      - "frontend/test/components/ProfileRelationList.test.ts#关系列表：只展示，不带关系动作"
+    status: bound
   - id: BUG-178
     batch: T10
     module: frontend
@@ -2217,8 +2301,9 @@ bugs:
       - "pr:#377"
     classification: deterministic_regression
     non_property_reason: "CSS Container Queries / 栅格媒体查询布局问题，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/components/ProfileCollectionShelf.test.ts#有收藏文章时用与分类栏同一套多列文章卡，并高亮当前收藏夹"
+    status: bound
   - id: BUG-179
     batch: T10
     module: frontend
@@ -2228,8 +2313,10 @@ bugs:
       - "pr:#386"
     classification: deterministic_regression
     non_property_reason: "纯 CSS 网格列数（5→6）溢出问题，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/design/article-actions-bar.test.ts#基础容器是六等分网格，六个动作铺满 320px 侧栏"
+      - "frontend/test/components/ArticleActionsBar.test.ts#ArticleActionsBar：六个动作的结构"
+    status: bound
   - id: BUG-180
     batch: T10
     module: frontend
@@ -2239,8 +2326,10 @@ bugs:
       - "pr:#389"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/deco-motion.prop.test.ts#BUG-180: pixel trail spring chain presets, option defaults, and shape curve properties"
+      - "frontend/test/composables/usePixelTrail.test.ts#像素尾迹参数合并"
+    status: bound
   - id: BUG-181
     batch: T10
     module: frontend
@@ -2250,8 +2339,10 @@ bugs:
       - "pr:#392"
     classification: fuzz
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/content-fuzz.prop.test.ts#BUG-181: markdownMath KaTeX 0.16 fuzz resilience and rendering properties"
+      - "frontend/test/composables/markdownMath.test.ts#公式渲染"
+    status: bound
   - id: BUG-182
     batch: T10
     module: frontend
@@ -2282,8 +2373,12 @@ bugs:
       - "issue:#435"
     classification: deterministic_regression
     non_property_reason: "HTML 语义/无障碍属性与 CSS 对齐问题，由 DOM/设计门禁与确定性组件用例覆盖。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/gates/a11y-landmarks.test.ts#单一 <main> 地标"
+      - "frontend/test/components/AppHeader.test.ts#下滚隐藏后页头整体 inert（Tab 不会落到看不见的搜索框）"
+      - "frontend/test/components/StudioWritePublishDialogA11y.test.ts#发布弹窗 · 字段 label 与控件的关联"
+      - "frontend/test/pages/MessageCenterDeleteConfirm.test.ts#消息中心单条删除 · 先确认再执行"
+    status: bound
   - id: BUG-184
     batch: T10
     module: frontend
@@ -2293,8 +2388,10 @@ bugs:
       - "pr:#439"
     classification: deterministic_regression
     non_property_reason: "Canvas/WebGL 视觉边界与 CSS 外框样式问题，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/occluders-visible.test.ts#visibleOccluderRect：布局盒 → 可见盒"
+      - "frontend/test/design/ink-fluid-walls.test.ts#墨流的元素遮罩"
+    status: bound
   - id: BUG-185
     batch: T10
     module: frontend
@@ -2304,8 +2401,10 @@ bugs:
       - "pr:#440"
     classification: deterministic_regression
     non_property_reason: "条件渲染展示分支（有/无封面二态），固定组件用例即可覆盖。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/components/ArticleCover.test.ts#没有封面地址时不渲染任何节点（不留空白框、不留首字块）"
+      - "frontend/test/design/article-cover-shape.test.ts#没有封面时不画任何兜底形状：组件只有「有图」一个分支（票 440）"
+    status: bound
   - id: BUG-186
     batch: T10
     module: frontend
@@ -2323,8 +2422,11 @@ bugs:
       - "pr:#456"
     classification: deterministic_regression
     non_property_reason: "纯 CSS 吸顶偏移、响应式断点与浮层贴边样式问题，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/design/article-aside-height.test.ts#吸顶右栏：按视口高度收敛，不再把底部裁掉"
+      - "frontend/test/design/motion-pass.test.ts#移动端右栏抽屉：开与关都要看得见"
+      - "frontend/test/composables/useStudioAiAssist.test.ts#useStudioAiAssist · 浮层与面板的互斥"
+    status: bound
   - id: BUG-187
     batch: T10
     module: frontend
@@ -2342,8 +2444,10 @@ bugs:
       - "pr:#477"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/content-fuzz.prop.test.ts#BUG-187: reader imageUploadCore non-pass audit statuses and QETag properties"
+      - "frontend/test/utils/imageUploadCore.test.ts#imageUploadCore · QETag 与区域主机"
+    status: bound
   - id: BUG-188
     batch: T10
     module: frontend
@@ -2355,8 +2459,10 @@ bugs:
       - "pr:#473"
     classification: deterministic_regression
     non_property_reason: "首屏动画不透明度与 WebGL 遮罩几何重烘，属于视觉/动效规范与确定性门禁测试。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/design/home-entrance.test.ts#列表首批的初态就是可见的：不做 opacity:0 的错峰入场（票 443）"
+      - "frontend/test/utils/occluders-wall.test.ts#data-ink-wall：显式墙跳过所有启发式"
+    status: bound
   - id: BUG-189
     batch: T10
     module: frontend
@@ -2366,8 +2472,9 @@ bugs:
       - "pr:#521"
     classification: deterministic_regression
     non_property_reason: "单个状态回调遗漏清理调用，`useStudioArticle.test.ts` 固定状态转换用例即可覆盖。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/composables/useStudioArticle.test.ts#pending_audit 时清除本地定形预览，避免编辑器残留未生效的本地 blob 预览"
+    status: bound
   - id: BUG-190
     batch: T10
     module: frontend
@@ -2377,8 +2484,10 @@ bugs:
       - "pr:#522"
     classification: deterministic_regression
     non_property_reason: "纯 CSS 定位与 flex 间距样式缺陷，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/design/jelly-safe-area.test.ts#收起提示跟着右下角把手：贴在把手左侧并吃底部安全区，不再飘到屏幕中部"
+      - "frontend/test/components/HomeSidebar.test.ts#HomeSidebar：右栏卡片垂直间距"
+    status: bound
   - id: BUG-191
     batch: T10
     module: frontend
@@ -2388,8 +2497,10 @@ bugs:
       - "pr:#525"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/content-fuzz.prop.test.ts#BUG-191: usePagedResourceCache unwrapped boolean pagination boundary properties"
+      - "frontend/test/composables/usePagedResourceCache.test.ts#usePagedResourceCache"
+    status: bound
   - id: BUG-192
     batch: T10
     module: frontend
@@ -2399,8 +2510,11 @@ bugs:
       - "pr:#527"
     classification: deterministic_regression
     non_property_reason: "组件导入缺失与布局壳过渡动画闪烁，由组件门禁与固定渲染测试覆盖。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/check-components.mjs#templateTagsOf"
+      - "frontend/test/components/ChipSelect.test.ts#chip 下拉：呈现"
+      - "frontend/test/components/StudioSidebarNav.test.ts#个人中心侧栏：分类入口与关注粉丝合并"
+    status: bound
   - id: BUG-193
     batch: T10
     module: frontend
@@ -2410,8 +2524,10 @@ bugs:
       - "pr:#529"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/content-fuzz.prop.test.ts#BUG-193: useArticleComments in-flight locks, draft preservation on failure, and relation labels"
+      - "frontend/test/composables/useArticleComments.test.ts#评论区：提交"
+    status: bound
   - id: BUG-194
     batch: T10
     module: frontend
@@ -2423,8 +2539,12 @@ bugs:
       - "issue:#543"
     classification: deterministic_regression
     non_property_reason: "CSS 避让/滚动/对齐与 Nuxt SSR 首帧登录态水合时机问题，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/components/JellyLauncher.test.ts#创作页开启底栏避让时挂上 .jelly-launcher--avoid-statusbar 并注入安全底距变量"
+      - "frontend/test/components/JellyAiPanel.test.ts#JellyAiPanel · 对话区暗色滚动条与表格防撑破"
+      - "frontend/test/components/AppHeader.test.ts#页头：SSR 首屏水合一致性与登录入口无白底闪屏"
+      - "frontend/test/components/ImageCaptchaField.test.ts#图形验证码行撑满表单全宽并与输入框灵活分配宽度"
+    status: bound
   - id: BUG-195
     batch: T10
     module: frontend
@@ -2437,8 +2557,11 @@ bugs:
       - "doc:docs/architecture/ai-agent-design.md"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/composables/jelly-agent.prop.test.ts#BUG-195: PageAgent DOM guard subtree inheritance, snapshot bounds, and cross-page bucket sync properties"
+      - "frontend/test/utils/jellyDomController.test.ts#jellyDomController · 物理隔离属性同步"
+      - "frontend/test/composables/useJellyPanel.test.ts#useJellyPanel · 运行态主链路与关闭/停止语义（修订 ADR-0010）"
+    status: bound
   - id: BUG-196
     batch: T10
     module: frontend
@@ -2450,8 +2573,9 @@ bugs:
       - "pr:#555"
     classification: deterministic_regression
     non_property_reason: "Nuxt 4 `<Suspense>` 水合生命周期钩子时序缺陷，固定 hook 触发顺序单测（`ui.test.ts`）即可锁死。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/stores/ui.test.ts#水合首帧延迟同步系统暗色偏好：水合期与 SSR 一致，app:suspense:resolve 后切到系统暗色"
+    status: bound
   - id: BUG-197
     batch: T10
     module: frontend
@@ -2461,8 +2585,10 @@ bugs:
       - "pr:#557"
     classification: deterministic_regression
     non_property_reason: "纯 UI 遮挡定位与层叠顺序调整，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/components/JellyAiPanel.test.ts#创作页底栏避让模式同步抬高桌面面板底边，不压编辑器状态栏"
+      - "frontend/test/components/JellyAiPanel.test.ts#JellyAiPanel · 页面 DOM 操控开关与物理隔离标记（票 #550）"
+    status: bound
   - id: BUG-198
     batch: T10
     module: frontend
@@ -2472,8 +2598,9 @@ bugs:
       - "pr:#559"
     classification: deterministic_regression
     non_property_reason: "纯 CSS `max-width: 100%` 溢出约束，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/design/markdown-svg-overflow.test.ts#正文里的内联 SVG 不许画到正文列外面"
+    status: bound
   - id: BUG-199
     batch: T10
     module: frontend
@@ -2483,8 +2610,10 @@ bugs:
       - "pr:#157"
     classification: deterministic_regression
     non_property_reason: "一次性合集页类型键对齐与设计门禁修正。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/utils/collection.test.ts#collectionOutlineView：详情 → 目录树视图"
+      - "frontend/test/gates/design-tokens.test.ts#设计 token 漂移门禁：扫描规则"
+    status: bound
   - id: BUG-200
     batch: T10
     module: frontend
@@ -2493,8 +2622,9 @@ bugs:
       - "commit:7759bbf9"
     classification: deterministic_regression
     non_property_reason: "一次性 TS import 遗漏修复，已由 `typecheck` 守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/gates/site-runtime-config-parity.test.ts#运行时配置类型来自九段具名契约"
+    status: bound
   - id: BUG-201
     batch: T10
     module: frontend_admin
@@ -2504,8 +2634,10 @@ bugs:
       - "doc:docs/architecture/governance.md#L434"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/unit/admin-domain.prop.test.ts#BUG-201: role and status mapping monotonicity and unknown fallback properties"
+      - "frontend_admin/test/unit/roles.test.ts#角色常量与后端一致"
+    status: bound
   - id: BUG-202
     batch: T10
     module: frontend_admin
@@ -2526,8 +2658,9 @@ bugs:
       - "commit:5d5e9af6"
     classification: gate_canary
     non_property_reason: "Nuxt 自动导入组件名拼写错误，由 `scripts/check-components.mjs` 静态模板解析门禁拦截。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/check-components.mjs#templateTagsOf"
+    status: bound
   - id: BUG-204
     batch: T10
     module: frontend_admin
@@ -2536,8 +2669,9 @@ bugs:
       - "commit:70dac1bc"
     classification: deterministic_regression
     non_property_reason: "固定主题色值 WCAG 对比度问题，由主题单测断言具体对比度。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/unit/theme.test.ts#黄色永不做字色：warning 填充来自三元组，文字一律落到墨色"
+    status: bound
   - id: BUG-205
     batch: T10
     module: frontend_admin
@@ -2546,8 +2680,9 @@ bugs:
       - "commit:422bb2f5"
     classification: deterministic_regression
     non_property_reason: "固定 UI 按钮文案校正，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/unit/admin-regressions.test.ts#BUG-205: SettingsAi save button copy avoids misleading site-level wording"
+    status: bound
   - id: BUG-206
     batch: T10
     module: frontend_admin
@@ -2556,8 +2691,10 @@ bugs:
       - "commit:d1747a08"
     classification: deterministic_regression
     non_property_reason: "单页表单上传交互流程状态断言，无复杂随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/unit/use-image-crop-upload.test.ts#useImageCropUpload · 合规图不弹窗（相差 ≤1%）"
+      - "frontend_admin/test/components/BannerFormModal.test.ts#新建模式：空表单，缺封面不发请求"
+    status: bound
   - id: BUG-207
     batch: T10
     module: frontend_admin
@@ -2567,8 +2704,9 @@ bugs:
       - "pr:#161"
     classification: gate_canary
     non_property_reason: "菜单树与页面文件双向对账由 `verify-gates.sh` §9 门禁守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/unit/menu.test.ts#后台单源路由注册表总对账（reconcileAdminRoutes）"
+    status: bound
   - id: BUG-208
     batch: T10
     module: frontend_admin
@@ -2578,8 +2716,9 @@ bugs:
       - "pr:#177"
     classification: gate_canary
     non_property_reason: "跨 app 目录依赖破坏独立容器构建上下文，属于构建/导入边界守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/unit/admin-regressions.test.ts#BUG-208: admin production app has zero cross-package imports into reader frontend"
+    status: bound
   - id: BUG-209
     batch: T10
     module: frontend_admin
@@ -2589,8 +2728,10 @@ bugs:
       - "pr:#183"
     classification: deterministic_regression
     non_property_reason: "单页预览草稿字段接线与纯分组菜单节点 `path` 判定。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/unit/sidebarCardsPreview.test.ts#富文本卡写了正文就能进预览：正文折成纯文本且保留分段"
+      - "frontend_admin/test/unit/admin-nav-tree.test.ts#点击展开按钮抛出自个分组的 key；没有自身页面的父项不产出可跳转链接"
+    status: bound
   - id: BUG-210
     batch: T10
     module: frontend_admin
@@ -2599,8 +2740,10 @@ bugs:
       - "commit:6d15f4bb"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/unit/auth-admin-gate.prop.test.ts#BUG-210: admin auth gate rejects every non-admin role and forwards captcha fields"
+      - "frontend_admin/test/unit/auth-admin-gate.test.ts#后台会话初始化：只放管理员进来"
+    status: bound
   - id: BUG-211
     batch: T10
     module: frontend_admin
@@ -2610,8 +2753,10 @@ bugs:
       - "commit:d9fb2820"
     classification: deterministic_regression
     non_property_reason: "CSS 语义 token 误选（应使用固定 `--color-surface-inverse`/`--color-on-inverse`），由设计门禁断言。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/unit/admin-flip.test.ts#登录页 hero 是固定深墨面（亮暗两态都用深墨 + 浅字，不随主题翻转）"
+      - "frontend_admin/test/unit/admin-flip.test.ts#登录 / 初始化页的字标明确要求 inverse（深墨面上必须浅字，两态都不隐身）"
+    status: bound
   - id: BUG-212
     batch: T10
     module: frontend_admin
@@ -2621,8 +2766,10 @@ bugs:
       - "pr:#328"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/unit/admin-domain.prop.test.ts#BUG-212: article publish and visibility label/predicate properties"
+      - "frontend_admin/test/unit/articleLabels.test.ts#visibilityLabel"
+    status: bound
   - id: BUG-213
     batch: T10
     module: frontend_admin
@@ -2630,10 +2777,12 @@ bugs:
     sources:
       - "commit:aed494fb"
       - "pr:#329"
-    classification: deterministic_regression
-    non_property_reason: "编辑器工具栏硬编码 URL 常量，固定组件交互测试验证传入用户输入 URL 即可。"
-    test_ref: null
-    status: pending
+    classification: property
+    non_property_reason: null
+    test_ref:
+      - "frontend_admin/test/unit/admin-domain.prop.test.ts#BUG-213: normalizeRichTextLink scheme allowlist and idempotence properties"
+      - "frontend_admin/test/components/SidebarRichTextEditor.test.ts#链接工具：先问地址，再把地址写进正文"
+    status: bound
   - id: BUG-214
     batch: T10
     module: frontend_admin
@@ -2643,8 +2792,9 @@ bugs:
       - "pr:#331"
     classification: deterministic_regression
     non_property_reason: "Naive UI Teleport 节点与 Vue `scoped` CSS 选择器作用范围不匹配，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/unit/banner-title.test.ts#弹窗宽度受控，不铺满全屏（且不能写在 scoped 样式里）"
+    status: bound
   - id: BUG-215
     batch: T10
     module: frontend_admin
@@ -2654,8 +2804,9 @@ bugs:
       - "pr:#339"
     classification: gate_canary
     non_property_reason: "非法 CSS 注释仅在 PostCSS 生产打包暴露，需由 CSS lint / 生产构建检查守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/unit/admin-regressions.test.ts#BUG-215: admin CSS stylesheets contain no PostCSS-breaking // line comments"
+    status: bound
   - id: BUG-216
     batch: T10
     module: frontend_admin
@@ -2667,8 +2818,9 @@ bugs:
       - "pr:#509"
     classification: deterministic_regression
     non_property_reason: "纯 CSS 侧栏缩进层级与选中态样式问题，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/unit/admin-nav-indent.test.ts#侧栏缩进：每个层级都要同时缩进「链接行」与「分组行」"
+    status: bound
   - id: BUG-217
     batch: T10
     module: frontend_admin
@@ -2678,8 +2830,10 @@ bugs:
       - "pr:#381"
     classification: deterministic_regression
     non_property_reason: "Vue `on-error` 图像回退事件与 `v-show` vs `v-if` 挂载生命周期，固定组件用例即可覆盖。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/components/AdminAvatarFallback.test.ts#AdminAvatar：图片加载失败时的回退"
+      - "frontend_admin/test/components/CollectionsAdmin.test.ts#收起状态下保存，仍然带着真实节点（不能因为收起就把树清空）"
+    status: bound
   - id: BUG-218
     batch: T10
     module: frontend_admin
@@ -2691,8 +2845,11 @@ bugs:
       - "pr:#451"
     classification: deterministic_regression
     non_property_reason: "大列表传输压缩与分页渲染性能阈值问题，由 `nginx-gzip.test.mjs` 与大词表组件测试覆盖。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/nginx-gzip.test.mjs#gzip_types 里包含 application/json（API 响应全是 JSON）"
+      - "frontend_admin/test/unit/content-filter-layout.test.ts#过滤示例：按当前词表打星（纯前端演示）"
+      - "frontend_admin/test/components/SettingsAiAndContentLayout.test.ts#关键词过滤吸顶栏瘦身为单行，筛选条移入滚动区，试测压缩为单行且命令行导入收进气泡"
+    status: bound
   - id: BUG-219
     batch: T10
     module: frontend_admin
@@ -2706,8 +2863,10 @@ bugs:
       - "pr:#461"
     classification: deterministic_regression
     non_property_reason: "前端异常捕获遗漏与审核页状态筛选 tab 缺失，固定组件交互用例即可覆盖。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/components/MediaImagesAdmin.test.ts#支持勾选多张图片批量删除，并可切换到紧凑列表视图（scroll-x <= 880）"
+      - "frontend_admin/test/pages/ReviewImages.test.ts#展示视觉卡片网格与完整分页，切换已驳回队列后拉取 block 状态"
+    status: bound
   - id: BUG-220
     batch: T10
     module: frontend_admin
@@ -2717,8 +2876,10 @@ bugs:
       - "pr:#464"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/unit/content-filter.prop.test.ts#BUG-220: splitContentFilterSnippet rune-safe partitioning properties"
+      - "frontend_admin/test/pages/ReviewContentFilter.test.ts#详情抽屉区分拦截词(红)与观察词(黄)高亮，并在底部提供完整处置动作"
+    status: bound
   - id: BUG-221
     batch: T10
     module: frontend_admin
@@ -2727,8 +2888,9 @@ bugs:
       - "commit:86613bf9"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/unit/image-upload.prop.test.ts#BUG-221: admin imageUploadCore audit-status and QETag properties"
+    status: bound
   - id: BUG-222
     batch: T10
     module: frontend_admin
@@ -2738,8 +2900,10 @@ bugs:
       - "pr:#487"
     classification: deterministic_regression
     non_property_reason: "单处 `catch` 块错误消息透传遗漏，固定 mock 失败用例即可覆盖。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/unit/admin-regressions.test.ts#BUG-222: content filter save preserves backend validation error message"
+      - "frontend_admin/test/components/SettingsRuntimeSession.test.ts#后端校验失败时透传业务报错，不吞成裸「保存失败」"
+    status: bound
   - id: BUG-223
     batch: T10
     module: frontend_admin
@@ -2751,8 +2915,10 @@ bugs:
       - "pr:#492"
     classification: gate_canary
     non_property_reason: "模板组件解析与圆角 token 违规由 `check:components`/`check:tokens` 静态门禁拦截。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/check-components.mjs#templateTagsOf"
+      - "frontend_admin/test/unit/design-tokens.test.ts#设计 token 漂移门禁（后台）"
+    status: bound
   - id: BUG-224
     batch: T10
     module: frontend_admin
@@ -2762,8 +2928,9 @@ bugs:
       - "pr:#494"
     classification: deterministic_regression
     non_property_reason: "纯 CSS 表格列宽 `nowrap` 与按钮配色问题，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/components/CommentManager.test.ts#表格宽度 <= 900px（1280px 零溢出），评论 2 行截断，用户 ID 缩短可点击复制"
+    status: bound
   - id: BUG-225
     batch: T10
     module: frontend_admin
@@ -2772,8 +2939,10 @@ bugs:
       - "commit:ed542c9b"
     classification: gate_canary
     non_property_reason: "Vue SFC 语法损坏，由 `vue-tsc`/`nuxt build` 静态编译门禁拦截。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/components/SettingsRuntimeSession.test.ts#SettingsArticleReview 组件行为（回归 E）"
+      - "frontend_admin/test/components/SettingsAiAndContentLayout.test.ts#SettingsArticleReview 合并为 2 张卡，实时放行线徽标随输入联动，并展示 0-100 质量分段条"
+    status: bound
   - id: BUG-226
     batch: T10
     module: frontend_admin
@@ -2783,8 +2952,9 @@ bugs:
       - "pr:#507"
     classification: deterministic_regression
     non_property_reason: "Nuxt 文件系统路由命名规则（`foo.vue` vs `foo/index.vue`）导致的子路由渲染遮蔽，由路由结构测试固定。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/unit/admin-regressions.test.ts#BUG-226: article-review nested route uses index.vue so child keywords page renders"
+    status: bound
   - id: BUG-227
     batch: T10
     module: frontend_admin
@@ -2801,8 +2971,12 @@ bugs:
       - "issue:#549"
     classification: deterministic_regression
     non_property_reason: "Naive UI 标签页用法错误、暗色主题 CSS token/contrast、SPA `<head>` 防白闪脚本与 1280px 表格响应式溢出，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/components/LogsPage.test.ts#渲染全部 6 个可见且可点击的日志类型标签，避免 NTabPane 空白回归"
+      - "frontend_admin/test/components/TrendChart.test.ts#切换主题后等根节点类更新再重绘，避免读到旧主题 CSS 变量"
+      - "frontend_admin/test/unit/theme.test.ts#暗色开关、标签页与警告按钮对比度达标"
+      - "frontend_admin/test/components/ArticlesAdmin.test.ts#紧凑封面盒与无溢出表格宽度（scroll-x <= 900）"
+    status: bound
   - id: BUG-228
     batch: T10
     module: frontend_admin
@@ -2812,8 +2986,10 @@ bugs:
       - "pr:#552"
     classification: deterministic_regression
     non_property_reason: "下拉虚拟滚动选项配置与表格列宽布局问题，固定场景枚举列表与渲染断言即可覆盖。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/components/LogsPage.test.ts#AI 调用场景下拉关闭虚拟滚动并完整暴露全部 11 个场景（含 agent_dom 页面操控）"
+      - "frontend_admin/test/components/DeadLetterPage.test.ts#在 1280×800 视口下表格总宽与 scroll-x 收敛在 920px 以内，操作列完整渲染详情/回放/删除"
+    status: bound
   - id: BUG-229
     batch: T10
     module: frontend_admin
@@ -2823,8 +2999,10 @@ bugs:
       - "pr:#458"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/unit/content-filter.prop.test.ts#BUG-229: content filter surface/status/category/action registry consistency properties"
+      - "frontend_admin/test/unit/content-filter-risk.test.ts#文本面与状态的中文映射"
+    status: bound
   - id: BUG-230
     batch: T10
     module: frontend_admin
@@ -2834,8 +3012,9 @@ bugs:
       - "pr:#483"
     classification: deterministic_regression
     non_property_reason: "一次性文案/注释替换笔误，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend_admin/test/unit/admin-regressions.test.ts#BUG-230: no duplicated 票 票 ticket prefix typo remains in admin sources"
+    status: bound
 
   # ── Batch T11：运维 / 打包 / 门禁批（infra_ops / gates_contract） ──
   - id: BUG-231

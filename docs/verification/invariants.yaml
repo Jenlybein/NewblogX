@@ -453,18 +453,20 @@ invariants:
 
   - id: INV-PURE-004
     module: platform/contentfilter
-    statement: "【过强隐式假设】contentfilter.foldRune 对全角与半角大小写 ASCII 拉丁字母满足完全归一化与幂等性（foldRune(foldRune(r)) == foldRune(r)）。"
+    statement: "contentfilter.foldRune 对全角与半角大小写 ASCII 拉丁字母满足完全归一化与幂等性（foldRune(foldRune(r)) == foldRune(r)），全角大写拉丁词无法绕过小写词表匹配。"
     tier: deductive+property
-    status: 已证伪
+    status: 已证明
     assumptions:
-      - "Go switch 语句无隐式 fallthrough。"
+      - "foldRune 在大小写 switch 之前先将全角 ASCII（U+FF01..U+FF5E）减去 0xFEE0 折叠至半角。"
       - "词表经 compact() 存储小写拉丁 key，AC 自动机按精确 rune 匹配。"
-    bounds: "全部 26 个全角大写拉丁字母 U+FF21..U+FF3A（最小反例 r = 'Ａ' / U+FF21）"
+    bounds: "全部 Unicode 标量值（含 26 个全角大写拉丁字母 U+FF21..U+FF3A）；PR rapid 固定 seed 属性测试 + 演绎证明"
     evidence_ref:
       - docs/verification/proofs/pure-logic-invariants.md
-      - backend/internal/platform/contentfilter/normalize.go:18-33
-    counterexample_ref: docs/verification/counterexamples/INV-PURE-004-foldrune-fullwidth-upper.md
-    resolution: "演绎证明直接发现真缺陷：foldRune('Ａ') 返回半角大写 'A' 后提前退出 switch，未转小写 'a'，导致全角大写 \"ＶＰＮ\" 绕过词表 \"vpn\"。因 platform/contentfilter 超出 T6 独占改动域，登记反例交后续单票/T8 修复（先折全角再转小写）。"
+      - docs/verification/counterexamples/INV-PURE-004-foldrune-fullwidth-upper.md
+      - backend/internal/platform/contentfilter/normalize.go:18-35
+      - backend/internal/platform/contentfilter/contentfilter_prop_test.go:183-223
+    counterexample_ref: null
+    resolution: "修复前 T6 演绎证明发现 foldRune('Ａ') 返回半角大写 'A' 后提前退出 switch 导致 \"ＶＰＮ\" 绕过 \"vpn\"（归档于 evidence_ref 反例文档）。T8（#568）已在 normalize.go 改为先折全角 ASCII 再转小写，并补 TestEngineNormalizationIdempotenceProperty 守卫，T11（#571）核验源码与属性测试后收口为已证明。"
 
   - id: INV-PURE-005
     module: utils/markdown
@@ -645,20 +647,22 @@ invariants:
 
   - id: INV-ARCH-005
     module: platform/es/articlesync
-    statement: "【守卫缺口】全仓所有对 ctype.ID 集合的排序操作均按数值顺序（Uint64()）而非字符串字典序执行。"
+    statement: "全仓所有对 ctype.ID 集合的排序操作均按数值顺序（Uint64()）而非字符串字典序执行。"
     tier: static
-    status: 已证伪
+    status: 已证明
     assumptions:
-      - "ctype.ID 底层类型为 string，天然满足 Go 泛型约束 cmp.Ordered（~string）。"
-      - "archcheck R13 当前仅拦截源码中的直接二元关系运算符 < / <= / > / >=。"
-    bounds: "backend/ 全仓 slices.Sort / cmp.Compare 扫描（命中 3 处）"
+      - "ctype.ID 底层类型为 string，直接比较运算符由 archcheck R13 拦截。"
+      - "全仓 backend/ 已零残留 slices.Sort([]ctype.ID) 等泛型 ~string 字典序调用；articlesync 三处均显式传入 cmp.Compare(a.Uint64(), b.Uint64())。"
+    bounds: "backend/ 全仓 slices.{Sort,Min,Max,IsSorted,BinarySearch,Compare} / cmp.Less 扫描（0 处 ctype.ID 泛型字典序）+ rapid 跨位数 ID 排序属性测试"
     evidence_ref:
-      - backend/internal/platform/es/articlesync/article_sync_load.go:136
-      - backend/internal/platform/es/articlesync/article_sync_load.go:169
-      - backend/internal/platform/es/articlesync/article_sync_update.go:52
       - docs/verification/proofs/pure-logic-invariants.md
-    counterexample_ref: docs/verification/counterexamples/INV-ARCH-005-slices-sort-ctype-id.md
-    resolution: "实测发现 platform/es/articlesync 中 3 处 slices.Sort([]ctype.ID) 对 [10, 9] 产出字典序 [10, 9]。因该包超出 T6 独占改动域，登记为已证伪交后续单票改为 slices.SortFunc(..., cmp.Compare(a.Uint64(), b.Uint64())) 并扩展 R13 拦截泛型有序函数。"
+      - docs/verification/counterexamples/INV-ARCH-005-slices-sort-ctype-id.md
+      - backend/internal/platform/es/articlesync/article_sync_load.go:137-139
+      - backend/internal/platform/es/articlesync/article_sync_load.go:172-174
+      - backend/internal/platform/es/articlesync/article_sync_update.go:53-55
+      - backend/internal/platform/es/articlesync/id_order_prop_test.go:21-62
+    counterexample_ref: null
+    resolution: "修复前 T6 扫描发现 platform/es/articlesync 中 3 处 slices.Sort([]ctype.ID) 对 [10, 9] 产出字典序（归档于 evidence_ref 反例文档）。T9（#569）已将 3 处全部改为 slices.SortFunc(..., cmp.Compare(a.Uint64(), b.Uint64())) 并补 TestArticleSyncIDNormalizationNumericOrderProperty；T11（#571）复扫全仓确认零残留泛型 ctype.ID 排序后收口为已证明（注：archcheck R13 仍仅拦二元关系运算符，后续可继续扩展泛型实例化拦截）。"
 
   # ── 协议 ①：文章发布合规链、额度延迟重审与 24h 兜底扫描（ADR-0023/0025/0028/0030/0037） ──
 
@@ -873,23 +877,25 @@ invariants:
 
   - id: INV-PUB-010
     module: app/outbox_wiring
-    statement: "【跨模块通知缺口】仅当文章真正处于 StatusPublished 且 VisibilityVisible 时，outbox 订阅者 notifySubscriber 才向作者发送「您的文章《X》已发布!」站内信。"
+    statement: "仅当文章真正处于 StatusPublished 且 VisibilityVisible 时，outbox 订阅者 notifySubscriber 才向作者发送「您的文章《X》已发布!」站内信。"
     tier: tla
-    status: 已证伪
+    status: 已证明
     assumptions:
-      - "outboxrelay.Relay.runSubscribers 在前置订阅者返回 error 或 RescheduleError 时仍继续执行后续订阅者。"
-      - "notifySubscriber 处理 article.published 事件时不回查 publish_status 与 visibility_status。"
+      - "notifySubscriber 处理 article.published 事件前从主库回查 publish_status 与 visibility_status，非 StatusPublished 或非 VisibilityVisible 时直接返回 nil。"
+      - "outboxrelay 遇到 RescheduleError 时短路后续订阅者（另见 INV-OUTBOX-004）。"
     bounds:
       MaxRev: 2
       MaxDay: 2
-      CounterexampleDepth: 3
+      FixNotifyVisibilityGuard: true
     evidence_ref:
       - docs/verification/tla/publish_compliance.tla#PublishNoticeOnlyWhenTrulyVisible
+      - docs/verification/tla/publish_compliance.cfg
+      - docs/verification/counterexamples/INV-PUB-010-premature-published-notice.md
       - backend/app/outbox_wiring.go:50-56
-      - backend/app/outbox_wiring.go:154-187
-      - backend/internal/platform/cdc/outboxrelay/relay.go:503-509
-    counterexample_ref: docs/verification/counterexamples/INV-PUB-010-premature-published-notice.md
-    resolution: "TLC 在深度 3（12 generated / 12 distinct，exit=12）证伪：评分失败、低分退草稿、额度延迟重审、转人工与自动拒的文章均会先收到误导性「已发布!」通知。因 outbox_wiring.go 与 outboxrelay/ 归属 T4 独占边界，T3 不越界修改；后续零 DDL 在 notifySubscriber 校验 StatusPublished && VisibilityVisible 即可收口。"
+      - backend/app/outbox_wiring.go:169-174
+      - backend/app/outbox_notify_test.go:230-279
+    counterexample_ref: null
+    resolution: "修复前 T3 TLC（FixNotifyVisibilityGuard=FALSE）在深度 3（12 generated / 12 distinct，exit=12）证伪（归档于 evidence_ref 反例文档）。T4（#564）已在 backend/app/outbox_wiring.go 的 notifySubscriber 补齐 ArticleStatusPublished && ArticleVisibilityVisible 校验与 TestPublishedNoticeSkipsUnvisibleOrNonPublishedArticle；T11（#571）在 publish_compliance.tla/.cfg 开启 FixNotifyVisibilityGuard=TRUE 并纳入 PublishNoticeOnlyWhenTrulyVisible，TLC 0 违例通过。"
 
   - id: INV-PUB-011
     module: app/publish_judge
@@ -1774,18 +1780,20 @@ invariants:
     module: frontend/composables
     statement: "第 3 档写操作确认卡片（含非幂等的 create_draft_with_outline）在 Tab A 确认执行并广播 action_executed 后，Tab B 即使本地 card.status 仍停留在 pending，点击确认也绝不二次调用写接口。"
     tier: tla
-    status: 已证伪
+    status: 已证明
     assumptions:
       - "Tab A 确认成功后调用 markActionExecuted(actionId) 并通过 BroadcastChannel 同步至 Tab B 的 executedActionIds。"
-      - "Tab B 本地消息对象中的 card.status 尚未更新为 'confirmed'。"
+      - "executeConfirmationCard 入口同时检查 card.status === 'confirmed' || isAlreadyExecuted(card.actionId)。"
     bounds:
       BufCap: 1
-      MaxDeltas: 1
-      FixConfirmDedup: false
-      CounterexampleDepth: 10
+      MaxDeltas: 2
+      FixConfirmDedup: true
     evidence_ref:
       - docs/verification/tla/agent_runhub.tla#WriteCardCrossTabAtMostOnce
+      - docs/verification/tla/agent_runhub.cfg
+      - docs/verification/counterexamples/INV-RUNHUB-010-confirm-card-crosstab-dup.md
       - frontend/app/composables/useJellyActions.ts:425-428
       - frontend/app/composables/useJellyPanel.ts:436-456
-    counterexample_ref: docs/verification/counterexamples/INV-RUNHUB-010-confirm-card-crosstab-dup.md
-    resolution: "TLC 在深度 10（1,397 generated / 659 distinct，exit=12）证伪：executeConfirmationCard 仅检查 card.status === 'confirmed' 而未检查 isAlreadyExecuted(card.actionId)，writeCardCount 达 2。建议后续前端独立 1 行修复为 `if (card.status === 'confirmed' || isAlreadyExecuted(card.actionId))` 并将 agent_runhub.cfg 中 FixConfirmDedup 切为 TRUE。"
+      - frontend/test/composables/jelly-agent.prop.test.ts:200-238
+    counterexample_ref: null
+    resolution: "修复前 T5 TLC（FixConfirmDedup=FALSE）在深度 10（1,397 generated / 659 distinct，exit=12）证伪（归档于 evidence_ref 反例文档）。T10（#570）已在 useJellyActions.ts:426 补齐 isAlreadyExecuted(card.actionId) 守卫与跨 Tab fast-check 属性测试；T11（#571）将 agent_runhub.cfg 切换为 FixConfirmDedup=TRUE 并纳入 WriteCardCrossTabAtMostOnce，TLC 0 违例通过。"

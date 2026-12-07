@@ -1,5 +1,4 @@
 import { mount } from "@vue/test-utils";
-import { defineComponent, h } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
@@ -11,61 +10,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  * 所以这里把 NInput 替身展开 `inputProps`，验证的就是最终落到 input 上的值。
  */
 
-vi.mock("naive-ui", () => {
-  const NForm = defineComponent({
-    name: "NForm",
-    setup(_, { slots }) {
-      return () => h("form", slots.default?.());
-    },
-  });
-
-  const NFormItem = defineComponent({
-    name: "NFormItem",
-    props: { label: { type: String, default: "" } },
-    setup(props, { slots }) {
-      return () => h("div", { "data-label": props.label }, slots.default?.());
-    },
-  });
-
-  const NInput = defineComponent({
-    name: "NInput",
-    inheritAttrs: false,
-    props: {
-      value: { type: String, default: "" },
-      type: { type: String, default: "text" },
-      placeholder: { type: String, default: "" },
-      inputProps: { type: Object, default: () => ({}) },
-    },
-    emits: ["update:value"],
-    setup(props, { attrs, emit }) {
-      // 与真实 Naive 对齐：`type` 只认 text/textarea/password（组件库的枚举），
-      // email/tel 这类原生类型必须经 `input-props` 落到内部 input 上。所以替身里
-      // input-props 的 `type` 优先于 prop 的默认值，否则会把 email 覆盖回 text。
-      const nativeType = (props.inputProps as { type?: string }).type ?? props.type;
-      return () =>
-        h("input", {
-          ...attrs,
-          ...props.inputProps,
-          type: nativeType,
-          value: props.value,
-          placeholder: props.placeholder,
-          onInput: (event: Event) => emit("update:value", (event.target as HTMLInputElement).value),
-        });
-    },
-  });
-
-  const NButton = defineComponent({
-    name: "NButton",
-    props: { disabled: { type: Boolean, default: false } },
-    emits: ["click"],
-    setup(props, { slots, emit }) {
-      return () =>
-        h("button", { disabled: props.disabled, onClick: () => emit("click") }, slots.default?.());
-    },
-  });
-
-  return { NForm, NFormItem, NInput, NButton, useMessage: () => ({ success: vi.fn(), warning: vi.fn(), error: vi.fn() }) };
-});
+vi.mock("naive-ui", async () =>
+  (await import("../helpers/naiveStubs")).createNaiveStubs({
+    inputTag: "input",
+    inputForwardProps: true,
+    emitButtonClick: true,
+    message: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
+  }),
+);
 
 vi.mock("~/composables/useCaptchaProof", async () => {
   const { ref } = await import("vue");

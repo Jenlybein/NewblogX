@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { collectOccluders, visibleOccluderRect } from "~/utils/occluders";
+import { createOccluderStageHarness } from "../helpers/occluderStage";
 
 /**
  * 「装饰的墙 = 元素**可见**的外框」。
@@ -13,94 +14,9 @@ import { collectOccluders, visibleOccluderRect } from "~/utils/occluders";
  * 圆角也跟着取裁剪祖先的半径；元素完整落在祖先里时，仍用它自己的半径。
  */
 
-interface FakeRect {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-}
+const { stage, reset } = createOccluderStageHarness();
 
-interface FakeStyle {
-  overflowX?: string;
-  overflowY?: string;
-  borderWidth?: number;
-  radius?: number;
-  ink?: boolean;
-}
-
-const realGetComputedStyle = window.getComputedStyle.bind(window);
-let cleanup: Array<() => void> = [];
-
-function rectOf({ left, top, width, height }: FakeRect): DOMRect {
-  return {
-    left,
-    top,
-    width,
-    height,
-    right: left + width,
-    bottom: top + height,
-    x: left,
-    y: top,
-    toJSON: () => ({ left, top, width, height }),
-  } as DOMRect;
-}
-
-/**
- * 装一台假舞台：`boxes` 给每个元素装假布局盒，`styles` 给它装假计算样式。
- * 返回 host（宿主）与按 `data-test` 取元素的小工具。
- */
-function stage(boxes: Record<string, FakeRect>, styles: Record<string, FakeStyle> = {}) {
-  const host = document.createElement("div");
-  host.innerHTML = Object.keys(boxes)
-    .map((key) => `<div data-test="${key}"></div>`)
-    .join("");
-  // 让 `<data-test>` 之间按需要嵌套：调用方用 `nest` 再挂父子关系。
-  document.body.append(host);
-
-  const byKey = (key: string) => {
-    const el = host.querySelector<HTMLElement>(`[data-test="${key}"]`);
-    if (!el) throw new Error(`stage 缺少节点 ${key}`);
-    return el;
-  };
-
-  for (const [key, box] of Object.entries(boxes)) {
-    byKey(key).getBoundingClientRect = () => rectOf(box);
-  }
-
-  const spy = vi.spyOn(window, "getComputedStyle").mockImplementation((el) => {
-    const key = (el as HTMLElement).dataset?.test;
-    const fake = key ? styles[key] : undefined;
-    if (!fake) return realGetComputedStyle(el as Element);
-    const border = fake.borderWidth ?? 0;
-    return {
-      overflowX: fake.overflowX ?? "visible",
-      overflowY: fake.overflowY ?? "visible",
-      borderTopWidth: `${border}px`,
-      borderRightWidth: `${border}px`,
-      borderBottomWidth: `${border}px`,
-      borderLeftWidth: `${border}px`,
-      borderTopLeftRadius: `${fake.radius ?? 0}px`,
-      display: "block",
-      visibility: "visible",
-      opacity: "1",
-      backgroundColor: fake.ink ? "rgb(28, 27, 25)" : "rgba(0, 0, 0, 0)",
-      boxShadow: "none",
-      textContent: "",
-    } as unknown as CSSStyleDeclaration;
-  });
-
-  cleanup.push(() => {
-    spy.mockRestore();
-    host.remove();
-  });
-
-  return { host, byKey, nest: (parent: string, child: string) => byKey(parent).append(byKey(child)) };
-}
-
-afterEach(() => {
-  for (const fn of cleanup) fn();
-  cleanup = [];
-});
+afterEach(reset);
 
 describe("visibleOccluderRect：布局盒 → 可见盒", () => {
   it("被 overflow: clip + 圆角的卡片裁掉时，墙缩到卡片边、半径取卡片的", () => {

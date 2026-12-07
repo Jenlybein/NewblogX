@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { collectOccluders } from "~/utils/occluders";
+import { createOccluderStageHarness } from "../helpers/occluderStage";
 
 /**
  * 显式墙 `data-ink-wall`（票 441）。
@@ -13,92 +14,9 @@ import { collectOccluders } from "~/utils/occluders";
  * 这些用例只钉判据本身：真实的 DOM/CSS 由设计门禁与线上快照验证。
  */
 
-interface FakeRect {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-}
+const { stage, reset } = createOccluderStageHarness();
 
-interface FakeStyle {
-  overflowX?: string;
-  overflowY?: string;
-  borderWidth?: number;
-  radius?: number;
-  ink?: boolean;
-  opacity?: string;
-  display?: string;
-  visibility?: string;
-}
-
-const realGetComputedStyle = window.getComputedStyle.bind(window);
-let cleanup: Array<() => void> = [];
-
-function rectOf({ left, top, width, height }: FakeRect): DOMRect {
-  return {
-    left,
-    top,
-    width,
-    height,
-    right: left + width,
-    bottom: top + height,
-    x: left,
-    y: top,
-    toJSON: () => ({ left, top, width, height }),
-  } as DOMRect;
-}
-
-/** 假舞台：每个 `data-test="key"` 元素配一个假布局盒 + 假计算样式。 */
-function stage(boxes: Record<string, FakeRect>, styles: Record<string, FakeStyle> = {}) {
-  const host = document.createElement("div");
-  host.innerHTML = Object.keys(boxes)
-    .map((key) => `<div data-test="${key}"></div>`)
-    .join("");
-  document.body.append(host);
-
-  const byKey = (key: string) => {
-    const el = host.querySelector<HTMLElement>(`[data-test="${key}"]`);
-    if (!el) throw new Error(`stage 缺少节点 ${key}`);
-    return el;
-  };
-
-  for (const [key, box] of Object.entries(boxes)) {
-    byKey(key).getBoundingClientRect = () => rectOf(box);
-  }
-
-  const spy = vi.spyOn(window, "getComputedStyle").mockImplementation((el) => {
-    const key = (el as HTMLElement).dataset?.test;
-    const fake = key ? styles[key] : undefined;
-    if (!fake) return realGetComputedStyle(el as Element);
-    const border = fake.borderWidth ?? 0;
-    return {
-      overflowX: fake.overflowX ?? "visible",
-      overflowY: fake.overflowY ?? "visible",
-      borderTopWidth: `${border}px`,
-      borderRightWidth: `${border}px`,
-      borderBottomWidth: `${border}px`,
-      borderLeftWidth: `${border}px`,
-      borderTopLeftRadius: `${fake.radius ?? 0}px`,
-      display: fake.display ?? "block",
-      visibility: fake.visibility ?? "visible",
-      opacity: fake.opacity ?? "1",
-      backgroundColor: fake.ink ? "rgb(28, 27, 25)" : "rgba(0, 0, 0, 0)",
-      boxShadow: "none",
-    } as unknown as CSSStyleDeclaration;
-  });
-
-  cleanup.push(() => {
-    spy.mockRestore();
-    host.remove();
-  });
-
-  return { host, byKey };
-}
-
-afterEach(() => {
-  for (const fn of cleanup) fn();
-  cleanup = [];
-});
+afterEach(reset);
 
 describe("data-ink-wall：显式墙跳过所有启发式", () => {
   it("面积超过上限的墙依然进墙（否则大视口下轮播面板会被踢出）", () => {

@@ -17,29 +17,13 @@ const dialog = vi.hoisted(() => ({ warning: vi.fn(), info: vi.fn(), error: vi.fn
 const categoryService = vi.hoisted(() => ({ getProfileCategories: vi.fn() }));
 const searchService = vi.hoisted(() => ({ searchArticles: vi.fn() }));
 
-vi.mock("naive-ui", async () => {
-  const { defineComponent, h } = await import("vue");
-
-  return {
-    NButton: defineComponent({
-      name: "NButton",
-      props: { disabled: { type: Boolean, default: false }, loading: { type: Boolean, default: false } },
-      setup(props, { slots }) {
-        return () => h("button", { disabled: props.disabled || undefined }, slots.default?.());
-      },
-    }),
-    NModal: defineComponent({
-      name: "NModal",
-      props: { show: { type: Boolean, default: false } },
-      setup(props, { slots }) {
-        return () => h("div", { "data-show": String(props.show) }, [slots.header?.(), slots.default?.(), slots.footer?.()]);
-      },
-    }),
-    NSkeleton: defineComponent({ name: "NSkeleton", setup: () => () => h("div", { class: "n-skeleton" }) }),
-    useMessage: () => message,
-    useDialog: () => dialog,
-  };
-});
+vi.mock("naive-ui", async () =>
+  (await import("../helpers/naiveStubs")).createNaiveStubs({
+    message,
+    dialog,
+    modalMode: "show",
+  }),
+);
 
 vi.mock("~/services/category", () => categoryService);
 vi.mock("~/services/search", () => searchService);

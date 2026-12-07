@@ -1,5 +1,4 @@
 import { flushPromises, mount } from "@vue/test-utils";
-import { defineComponent, h } from "vue";
 import { describe, expect, it, vi } from "vitest";
 
 import StudioWritePublishDialog from "~/components/studio/StudioWritePublishDialog.vue";
@@ -10,103 +9,14 @@ import StudioWritePublishDialog from "~/components/studio/StudioWritePublishDial
 // 合法标题把"去空白后的标题"交给父级、父级说失败时输入框留着让用户改名。
 // 真正发请求、并入下拉、自动选中在 useStudioArticle 的用例里验证。
 
-vi.mock("naive-ui", () => {
-  const NModal = defineComponent({
-    name: "NModal",
-    props: { show: { type: Boolean, default: false } },
-    setup(props, { slots }) {
-      return () => (props.show ? h("div", { "data-test": "modal" }, slots.default?.()) : null);
-    },
-  });
-
-  const NCard = defineComponent({
-    name: "NCard",
-    setup(_, { slots }) {
-      return () => h("section", { "data-test": "card" }, [slots.default?.(), slots.footer?.()]);
-    },
-  });
-
-  const NSelect = defineComponent({
-    name: "NSelect",
-    props: { value: { type: [String, Array], default: null }, options: { type: Array, default: () => [] } },
-    emits: ["update:value"],
-    setup(props) {
-      return () => h("div", { "data-test": "select", "data-value": String(props.value ?? "") });
-    },
-  });
-
-  const NInput = defineComponent({
-    name: "NInput",
-    props: {
-      value: { type: String, default: "" },
-      placeholder: { type: String, default: "" },
-      disabled: { type: Boolean, default: false },
-    },
-    emits: ["update:value"],
-    setup(props, { emit }) {
-      return () =>
-        h("input", {
-          value: props.value,
-          placeholder: props.placeholder,
-          disabled: props.disabled,
-          onInput: (event: Event) => emit("update:value", (event.target as HTMLInputElement).value),
-        });
-    },
-  });
-
-  // ChipSelect 用到的两个容器：面板内容与触发器都渲染出来，
-  // 用例才能断言"选中了什么"（真实 naive 里面板默认隐藏）。
-  const NPopover = defineComponent({
-    name: "NPopover",
-    setup(_, { slots }) {
-      return () => h("div", { "data-test": "popover" }, [slots.trigger?.(), slots.default?.()]);
-    },
-  });
-
-  const NTag = defineComponent({
-    name: "NTag",
-    setup(_, { slots }) {
-      return () => h("span", { "data-test": "tag" }, slots.default?.());
-    },
-  });
-
-  const NButton = defineComponent({
-    name: "NButton",
-    props: {
-      disabled: { type: Boolean, default: false },
-      loading: { type: Boolean, default: false },
-    },
-    emits: ["click"],
-    setup(props, { slots, emit }) {
-      return () =>
-        h("button", { disabled: props.disabled, onClick: () => emit("click") }, slots.default?.());
-    },
-  });
-
-  const NSwitch = defineComponent({
-    name: "NSwitch",
-    props: { value: { type: Boolean, default: false } },
-    emits: ["update:value"],
-    setup() {
-      return () => h("div", { "data-test": "switch" });
-    },
-  });
-
-  // NAlert 只在「质量不达标」时出现：把 header 与正文都渲染出来，
-  // 这样用例能直接断言作者看到的措辞（ADR-0023 要求点名没过的维度）。
-  const NAlert = defineComponent({
-    name: "NAlert",
-    setup(_, { slots }) {
-      return () =>
-        h("div", { "data-test": "alert" }, [
-          h("header", {}, slots.header?.()),
-          slots.default?.(),
-        ]);
-    },
-  });
-
-  return { NModal, NCard, NSelect, NInput, NButton, NSwitch, NAlert, NPopover, NTag };
-});
+vi.mock("naive-ui", async () =>
+  (await import("../helpers/naiveStubs")).createNaiveStubs({
+    modalTestId: "modal",
+    cardTestId: "card",
+    emitButtonClick: true,
+    inputTag: "input",
+  }),
+);
 
 const baseProps = {
   show: true,

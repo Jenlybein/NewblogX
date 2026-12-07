@@ -3607,7 +3607,7 @@ bugs:
     classification: gate_canary
     non_property_reason: "CI workflow 依赖安装步骤遗漏（阶段③待根治隐性跨包依赖）。"
     test_ref:
-      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-262 CI 后台 lint/typecheck/test 与 nightly 均安装读者站依赖"
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-262 后台零跨包 import 读者站且 CI 后台 job 不再安装读者站依赖"
     status: bound
   - id: BUG-263
     batch: T11

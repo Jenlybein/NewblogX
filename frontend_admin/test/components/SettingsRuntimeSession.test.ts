@@ -1,22 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   computed as vueComputed,
-  createApp,
   defineComponent,
   h,
   nextTick,
   onMounted as vueOnMounted,
   ref as vueRef,
   watch as vueWatch,
-  type Component,
 } from 'vue'
 import { ApiBusinessError, ApiTimeoutError } from '~/services/http/errors'
+import { createRuntimeSettingHarness } from '../helpers/naiveStubs'
 import {
   createMemoryRuntimeConfigTransport,
   defaultAiFixture,
   defaultContentFilterFixture,
   defaultSiteFixture,
-  type MemoryRuntimeConfigStore,
 } from '../helpers/memoryRuntimeConfigTransport'
 
 const { messageMock } = vi.hoisted(() => ({
@@ -24,265 +22,9 @@ const { messageMock } = vi.hoisted(() => ({
 }))
 
 vi.mock('naive-ui', async () => {
-  const { defineComponent: dc, h: vh, inject: vInject, provide: vProvide } = await import('vue')
-
-  const passthrough = (name: string) =>
-    dc({
-      name,
-      inheritAttrs: false,
-      setup(_, { slots, attrs }) {
-        return () =>
-          vh('div', { ...attrs, 'data-stub': name }, [
-            slots.header ? slots.header() : null,
-            slots['header-extra'] ? slots['header-extra']() : null,
-            slots.default ? slots.default() : null,
-            slots.footer ? slots.footer() : null,
-          ])
-      },
-    })
-
-  const buttonStub = dc({
-    name: 'NButton',
-    inheritAttrs: false,
-    props: { loading: { type: Boolean, default: false } },
-    setup(_, { slots, attrs }) {
-      return () =>
-        vh(
-          'button',
-          {
-            type: 'button',
-            ...attrs,
-            'data-stub': 'NButton',
-          },
-          slots.default ? slots.default() : [],
-        )
-    },
-  })
-
-  const switchStub = dc({
-    name: 'NSwitch',
-    inheritAttrs: false,
-    props: {
-      value: { type: Boolean, default: false },
-      disabled: { type: Boolean, default: false },
-    },
-    emits: ['update:value'],
-    setup(props, { emit, attrs }) {
-      return () =>
-        vh('input', {
-          ...attrs,
-          type: 'checkbox',
-          checked: props.value,
-          disabled: props.disabled,
-          'data-stub': 'NSwitch',
-          onChange: (event: Event) => {
-            emit('update:value', (event.target as HTMLInputElement).checked)
-          },
-        })
-    },
-  })
-
-  const inputStub = dc({
-    name: 'NInput',
-    inheritAttrs: false,
-    props: { value: { type: String, default: '' } },
-    emits: ['update:value'],
-    setup(props, { emit, attrs }) {
-      return () =>
-        vh(attrs.type === 'textarea' ? 'textarea' : 'input', {
-          ...attrs,
-          value: props.value ?? '',
-          'data-stub': 'NInput',
-          onInput: (event: Event) => {
-            emit('update:value', (event.target as HTMLInputElement | HTMLTextAreaElement).value)
-          },
-        })
-    },
-  })
-
-  const inputNumberStub = dc({
-    name: 'NInputNumber',
-    inheritAttrs: false,
-    props: { value: { type: Number, default: 0 } },
-    emits: ['update:value'],
-    setup(props, { emit, attrs }) {
-      return () =>
-        vh('input', {
-          ...attrs,
-          type: 'number',
-          value: props.value ?? 0,
-          'data-stub': 'NInputNumber',
-          onInput: (event: Event) => {
-            emit('update:value', Number((event.target as HTMLInputElement).value))
-          },
-        })
-    },
-  })
-
-  const selectStub = dc({
-    name: 'NSelect',
-    inheritAttrs: false,
-    props: {
-      value: { type: String, default: '' },
-      options: { type: Array, default: () => [] },
-    },
-    emits: ['update:value'],
-    setup(props, { emit, attrs }) {
-      return () =>
-        vh(
-          'select',
-          {
-            ...attrs,
-            value: props.value,
-            'data-stub': 'NSelect',
-            onChange: (event: Event) => {
-              emit('update:value', (event.target as HTMLSelectElement).value)
-            },
-          },
-          (props.options as Array<{ label: string; value: string }>).map((opt) =>
-            vh('option', { value: opt.value, selected: opt.value === props.value }, opt.label),
-          ),
-        )
-    },
-  })
-
-  const checkboxGroupKey = Symbol('NCheckboxGroup')
-  const checkboxGroupStub = dc({
-    name: 'NCheckboxGroup',
-    inheritAttrs: false,
-    props: { value: { type: Array, default: () => [] } },
-    emits: ['update:value'],
-    setup(props, { slots, emit, attrs }) {
-      const toggle = (item: string, checked: boolean) => {
-        const cur = (props.value as string[]).map(String)
-        const next = checked
-          ? Array.from(new Set([...cur, item]))
-          : cur.filter((v) => v !== item)
-        emit('update:value', next)
-      }
-      const isChecked = (item: string) => (props.value as string[]).map(String).includes(item)
-      vProvide(checkboxGroupKey, { toggle, isChecked })
-      return () => vh('div', { ...attrs, 'data-stub': 'NCheckboxGroup' }, slots.default ? slots.default() : [])
-    },
-  })
-
-  const checkboxStub = dc({
-    name: 'NCheckbox',
-    inheritAttrs: false,
-    props: { value: { type: String, default: '' } },
-    setup(props, { slots, attrs }) {
-      const group = vInject(checkboxGroupKey, null) as null | {
-        toggle: (item: string, checked: boolean) => void
-        isChecked: (item: string) => boolean
-      }
-      return () =>
-        vh('label', { 'data-stub': 'NCheckboxLabel' }, [
-          vh('input', {
-            ...attrs,
-            type: 'checkbox',
-            value: props.value,
-            checked: group ? group.isChecked(props.value) : false,
-            'data-stub': 'NCheckbox',
-            onChange: (event: Event) => {
-              group?.toggle(props.value, (event.target as HTMLInputElement).checked)
-            },
-          }),
-          ...(slots.default ? slots.default() : []),
-        ])
-    },
-  })
-
-  return {
-    NAlert: passthrough('NAlert'),
-    NButton: buttonStub,
-    NCard: dc({
-      name: 'NCard',
-      inheritAttrs: false,
-      setup(_, { slots, attrs }) {
-        return () =>
-          vh('div', { ...attrs, 'data-stub': 'NCard' }, [
-            slots.header ? slots.header() : null,
-            slots['header-extra'] ? slots['header-extra']() : null,
-            ...(slots.default ? slots.default() : []),
-          ])
-      },
-    }),
-    NCheckbox: checkboxStub,
-    NCheckboxGroup: checkboxGroupStub,
-    NDivider: passthrough('NDivider'),
-    NForm: passthrough('NForm'),
-    NFormItem: dc({
-      name: 'NFormItem',
-      inheritAttrs: false,
-      props: { label: { type: String, default: '' } },
-      setup(props, { slots, attrs }) {
-        return () =>
-          vh('div', { ...attrs, 'data-stub': 'NFormItem', 'data-label': props.label }, [
-            slots.label ? slots.label() : null,
-            slots.default ? slots.default() : null,
-            slots.feedback ? slots.feedback() : null,
-          ])
-      },
-    }),
-    NInput: inputStub,
-    NInputNumber: inputNumberStub,
-    NModal: dc({
-      name: 'NModal',
-      inheritAttrs: false,
-      props: { show: { type: Boolean, default: false } },
-      setup(props, { slots, attrs }) {
-        return () =>
-          props.show
-            ? vh('div', { ...attrs, 'data-stub': 'NModal' }, [
-                slots.default ? slots.default() : null,
-                slots.footer ? slots.footer() : null,
-              ])
-            : null
-      },
-    }),
-    NPopconfirm: dc({
-      name: 'NPopconfirm',
-      inheritAttrs: false,
-      emits: ['positive-click'],
-      setup(_, { slots, emit }) {
-        return () =>
-          vh('div', { 'data-stub': 'NPopconfirm' }, [
-            slots.trigger ? slots.trigger() : null,
-            vh('div', { 'data-stub': 'NPopconfirmContent' }, slots.default ? slots.default() : []),
-            vh(
-              'button',
-              {
-                type: 'button',
-                'data-stub': 'NPopconfirmConfirm',
-                onClick: () => emit('positive-click'),
-              },
-              '确认',
-            ),
-          ])
-      },
-    }),
-    NPopover: dc({
-      name: 'NPopover',
-      inheritAttrs: false,
-      props: { show: { type: Boolean, default: false } },
-      setup(_, { slots, attrs }) {
-        return () =>
-          vh('span', { ...attrs, 'data-stub': 'NPopover' }, [
-            slots.trigger ? slots.trigger() : null,
-            vh('div', { 'data-stub': 'NPopoverContent' }, slots.default ? slots.default() : []),
-          ])
-      },
-    }),
-    NRadio: passthrough('NRadio'),
-    NRadioButton: passthrough('NRadioButton'),
-    NRadioGroup: passthrough('NRadioGroup'),
-    NSelect: selectStub,
-    NSlider: inputNumberStub,
-    NSpace: passthrough('NSpace'),
-    NSwitch: switchStub,
-    NTag: passthrough('NTag'),
-    useMessage: () => messageMock,
-  }
+  const { createSettingsNaiveStubs } = await import('../helpers/naiveStubs')
+  const stubs = createSettingsNaiveStubs({ messageMock })
+  return { ...stubs, NSlider: stubs.NInputNumber }
 })
 
 // AiProviderList 独立于运行时配置段，在 SettingsAiModels 里以桩替换并派发模型池快照。
@@ -323,35 +65,16 @@ const { default: SettingsArticleReview } = await import(
 const { default: SettingsMail } = await import('~/components/settings/SettingsMail.vue')
 const { default: SettingsDeco } = await import('~/components/settings/SettingsDeco.vue')
 
-const mounted: Array<{ app: ReturnType<typeof createApp>; host: HTMLElement }> = []
-
-async function mountWithStore(component: Component, store: MemoryRuntimeConfigStore) {
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const app = createApp(component)
-  app.provide(RUNTIME_CONFIG_TRANSPORT_KEY, store)
-  app.mount(host)
-  mounted.push({ app, host })
-  await vi.waitFor(() => {
-    expect(host.querySelector('[data-stub="NForm"]')).not.toBeNull()
-  })
-  return host
-}
-
-function findButton(host: HTMLElement, text: string): HTMLButtonElement {
-  const btn = [...host.querySelectorAll('button')].find((el) => el.textContent?.includes(text))
-  expect(btn, `未找到按钮「${text}」`).toBeDefined()
-  return btn!
-}
+const { mountWithStore, findButton, unmountAll } = createRuntimeSettingHarness(
+  RUNTIME_CONFIG_TRANSPORT_KEY,
+  vi.waitFor,
+)
 
 afterEach(() => {
   messageMock.success.mockReset()
   messageMock.error.mockReset()
   messageMock.warning.mockReset()
-  for (const { app, host } of mounted.splice(0)) {
-    app.unmount()
-    host.remove()
-  }
+  unmountAll()
 })
 
 describe('SettingsAi 组件行为（ai.basics 切片隔离 + 错误透传）', () => {

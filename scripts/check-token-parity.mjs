@@ -19,6 +19,9 @@
 // 退出码：0 = 逐字节一致；1 = 不一致或文件缺失
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { describeByte, findFirstDifference } from "./check-image-shaping-parity.mjs";
+
+export { findFirstDifference };
 
 /** 两端各自那份 tokens.css（相对仓库根）。 */
 export const TOKEN_FILES = {
@@ -36,55 +39,6 @@ export function findRepoRoot(fromDir = process.cwd()) {
     if (parent === dir) return resolve(fromDir);
     dir = parent;
   }
-}
-
-/** 把字符串 / Buffer 统一成 Buffer（比较与偏移都按原始字节）。 */
-function toBuffer(content) {
-  return Buffer.isBuffer(content) ? content : Buffer.from(String(content), "utf8");
-}
-
-/** 字节偏移对应的行号（1-based）：数它前面的换行符。 */
-function lineAt(buffer, offset) {
-  let line = 1;
-  const end = Math.min(offset, buffer.length);
-  for (let index = 0; index < end; index += 1) {
-    if (buffer[index] === 0x0a) line += 1;
-  }
-  return line;
-}
-
-/**
- * 找第一个不同的字节。
- *
- * @returns {null | { offset: number, leftLine: number, rightLine: number,
- *   leftSize: number, rightSize: number, leftByte: number | null, rightByte: number | null }}
- */
-export function findFirstDifference(left, right) {
-  const leftBuffer = toBuffer(left);
-  const rightBuffer = toBuffer(right);
-  const shared = Math.min(leftBuffer.length, rightBuffer.length);
-
-  let offset = 0;
-  while (offset < shared && leftBuffer[offset] === rightBuffer[offset]) offset += 1;
-
-  if (offset === leftBuffer.length && offset === rightBuffer.length) return null;
-
-  return {
-    offset,
-    leftLine: lineAt(leftBuffer, offset),
-    rightLine: lineAt(rightBuffer, offset),
-    leftSize: leftBuffer.length,
-    rightSize: rightBuffer.length,
-    leftByte: offset < leftBuffer.length ? leftBuffer[offset] : null,
-    rightByte: offset < rightBuffer.length ? rightBuffer[offset] : null,
-  };
-}
-
-/** 把一个字节表示成可读形式（`0x5b '['` / `（无此字节）`）。 */
-function describeByte(byte) {
-  if (byte === null) return "（该文件在此处已结束）";
-  const char = byte >= 0x20 && byte <= 0x7e ? String.fromCharCode(byte) : "·";
-  return `0x${byte.toString(16).padStart(2, "0")} '${char}'`;
 }
 
 /**

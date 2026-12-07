@@ -161,11 +161,17 @@ test("backend-integration 与 backend-integration-race 不再在全部 8 个 run
   }
 });
 
-test("contract-types 不为 frontend_admin 多余安装读者站依赖；frontend-lint 为 deco 校验提供 Go 缓存", () => {
+test("frontend_admin CI job 不再为跨包 import 多余安装读者站依赖；frontend-lint 为 deco 校验提供 Go 缓存", () => {
   const jobs = splitTopLevelJobs(readFileSync(ciPath, "utf8"));
-  const ct = jobs.get("contract-types");
-  assert.ok(ct);
-  assert.doesNotMatch(ct, /working-directory:\s*frontend\b/, "contract-types 不需要为 admin 安装 frontend 依赖");
+  for (const jobId of ["frontend-lint", "frontend-typecheck", "frontend-test", "contract-types"]) {
+    const body = jobs.get(jobId);
+    assert.ok(body, `缺少 ${jobId} job`);
+    assert.doesNotMatch(
+      body,
+      /working-directory:\s*frontend\b/,
+      `${jobId} 不应再为 frontend_admin 安装 frontend 依赖`,
+    );
+  }
 
   const fl = jobs.get("frontend-lint");
   assert.ok(fl);

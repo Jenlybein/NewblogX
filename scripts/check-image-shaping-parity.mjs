@@ -126,7 +126,7 @@ export function findFirstDifference(left, right) {
 }
 
 /** 把一个字节表示成可读形式（`0x5b '['` / `（无此字节）`）。 */
-function describeByte(byte) {
+export function describeByte(byte) {
   if (byte === null) return "（该文件在此处已结束）";
   const char = byte >= 0x20 && byte <= 0x7e ? String.fromCharCode(byte) : "·";
   return `0x${byte.toString(16).padStart(2, "0")} '${char}'`;

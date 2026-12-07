@@ -419,15 +419,9 @@ jobs:
 
       - run: node ../scripts/gates/install.mjs pnpm
 
-      # 后台测试跨包 import 读者站纯函数（../frontend/app/utils/*），lint/typecheck/test 仍需读者站依赖。
-      - name: 安装读者站依赖（后台跨包 import 需要）
-        if: matrix.app == 'frontend_admin'
-        run: node ../scripts/gates/install.mjs pnpm
-        working-directory: frontend
-
-      # 仅由同时装完两端依赖的 frontend_admin (lint) 担任 PR 唯一写者（main 由 cache-warm.yml 预热）。
+      # 由 frontend (lint) 担任 PR 唯一写者（main 由 cache-warm.yml 预热）。
       - name: 保存统一 pnpm store 缓存（仅未精确命中时）
-        if: matrix.app == 'frontend_admin' && steps.pnpm-cache.outputs.cache-hit != 'true'
+        if: matrix.app == 'frontend' && steps.pnpm-cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
@@ -537,11 +531,6 @@ jobs:
 
       - run: node ../scripts/gates/install.mjs pnpm
 
-      - name: 安装读者站依赖（后台跨包 import 需要）
-        if: matrix.app == 'frontend_admin'
-        run: node ../scripts/gates/install.mjs pnpm
-        working-directory: frontend
-
       - run: pnpm typecheck
 
   # ── 契约 → 前端派生类型：未入库 + 可复现生成且结构完整（ADR-0003）──
@@ -633,11 +622,6 @@ jobs:
             pnpm-store-v1-${{ runner.os }}-node${{ env.NODE_VERSION }}-
 
       - run: node ../scripts/gates/install.mjs pnpm
-
-      - name: 安装读者站依赖（后台跨包 import 需要）
-        if: matrix.app == 'frontend_admin'
-        run: node ../scripts/gates/install.mjs pnpm
-        working-directory: frontend
 
       - run: pnpm test:coverage
 

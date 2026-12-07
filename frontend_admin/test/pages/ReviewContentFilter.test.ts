@@ -1,6 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h } from 'vue'
 
 import ReviewContentFilterPage from '~/pages/review/content-filter.vue'
 
@@ -16,117 +15,18 @@ const dialogMock = vi.hoisted(() => ({
 }))
 
 vi.mock('~/services/admin', () => adminApi)
-vi.mock('~/components/admin/AdminInfoTip.vue', () => ({
-  default: defineComponent({
-    name: 'AdminInfoTip',
-    props: { text: { type: String, default: '' } },
-    setup(props) {
-      return () => h('span', { 'data-role': 'admin-info-tip', 'data-text': props.text })
-    },
-  }),
-}))
+vi.mock('~/components/admin/AdminInfoTip.vue', async () => (await import('../helpers/naiveStubs')).createAdminInfoTipStub())
 
 vi.mock('naive-ui', async () => {
-  const passthrough = (name: string) =>
-    defineComponent({ name, setup: (_, { slots, attrs }) => () => h('div', attrs, [slots.header?.(), slots.default?.(), slots.footer?.()]) })
-
-  return {
-    NButton: defineComponent({
-      name: 'NButton',
-      props: { disabled: Boolean, loading: Boolean },
-      emits: ['click'],
-      setup(props, { slots, emit, attrs }) {
-        return () => h('button', { ...attrs, disabled: props.disabled, onClick: () => emit('click') }, slots.default?.())
-      },
-    }),
-    NCard: defineComponent({
-      name: 'NCard',
-      setup(_, { slots, attrs }) {
-        return () => h('section', { ...attrs, 'data-role': 'admin-card-instance' }, [slots.header?.(), slots.default?.()])
-      },
-    }),
-    NDataTable: defineComponent({
-      name: 'NDataTable',
-      props: {
-        columns: { type: Array, default: () => [] },
-        data: { type: Array, default: () => [] },
-        scrollX: { type: Number, default: 0 },
-        checkedRowKeys: { type: Array, default: () => [] },
-      },
-      emits: ['update:checkedRowKeys'],
-      setup(props, { emit }) {
-        return () => h('div', {
-          'data-role': 'risk-table',
-          'data-col-count': String(props.columns.length),
-          'data-scroll-x': String(props.scrollX),
-        }, [
-          h('button', { 'data-role': 'select-first-row', onClick: () => emit('update:checkedRowKeys', ['hit-1']) }, 'select'),
-          ...(props.data as Record<string, unknown>[]).map((row, rowIdx) =>
-            h('div', { key: rowIdx, 'data-role': 'risk-row' },
-              (props.columns as { render?: (r: unknown) => unknown }[]).map((col, colIdx) =>
-                col.render ? h('div', { key: colIdx }, [col.render(row) as never]) : null)),
-          ),
-        ])
-      },
-    }),
-    NDatePicker: passthrough('NDatePicker'),
-    NDescriptions: passthrough('NDescriptions'),
-    NDescriptionsItem: passthrough('NDescriptionsItem'),
-    NDrawer: defineComponent({
-      name: 'NDrawer',
-      props: { show: Boolean },
-      emits: ['update:show'],
-      setup(props, { slots }) {
-        return () => (props.show ? h('aside', { 'data-role': 'risk-drawer' }, slots.default?.()) : null)
-      },
-    }),
-    NDrawerContent: defineComponent({
-      name: 'NDrawerContent',
-      props: { title: { type: String, default: '' } },
-      setup(props, { slots }) {
-        return () => h('div', [
-          h('header', props.title),
-          h('div', { 'data-role': 'drawer-body' }, slots.default?.()),
-          h('footer', { 'data-role': 'drawer-footer' }, slots.footer?.()),
-        ])
-      },
-    }),
-    NEmpty: passthrough('NEmpty'),
-    NInput: defineComponent({
-      name: 'NInput',
-      props: { value: { type: String, default: '' } },
-      emits: ['update:value'],
-      setup(props, { emit, attrs }) {
-        return () => h('input', { ...attrs, value: props.value, onInput: (e: Event) => emit('update:value', (e.target as HTMLInputElement).value) })
-      },
-    }),
-    NInputNumber: defineComponent({
-      name: 'NInputNumber',
-      props: { value: { type: Number, default: 7 } },
-      emits: ['update:value'],
-      setup(props, { emit, attrs }) {
-        return () => h('input', { ...attrs, type: 'number', value: String(props.value), onInput: (e: Event) => emit('update:value', Number((e.target as HTMLInputElement).value)) })
-      },
-    }),
-    NPopconfirm: defineComponent({
-      name: 'NPopconfirm',
-      emits: ['positiveClick'],
-      setup(_, { slots, emit }) {
-        return () => h('span', { 'data-role': 'popconfirm', onClick: () => emit('positiveClick') }, slots.trigger?.())
-      },
-    }),
-    NSelect: passthrough('NSelect'),
-    NSpace: passthrough('NSpace'),
-    NTag: defineComponent({
-      name: 'NTag',
-      props: { type: { type: String, default: 'default' } },
-      setup(props, { slots, attrs }) {
-        return () => h('span', { ...attrs, 'data-tag-type': props.type }, slots.default?.())
-      },
-    }),
-    useMessage: () => messageMock,
-    useDialog: () => dialogMock,
-  }
+  const { createAdminPageNaiveStubs } = await import('../helpers/naiveStubs')
+  return createAdminPageNaiveStubs({
+    messageMock,
+    dialogMock,
+    cardRole: 'admin-card-instance',
+    table: { role: 'risk-table', rowRole: 'risk-row', selectableRowKey: 'hit-1' },
+    drawerRole: 'risk-drawer',
+    drawerDetailedContent: true,
+  })
 })
 
 const sampleHit = {

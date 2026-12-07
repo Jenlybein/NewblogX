@@ -122,6 +122,9 @@ describe('后台中文字体：跟随读者站走系统字体栈（token 同源�
     expect(facesOfFamily(fontsCss, 'Noto Sans SC')).toHaveLength(0)
     expect(facesOfFamily(fontsCss, 'Noto Sans SC Fallback')).toHaveLength(0)
     expect(fontsCss).not.toMatch(/noto-sans-sc/iu)
+    expect(readFileSync(join(projectDir, 'package.json'), 'utf8')).not.toContain(
+      '@fontsource/noto-sans-sc',
+    )
   })
 
   it('src 指向的文件真实存在（拼错路径 = 字体静默不加载）', () => {

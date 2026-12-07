@@ -1,6 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, inject, provide } from 'vue'
 
 import ModerationAppealsPage from '~/pages/moderation/appeals.vue'
 
@@ -15,110 +14,20 @@ const dialogMock = vi.hoisted(() => ({
 }))
 
 vi.mock('~/services/admin', () => adminApi)
-vi.mock('~/components/admin/AdminInfoTip.vue', () => ({
-  default: defineComponent({
-    name: 'AdminInfoTip',
-    props: { text: { type: String, default: '' } },
-    setup(props) {
-      return () => h('span', { 'data-role': 'admin-info-tip', 'data-text': props.text })
-    },
-  }),
-}))
+vi.mock('~/components/admin/AdminInfoTip.vue', async () => (await import('../helpers/naiveStubs')).createAdminInfoTipStub())
 
 vi.mock('naive-ui', async () => {
-  const passthrough = (name: string) =>
-    defineComponent({ name, setup: (_, { slots, attrs }) => () => h('div', attrs, [slots.header?.(), slots.default?.(), slots.footer?.()]) })
-
-  return {
-    NButton: defineComponent({
-      name: 'NButton',
-      props: { disabled: Boolean, loading: Boolean },
-      emits: ['click'],
-      setup(props, { slots, emit, attrs }) {
-        return () => h('button', { ...attrs, disabled: props.disabled, onClick: () => emit('click') }, slots.default?.())
-      },
-    }),
-    NCard: passthrough('NCard'),
-    NDataTable: defineComponent({
-      name: 'NDataTable',
-      props: {
-        columns: { type: Array, default: () => [] },
-        data: { type: Array, default: () => [] },
-        scrollX: { type: Number, default: 0 },
-      },
-      setup(props) {
-        return () => h('div', {
-          'data-role': 'appeals-table',
-          'data-col-count': String(props.columns.length),
-          'data-scroll-x': String(props.scrollX),
-          'data-first-col': String((props.columns[0] as { title?: string } | undefined)?.title || ''),
-        }, (props.data as Record<string, unknown>[]).map((row, rowIdx) =>
-          h('div', { key: rowIdx, 'data-role': 'appeal-row' },
-            (props.columns as { render?: (r: unknown) => unknown }[]).map((col, colIdx) =>
-              col.render ? h('div', { key: colIdx }, [col.render(row) as never]) : null)),
-        ))
-      },
-    }),
-    NEmpty: defineComponent({
-      name: 'NEmpty',
-      props: { description: { type: String, default: '' } },
-      setup(props) {
-        return () => h('div', { 'data-role': 'appeals-empty' }, props.description)
-      },
-    }),
-    NInput: defineComponent({
-      name: 'NInput',
-      props: { value: { type: String, default: '' } },
-      emits: ['update:value'],
-      setup(props, { emit, attrs }) {
-        return () => h('textarea', { ...attrs, value: props.value, onInput: (e: Event) => emit('update:value', (e.target as HTMLTextAreaElement).value) })
-      },
-    }),
-    NModal: defineComponent({
-      name: 'NModal',
-      props: { show: Boolean, title: { type: String, default: '' } },
-      emits: ['update:show'],
-      setup(props, { slots }) {
-        return () => (props.show ? h('div', { 'data-role': 'appeal-reject-modal' }, [slots.default?.(), slots.footer?.()]) : null)
-      },
-    }),
-    NPagination: defineComponent({
-      name: 'NPagination',
-      props: { page: { type: Number, default: 1 }, itemCount: { type: Number, default: 0 } },
-      emits: ['update:page'],
-      setup(props, { emit }) {
-        return () => h('div', { 'data-role': 'appeals-pagination', 'data-count': String(props.itemCount) }, [
-          h('button', { 'data-role': 'page-2', onClick: () => emit('update:page', 2) }, '2'),
-        ])
-      },
-    }),
-    NSpace: passthrough('NSpace'),
-    NTabs: defineComponent({
-      name: 'NTabs',
-      props: { value: { type: String, default: '' } },
-      emits: ['update:value'],
-      setup(props, { slots, emit }) {
-        provide('tab-select', (v: string) => emit('update:value', v))
-        return () => h('div', { 'data-role': 'appeal-status-tabs', 'data-value': props.value }, slots.default?.())
-      },
-    }),
-    NTab: defineComponent({
-      name: 'NTab',
-      props: { name: { type: String, required: true } },
-      setup(props, { slots }) {
-        const select = inject<(v: string) => void>('tab-select', () => {})
-        return () => h('button', { 'data-role': `appeal-tab-${props.name}`, onClick: () => select(props.name) }, slots.default?.())
-      },
-    }),
-    NTag: defineComponent({
-      name: 'NTag',
-      setup(_, { slots, attrs }) {
-        return () => h('span', attrs, slots.default?.())
-      },
-    }),
-    useMessage: () => messageMock,
-    useDialog: () => dialogMock,
-  }
+  const { createAdminPageNaiveStubs } = await import('../helpers/naiveStubs')
+  return createAdminPageNaiveStubs({
+    messageMock,
+    dialogMock,
+    table: { role: 'appeals-table', rowRole: 'appeal-row', includeFirstCol: true },
+    emptyRole: 'appeals-empty',
+    inputTag: 'textarea',
+    modalRole: 'appeal-reject-modal',
+    pagination: { role: 'appeals-pagination', countMode: 'itemCount' },
+    tabs: { role: 'appeal-status-tabs', tabRolePrefix: 'appeal-tab-' },
+  })
 })
 
 const sampleAppeal = {

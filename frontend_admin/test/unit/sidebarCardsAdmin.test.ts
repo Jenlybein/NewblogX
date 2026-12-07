@@ -21,7 +21,7 @@ import type {
   SidebarCardsSavePayload,
   SiteSidebarCardItem,
 } from "~/types/api";
-import { sidebarCardViews } from "../../../frontend/app/utils/sidebarCards";
+import { sidebarCardViews } from "~/utils/sidebarCardViews";
 
 /**
  * 后台右栏卡片管理器的纯函数层。
@@ -339,9 +339,12 @@ describe("右栏卡片管理器：富文本卡正文", () => {
     expect(updateSidebarCardContent(drafts, "not-there", "<p>x</p>")).toEqual(drafts);
 
     const saved = fakeSave(toSidebarCardsSavePayload(drafts));
+    expect(saved[0]?.content).toContain("<h2>更新日志</h2>");
     const views = sidebarCardViews(fakeReader(saved));
     const richView = views.find(view => view.kind === "rich_text");
-    expect(richView?.contentHtml).toContain("<h2>更新日志</h2>");
+    // 后台本地预览折成纯文本（读者侧 DOMPurify HTML 清洗由 frontend/test/utils/sidebarCards.test.ts 锁定）。
+    expect(richView?.contentHtml).toContain("更新日志");
+    expect(richView?.contentHtml).toContain("重点");
     expect(richView?.contentHtml).not.toContain("<script");
     expect(richView?.contentHtml).not.toContain("iframe");
   });

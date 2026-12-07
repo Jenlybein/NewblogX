@@ -475,17 +475,6 @@ async function probe() {
   max-width: 100%;
 }
 
-.settings-footer {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.settings-dirty-hint {
-  color: var(--color-ink-muted);
-  font-size: 0.75rem;
-}
-
 @media (max-width: 640px) {
   .storage-grid {
     grid-template-columns: minmax(0, 1fr);

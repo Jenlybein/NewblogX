@@ -258,17 +258,6 @@ const regionOptions = [
   gap: 0.25rem;
 }
 
-.settings-footer {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.settings-dirty-hint {
-  color: var(--color-ink-muted);
-  font-size: 0.75rem;
-}
-
 @media (max-width: 640px) {
   .mail-switch-grid,
   .mail-grid {

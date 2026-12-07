@@ -1,6 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, inject, provide } from 'vue'
 
 import ReviewImagesPage from '~/pages/review/images.vue'
 
@@ -16,104 +15,18 @@ const dialogMock = vi.hoisted(() => ({
 }))
 
 vi.mock('~/services/admin', () => adminApi)
-vi.mock('~/components/admin/AdminInfoTip.vue', () => ({
-  default: defineComponent({
-    name: 'AdminInfoTip',
-    props: { text: { type: String, default: '' } },
-    setup(props) {
-      return () => h('span', { 'data-role': 'admin-info-tip', 'data-text': props.text })
-    },
-  }),
-}))
+vi.mock('~/components/admin/AdminInfoTip.vue', async () => (await import('../helpers/naiveStubs')).createAdminInfoTipStub())
 
 vi.mock('naive-ui', async () => {
-  const passthrough = (name: string) =>
-    defineComponent({ name, setup: (_, { slots, attrs }) => () => h('div', attrs, [slots.header?.(), slots['header-extra']?.(), slots.default?.(), slots.footer?.()]) })
-
-  return {
-    NButton: defineComponent({
-      name: 'NButton',
-      props: { disabled: Boolean, loading: Boolean },
-      emits: ['click'],
-      setup(props, { slots, emit, attrs }) {
-        return () => h('button', { ...attrs, disabled: props.disabled, 'data-loading': String(Boolean(props.loading)), onClick: () => emit('click') }, slots.default?.())
-      },
-    }),
-    NCard: passthrough('NCard'),
-    NCheckbox: defineComponent({
-      name: 'NCheckbox',
-      props: { checked: Boolean },
-      emits: ['update:checked'],
-      setup(props, { emit, attrs }) {
-        return () => h('input', {
-          ...attrs,
-          type: 'checkbox',
-          checked: props.checked,
-          onChange: (e: Event) => emit('update:checked', (e.target as HTMLInputElement).checked),
-        })
-      },
-    }),
-    NEmpty: defineComponent({
-      name: 'NEmpty',
-      props: { description: { type: String, default: '' } },
-      setup(props) {
-        return () => h('div', { 'data-role': 'empty' }, props.description)
-      },
-    }),
-    NInput: defineComponent({
-      name: 'NInput',
-      props: { value: { type: String, default: '' } },
-      emits: ['update:value'],
-      setup(props, { emit, attrs }) {
-        return () => h('input', { ...attrs, value: props.value, onInput: (e: Event) => emit('update:value', (e.target as HTMLInputElement).value) })
-      },
-    }),
-    NModal: defineComponent({
-      name: 'NModal',
-      props: { show: Boolean, title: { type: String, default: '' } },
-      emits: ['update:show'],
-      setup(props, { slots, attrs }) {
-        return () => (props.show ? h('div', { ...attrs, 'data-role': 'lightbox-modal' }, [slots.default?.(), slots.footer?.()]) : null)
-      },
-    }),
-    NPagination: defineComponent({
-      name: 'NPagination',
-      props: { page: { type: Number, default: 1 }, itemCount: { type: Number, default: 0 } },
-      emits: ['update:page'],
-      setup(props, { emit }) {
-        return () => h('div', { 'data-role': 'pagination', 'data-count': String(props.itemCount) }, [
-          h('button', { 'data-role': 'page-2', onClick: () => emit('update:page', 2) }, '2'),
-        ])
-      },
-    }),
-    NSpace: passthrough('NSpace'),
-    NSpin: passthrough('NSpin'),
-    NTabs: defineComponent({
-      name: 'NTabs',
-      props: { value: { type: String, default: '' } },
-      emits: ['update:value'],
-      setup(props, { slots, emit }) {
-        provide('tab-select', (v: string) => emit('update:value', v))
-        return () => h('div', { 'data-role': 'queue-tabs', 'data-value': props.value }, slots.default?.())
-      },
-    }),
-    NTab: defineComponent({
-      name: 'NTab',
-      props: { name: { type: String, required: true } },
-      setup(props, { slots }) {
-        const select = inject<(v: string) => void>('tab-select', () => {})
-        return () => h('button', { 'data-role': `tab-${props.name}`, onClick: () => select(props.name) }, slots.default?.())
-      },
-    }),
-    NTag: defineComponent({
-      name: 'NTag',
-      setup(_, { slots, attrs }) {
-        return () => h('span', attrs, slots.default?.())
-      },
-    }),
-    useMessage: () => messageMock,
-    useDialog: () => dialogMock,
-  }
+  const { createAdminPageNaiveStubs } = await import('../helpers/naiveStubs')
+  return createAdminPageNaiveStubs({
+    messageMock,
+    dialogMock,
+    emptyRole: 'empty',
+    modalRole: 'lightbox-modal',
+    pagination: { role: 'pagination', countMode: 'itemCount' },
+    tabs: { role: 'queue-tabs', tabRolePrefix: 'tab-' },
+  })
 })
 
 const sampleImages = [

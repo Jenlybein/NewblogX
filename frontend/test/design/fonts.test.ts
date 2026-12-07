@@ -246,8 +246,11 @@ describe("中文字体不再自托管：改走系统字体栈（ADR-0016 决策 
     // 反向断言：把 Noto 两档 @font-face 加回来（首屏 2.3 MB）就会红。
     expect(facesOfFamily(fontsCss, "Noto Sans SC")).toHaveLength(0);
     expect(facesOfFamily(fontsCss, "Noto Sans SC Fallback")).toHaveLength(0);
-    // 不只看族名：任何一条 @font-face 的 src 都不许指向 noto-sans-sc 的整包文件。
+    // 不只看族名：任何一条 @font-face 的 src 都不许指向 noto-sans-sc 的整包文件，package.json 也不得残留该依赖。
     expect(fontsCss).not.toMatch(/noto-sans-sc/iu);
+    expect(readFileSync(join(projectDir, "package.json"), "utf8")).not.toContain(
+      "@fontsource/noto-sans-sc",
+    );
   });
 
   it("每一条 src 的 woff2 都真实存在于 node_modules（剩下的 Sora / Inter 继续自托管）", () => {

@@ -279,3 +279,383 @@ invariants:
       - backend/internal/platform/mysql/ddl/schema.sql:238-253
     counterexample_ref: docs/verification/counterexamples/INV-CHAT-007-same-ms-watermark.md
     resolution: "TLC 在深度 4（173 generated / 116 distinct，exit=12）证伪：因 visibility.go 采用严格 `send_time > watermark.send_time`，同毫秒新消息被过滤；对端同毫秒发送时 unread_count 暂升为 1 直至 30 分钟 ReconcileChatUnread 覆盖回 0。属零 DDL + 非单调 FNV-1a 主键的数学边界（无越权/数据损坏风险），已修订 INV-CHAT-005 显式声明严格大于水位毫秒前提；若后续需消除 1ms 窗口，须另立 ADR 评估在 Send 中将 send_time 钳至 > watermark.send_time 或新增序号列。"
+
+  # ── 协议 ⑦：运行时配置多段原子写、密钥脱敏回写与现读快照（ADR-0020 / #566） ──
+
+  - id: INV-CFG-001
+    module: platform/config
+    statement: "敏感占位符 SensitivePlaceholder（\"******\"）永不作为真实密钥落库（无论明文还是密文）且永不进入进程内运行时配置缓存；ResolveSensitive 在写锁内先做回滚，sealSectionForStore 另设纵深防线拒绝未回滚的字面量 \"******\"。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "全部敏感配置字段均登记在 sectionRegistry.Secrets（当前 4 项：mail.secret_key / storage.secret_key / oauth.app_key / sms.access_key_secret）。"
+      - "所有运行时配置写路径均经由 RuntimeConfigService.Mutate -> sealSectionForStore 落库。"
+      - "库内初始不存在人工手工注入的字面量 \"******\" 历史行；若存在，再次保存时由 sealSectionForStore 失败关闭拦截，迫使管理员显式清空或轮换。"
+    bounds:
+      Writers: "{w1, w2}"
+      RealSecrets: "{s1, s2}"
+      MaxOps: 2
+      RegisteredSections: 11
+      SecretSections: 4
+    evidence_ref:
+      - docs/verification/tla/runtime_config_secrets.tla#PlaceholderNeverPersisted
+      - docs/verification/tla/runtime_config_secrets.cfg
+      - backend/internal/platform/config/effective.go:433-447
+      - backend/internal/platform/config/secrets.go:45-85
+      - backend/internal/platform/config/runtime_invariants_test.go
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过；已补齐 sealSectionForStore 纵深拦截与单测 TestMutate_RejectsUnresolvedSensitivePlaceholder。"
+
+  - id: INV-CFG-002
+    module: platform/config
+    statement: "密钥脱敏与回写严格满足三语义闭环：后台出站经 MaskSecrets 恒返回 \"******\"（永不回显明文）；入站 \"******\" 保留 writeMu 下当前明文、\"\" 真清除（空串不加密）、其余非空字符串覆盖并经 secretbox AES-256-GCM 加密落库；缺少主密钥（sealer == nil）时写非空密钥失败关闭拒绝，不静默存明文。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "4 个含密钥段（mail / storage / oauth / sms）均经由 site/app.Service 调用 config.ResolveSectionSecrets。"
+      - "公开可读段仅 site / deco，与 4 个含密钥段严格不相交（由 ASSUME 静态校验）。"
+      - "secretbox.Box.Seal 对空串返回空串、对 nil Box 写非空值返回 ErrNoMasterKey。"
+    bounds:
+      Writers: "{w1, w2}"
+      InboundSecrets: "{'******', '', s1, s2}"
+      MaxOps: 2
+      ResolveTruthTablePairs: 12
+    evidence_ref:
+      - docs/verification/tla/runtime_config_secrets.tla#SecretSealedAtRest
+      - docs/verification/tla/runtime_config_secrets.tla#AdminOutboundAlwaysMasked
+      - docs/verification/tla/runtime_config_secrets.tla#ResolveSemanticsExact
+      - backend/internal/platform/config/registry.go:55-266
+      - backend/internal/platform/config/secrets.go:45-126
+      - backend/internal/platform/secretbox/secretbox.go:120-139
+      - backend/internal/platform/config/secrets_test.go:15-204
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC + 全量 12 组 ResolveSensitive 真值表 ASSUME 0 违例通过。"
+
+  - id: INV-CFG-003
+    module: platform/config
+    statement: "RuntimeConfigService.Mutate 在 writeMu 串行化下执行「读-改-写」并在单数据库事务内原子 upsert 所有已声明段（含 Unscoped() 恢复软删行）；任意回调/加密/事务失败均零副作用回滚；提交后仅将本次声明的段应用到缓存，未声明段的回调改写绝不泄漏进内存；并发 Snapshot() 永不观测到撕裂的多段半提交视图。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "底层关系库事务提供 ACID 原子性，同事务内多条 upsertPayload 要么全提交要么全回滚。"
+      - "缓存指针切换与读取受 mu sync.RWMutex 保护，且 Mutate 仅通过 entry.Apply 同步本次 sections 列表内的段。"
+      - "CommitDB 至 SwapCache 的极短窗口内，并发读者仍观测到上一份完整自洽的多段快照，直至指针原子切换。"
+    bounds:
+      Writers: "{w1, w2}"
+      SectionSets: "{{site}, {mail}, {site, mail}}"
+      MaxOps: 2
+      UnlistedMutationInjected: true
+      SoftDeleteRevival: true
+    evidence_ref:
+      - docs/verification/tla/runtime_config_secrets.tla#MultiSectionAtomicVisibility
+      - docs/verification/tla/runtime_config_secrets.tla#CacheCoherentWhenQuiescent
+      - backend/internal/platform/config/runtime.go:471-565
+      - backend/internal/platform/config/secrets_test.go:206-257
+      - backend/internal/platform/config/runtime_invariants_test.go
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 0 违例通过；已修复 Mutate 将未声明段改动直接换入 s.cache 的真实缺陷（TestMutate_UnlistedSectionEditsDoNotLeakIntoCache + 并发多段快照 -race 单测通过）。"
+
+  - id: INV-CFG-004
+    module: platform/config
+    statement: "Provider 现读闭包与 Snapshot() 每次返回当前已提交配置的完整深拷贝（覆盖全部 11 段内的切片、map 与指针，含 AI.QuickPrompts 与 AI.Active 及其 Fields）：写提交完成后立即可见无陈旧捕获，且调用方修改返回副本或入参切片/指针永不污染 live cache 或 defaults。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "消费方持有 EffectiveConfig / aiConfLoader 现读闭包，而非在进程启动期缓存静态结构体副本。"
+      - "RuntimeConfig.clone() 与 setCache() 均执行全字段深拷贝（已核对全部 11 个 conf.* 结构定义）。"
+    bounds:
+      Writers: "{w1, w2}"
+      MaxOps: 2
+      SnapshotMutationChecked: true
+    evidence_ref:
+      - docs/verification/tla/runtime_config_secrets.tla#ProviderReadFreshAndIsolated
+      - backend/internal/platform/config/runtime.go:48-120
+      - backend/internal/platform/config/effective.go:449-533
+      - backend/app/ai_wiring.go:66-80
+      - backend/internal/platform/config/runtime_invariants_test.go
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 0 违例通过；已修复 RuntimeConfig.clone() 遗漏深拷贝 AI.QuickPrompts 切片与 AI.Active 指针（含 Fields map）及 setCache 浅拷贝的高风险缺陷（TestSnapshot_DeepClonesAIQuickPromptsAndActive -race 通过）。"
+
+  - id: INV-CFG-005
+    module: site/app
+    statement: "【过强隐式假设】词表段保存后触发的 contentFilterChanged 回调总按数据库提交顺序重建线上 AC 过滤引擎，并发保存结束后引擎词表必与最新缓存一致。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "两名管理员并发触发 UpdateArticleReview / UpdateContentFilter，且 contentFilterChanged 钩子位于 Mutate（writeMu）返回之后执行。"
+      - "contentfilter.Engine.Rebuild 通过 atomic.Value.Store 无版本号覆写当前匹配器。"
+    bounds:
+      Writers: "{w1, w2}"
+      MaxOps: 2
+      CounterexampleDepth: 9
+    evidence_ref:
+      - docs/verification/tla/runtime_config_secrets.tla#PostCommitHookMatchesCache
+      - backend/internal/site/app/service.go:613-616
+      - backend/internal/site/app/service.go:649-689
+      - backend/internal/platform/contentfilter/contentfilter.go:133-143
+    counterexample_ref: docs/verification/counterexamples/INV-CFG-005-content-filter-hook-order.md
+    resolution: "TLC 在深度 9（23,472 generated / 5,135 distinct，exit=12，1s）证伪：w1 提交 v1 释放 writeMu、w2 提交 v2 并先完成 Rebuild(v2)，随后 w1 执行 Rebuild(v1) 覆写线上引擎，导致 liveTrieVer=1 != epoch=2。因 backend/internal/site/app 不在 T6 独占改动域内，保留现状并建议后续把 contentFilterChanged 收进 writeMu 内或改为持锁重读最新快照。"
+
+  # ── 纯领域逻辑演绎 / 结构归纳证明（#566） ─────────────────────────────
+
+  - id: INV-PURE-001
+    module: platform/config
+    statement: "mergeMaps / mergeJSON 满足 JSON 深度合并契约：未提及键与 override 中值为 null 的键不覆盖基线默认值；双侧同为 JSON object 时按树深严格递减递归合并；标量、数组与类型不匹配一律以 override 整体替换；空串/\"null\" 载荷回退基线；对任意有限无环 map 满足幂等性 mergeMaps(x, x) == x。"
+    tier: deductive+property
+    status: 已证明
+    assumptions:
+      - "输入为有限无环 JSON 值树，且结构体持久化字段均带 snake_case json tag（由 TestAllSections_都有jsonTag 守护）。"
+      - "整数绝对值 <= 2^53（IEEE-754 float64 精确整数域）。"
+      - "结合律仅在模式同构树上成立；(map, scalar, map) 跨类型三元组不满足结合律（已给出反例）。"
+    bounds: "按 JSON 树深 d(v) ∈ N 的无界结构归纳 + 单元/代数用例验证"
+    evidence_ref:
+      - docs/verification/proofs/pure-logic-invariants.md
+      - backend/internal/platform/config/merge.go:22-88
+      - backend/internal/platform/config/merge_test.go:10-149
+      - backend/internal/platform/config/runtime_invariants_test.go
+    counterexample_ref: null
+    resolution: "已完成结构归纳证明，并补充幂等性与非同构结合律反例单测。"
+
+  - id: INV-PURE-002
+    module: platform/config
+    statement: "【过强隐式假设】从运行时配置动态 map（如 ai.scene_skills）中删除一个在 site_default_settings.yaml 中存在默认值的键后，进程重启合并不会将该键复活。"
+    tier: deductive+property
+    status: 已证伪
+    assumptions:
+      - "site_default_settings.yaml:200-212 为 ai.scene_skills 预置了 search_answer / moderation / scoring 三个默认键。"
+      - "decodeSection 经由 mergeMaps 对所有 JSON object 执行无 schema 递归合并。"
+    bounds: "最小 2 键 map 反例（search_answer + moderation）"
+    evidence_ref:
+      - docs/verification/proofs/pure-logic-invariants.md
+      - backend/internal/platform/config/merge.go:69-88
+      - backend/config/site_default_settings.yaml:200-216
+      - backend/internal/platform/config/runtime_invariants_test.go
+    counterexample_ref: docs/verification/counterexamples/INV-PURE-002-scene-skills-resurrection.md
+    resolution: "保留 mergeMaps 深度合并契约以守住「新增结构体字段零迁移」；删除 map 键会重启复活，显式写入空数组 [] 可靠覆盖（数组整体替换）。后续若需真删默认 map 键须引入显式整表替换路径白名单。"
+
+  - id: INV-PURE-003
+    module: platform/contentfilter
+    statement: "contentfilter.Engine.Filter 对任意合法 UTF-8 输入保持 1:1 foldRune 长度、影子串下标 shadowIndex 严格递增、回映区间满足 0 <= start < end <= N、mergeSpans 产出两两严格不交的精确并集，且输出 Masked 与输入按 rune 严格等长（仅非白名单覆盖区间替换为 '*'）。"
+    tier: deductive+property
+    status: 已证明
+    assumptions:
+      - "输入 text 为合法 UTF-8（非法字节在替换路径由 []rune 转为 U+FFFD，与 RuneCountInString 口径一致）。"
+      - "findSpans 显式过滤越界与空 emit（0 <= Begin < End <= len(shadowIndex)）。"
+      - "白名单覆盖命中仍保留在 result.Hits 中且 Masked=false，调用方判拒发必须检查 hit.Masked。"
+    bounds: "按原文 rune 长度 N ∈ N 与排序后区间数 |S| ∈ N 的无界循环归纳"
+    evidence_ref:
+      - docs/verification/proofs/pure-logic-invariants.md
+      - backend/internal/platform/contentfilter/normalize.go:18-94
+      - backend/internal/platform/contentfilter/match.go:22-186
+      - backend/internal/platform/contentfilter/contentfilter.go:154-164
+    counterexample_ref: null
+    resolution: "已完成归纳证明；白名单命中保留在 Hits（Masked=false）与全角大写折叠缺陷（见 INV-PURE-004）已显式拆出。"
+
+  - id: INV-PURE-004
+    module: platform/contentfilter
+    statement: "【过强隐式假设】contentfilter.foldRune 对全角与半角大小写 ASCII 拉丁字母满足完全归一化与幂等性（foldRune(foldRune(r)) == foldRune(r)）。"
+    tier: deductive+property
+    status: 已证伪
+    assumptions:
+      - "Go switch 语句无隐式 fallthrough。"
+      - "词表经 compact() 存储小写拉丁 key，AC 自动机按精确 rune 匹配。"
+    bounds: "全部 26 个全角大写拉丁字母 U+FF21..U+FF3A（最小反例 r = 'Ａ' / U+FF21）"
+    evidence_ref:
+      - docs/verification/proofs/pure-logic-invariants.md
+      - backend/internal/platform/contentfilter/normalize.go:18-33
+    counterexample_ref: docs/verification/counterexamples/INV-PURE-004-foldrune-fullwidth-upper.md
+    resolution: "演绎证明直接发现真缺陷：foldRune('Ａ') 返回半角大写 'A' 后提前退出 switch，未转小写 'a'，导致全角大写 \"ＶＰＮ\" 绕过词表 \"vpn\"。因 platform/contentfilter 超出 T6 独占改动域，登记反例交后续单票/T8 修复（先折全角再转小写）。"
+
+  - id: INV-PURE-005
+    module: utils/markdown
+    statement: "maskMathBlocks 对任意 L 行输入必然终止且总行扫描次数 <= 61*L（O(L)，单个未闭合 $$ 最多前瞻 mathBlockSpan=60 行后按原文保留）；在 LF 行尾、正文无保留 token、等长三字符围栏前提下，restoreMathBlocks 永不静默丢失非空块级公式，且空公式块被剔除以规避 goldmark-mathjax panic。"
+    tier: deductive+property
+    status: 已证明
+    assumptions:
+      - "终止性与 O(L) 扫描上界无前置假设。"
+      - "无损往返前提：输入行尾为 LF（非 CRLF）；正文不含字面量 jellymathblock<k>x7f3a；围栏为等长三字符（``` / ~~~）且公式块内不穿插围栏；块高 <= 60 行。"
+    bounds: "任意行数 L ∈ N，前瞻常数 mathBlockSpan = 60"
+    evidence_ref:
+      - docs/verification/proofs/pure-logic-invariants.md
+      - backend/utils/markdown/math_blocks.go:35-212
+    counterexample_ref: null
+    resolution: "已完成终止性与有界往返演绎证明，并在证明文档 §3 逐行列出 6 处超出前置假设时的已知边界缺陷（4 反引号提前闭合、固定 token 冲突、CRLF 残留 \\r、跨围栏配对、空列表项丢标记、tab 字节宽度）。"
+
+  - id: INV-PURE-006
+    module: kernel/page
+    statement: "PageInfo.GetLimit() 恒落在 [1, 100]、NormalizePage() >= 1；在 count <= math.MaxInt - limit + 1 前提下，GetPage(count) 落在 [1, max(1, ceil(count/limit))]，count > 0 时 0 <= GetOffset(count) < count，且归一化满足幂等性。"
+    tier: deductive+property
+    status: 已证明
+    assumptions:
+      - "count <= math.MaxInt - limit + 1（充分条件 count <= math.MaxInt - 99），避免 page.go:43 `(count + limit - 1) / limit` 有符号整数溢出。"
+      - "GetOffsetNoCount() 假设 NormalizePage() - 1 <= math.MaxInt / GetLimit()。"
+    bounds: "int 域（64 位下 count <= 2^63 - 100），Limit ∈ int，Page ∈ int"
+    evidence_ref:
+      - docs/verification/proofs/pure-logic-invariants.md
+      - backend/internal/kernel/page/page.go:15-68
+    counterexample_ref: null
+    resolution: "已完成整数除法分情况演绎证明，并显式标出 (count + limit - 1) 溢出边界（建议后续改写为 (count-1)/limit + 1）。"
+
+  - id: INV-PURE-007
+    module: site/app
+    statement: "NormalizeCaptcha 严格区分「0/空串回落默认值」（driver / width / height / expire_seconds / length / source / bg_color）与「0 合法保留」（noise_count / max_skew / dot_count），按驱动清零不适用字段（max_skew / dot_count 刻意不清零），越界一律返回 CodeSiteCaptchaInvalid（不静默夹取），且对合法非 NaN 输出满足幂等性。"
+    tier: deductive+property
+    status: 已证明
+    assumptions:
+      - "input.MaxSkew 非 math.NaN()（HTTP JSON 入口由 RFC 8259 / encoding/json 保证）。"
+      - "captcha.ParseBGColor 正确判定 #RRGGBB / #RRGGBBAA。"
+    bounds: "3 种驱动枚举 × 12 个配置字段全量分情况分析"
+    evidence_ref:
+      - docs/verification/proofs/pure-logic-invariants.md
+      - backend/internal/site/app/captcha.go:86-256
+    counterexample_ref: null
+    resolution: "已完成逐字段演绎证明，并记录 2 处边界 caveat：MaxSkew=NaN 绕过 `< 0 || > 1`、dedupCaptchaSource 仅去 ASCII 空白且区分大小写（\"aA\" 可通过 >= 2）。"
+
+  - id: INV-PURE-008
+    module: ai
+    statement: "ResolveRoute 严格执行 Scene -> Profile -> Provider -> Active 三层优先级（未绑定路由的 agent_router 优先复用有效 fast 档位，其余回落 default）；当档位显式绑定了 provider_id 但模型池中缺失时失败关闭返回 CodeAIProviderMissing（绝不静默退回无关 Active）；备用模型永不与主模型同 ID；保存期内置 default 档位不可删除。"
+    tier: deductive+property
+    status: 已证明
+    assumptions:
+      - "aiConf.Active 与 aiConf.Providers 由装配层现读注入，Provider.ID 唯一。"
+      - "若需显式传递 Temperature == 0，须注意 routing.go:38 `if profile.Temperature > 0` 会回退到全局 aiConf.Temperature。"
+    bounds: "无循环 6 条控制流全路径穷举分析"
+    evidence_ref:
+      - docs/verification/proofs/pure-logic-invariants.md
+      - backend/internal/ai/routing.go:26-143
+      - backend/internal/site/app/ai_routing.go:320-424
+    counterexample_ref: null
+    resolution: "已完成全路径演绎证明，并记录 Temperature==0 被全局值覆盖、NaN 放行与 map 键 TrimSpace 无序碰撞 3 处边界 caveat。"
+
+  - id: INV-PURE-009
+    module: article
+    statement: "文章发布质量闸门 evaluateQuality（同步 judgeQuality 与异步 assessDeferredQuality 共用）满足木桶规则：Passed <=> (total >= PassScore + GrayBandWidth) && (对所有维度 d, d.Score >= PassScore)；驳回时 Gap = max(0, PublishLine - total) >= 0 且 (Gap > 0 || len(WeakDimensions) >= 1)；端口缺失时失败关闭返回 CodeArticleScoreUnavailable。"
+    tier: deductive+property
+    status: 已证明
+    assumptions:
+      - "空 dims 切片空真通过维度检查，有意退化为仅判总分（quality_gate.go:132-134）。"
+      - "QualityGate.Effective() 将 PassScore 收敛至 [0,100]、GrayBandWidth 收敛至 [0,20]，不做交叉校验（PassScore+GrayBandWidth > 100 时不可达）。"
+    bounds: "任意 total ∈ int 与有限维度切片 dims（含 len(dims)=0）"
+    evidence_ref:
+      - docs/verification/proofs/pure-logic-invariants.md
+      - backend/internal/article/app/quality_gate.go:61-155
+      - backend/internal/article/app/quality_deferred.go:16-42
+      - backend/conf/site/enter.go:288-310
+      - backend/internal/ai/scoring/ai_scoring_shape.go:139-199
+    counterexample_ref: null
+    resolution: "已完成演绎证明，并同步记录 ai_scoring_shape.go Greeting 分支未设 structureCap 的不对称性（总分仍受 lowest+15 与 totalCap=30 封顶）。"
+
+  - id: INV-PURE-010
+    module: comment
+    statement: "【过强隐式假设】comment 与 user 两个模块的禁言天数归一化函数对输入 raw = 0 具有统一业务语义。"
+    tier: deductive+property
+    status: 已证伪
+    assumptions:
+      - "两模块分别使用 int 0 作为领域哨兵值，未引入独立枚举或指针三态。"
+    bounds: "最小单点反例 raw = 0（及 MuteUntilAt days > 106751 溢出边界）"
+    evidence_ref:
+      - docs/verification/proofs/pure-logic-invariants.md
+      - backend/internal/comment/domain/admin.go:149-161
+      - backend/internal/user/domain/rule.go:114-139
+    counterexample_ref: docs/verification/counterexamples/INV-PURE-010-mute-days-zero-inversion.md
+    resolution: "comment.NormalizeAdminMuteDays(0) 表示永久禁言（返回 0），user.NormalizeMuteDays(0) 表示未传参（返回默认 7 天），语义完全相反。已显式隔离两套函数契约，严禁跨模块裸传 0；后续统一接口时应改为独立布尔/指针三态。"
+
+  # ── 结构 / 类型 / 契约 / 零 DDL 静态守卫收口（#566） ───────────────────
+
+  - id: INV-ARCH-001
+    module: tools/archcheck
+    statement: "硬约束 A3 下沉为可执行静态规则 archcheck R13（id-no-lex-compare）：基于 go/types 进程内精确类型解析（含 type Alias = ctype.ID、import 别名、跨包字段/方法返回值及内部/外部 _test.go），禁止对 ctype.ID 直接使用 < / <= / > / >=，强制改用 .Uint64()；全仓生产与测试两遍扫描 0 违规。"
+    tier: static
+    status: 已证明
+    assumptions:
+      - "第三方与标准库包无法 import myblogx，因此不会返回 myblogx/internal/kernel/ctype.ID。"
+      - "R13 覆盖直接二元比较符 < / <= / > / >=；泛型 slices.Sort([]ctype.ID) 绕过路径另见 INV-ARCH-005。"
+      - "review.Task.ID() 实际返回 uint64（非 ctype.ID），故 subdomain.go:539 与 apptest/repo_social.go:646 不属 R13 违规。"
+    bounds: "backend/ 全量 Go 源码（--skip-tests=true 与 --skip-tests=false 两遍，棘轮 ARCH_MAX_VIOLATIONS=0）"
+    evidence_ref:
+      - backend/tools/archcheck/rules_id_compare.go
+      - backend/tools/archcheck/main.go
+      - backend/tools/archcheck/rules.go
+      - backend/tools/archcheck/rules_test.go
+      - backend/internal/platform/readmodel/support.go:36-38
+      - backend/internal/platform/readmodel/support_test.go
+      - backend/internal/platform/cdc/river/article_search_projection.go:140
+      - backend/internal/platform/cdc/river/article_search_projection_id_order_test.go
+      - backend/internal/article/apptest/repo_article.go:229
+      - backend/internal/article/apptest/risk_repo.go:73
+      - backend/internal/article/apptest/id_order_test.go
+      - scripts/arch-baseline.env
+    counterexample_ref: null
+    resolution: "R13 上线即实测捕获 4 处真实 ctype.ID 字典序 < 缺陷（readmodel/support.go:37、cdc/river/article_search_projection.go:140、article/apptest/repo_article.go:229、article/apptest/risk_repo.go:73），已全部按 TDD 补齐 \"10\" vs \"9\" 回归测试并修复为 .Uint64()，两遍棘轮维持 0。"
+
+  - id: INV-ARCH-002
+    module: tools/archcheck
+    statement: "archcheck R1–R12 守卫分层依赖（禁 api 层 *gorm.DB / repository、禁业务层 gin、禁 domain time.Now）、禁 type Deps struct、单文件 <= 2200 行、禁裸 go、错误协议（禁中文 errors.New / HTTP 适配器统一 res.Fail）、日志 Input 禁 any、禁共享 models、禁跨模块 import adapter、ID 字段禁裸整型（R12），且每条规则均有 rules_test.go 人造违规自检，基线 0。"
+    tier: static
+    status: 已证明
+    assumptions:
+      - "CI 经 scripts/gates/run.mjs --group backend 强制运行 rules_test.go + 两遍棘轮（含 --skip-tests=false）。"
+      - "已知残余盲区（R1 未查 domain/app *gorm.DB、R4 可被 time 别名绕过、R8 未查 fmt.Errorf(\"中文\")、R9 未解包 map 类型、R12 未查小写 id/map/函数签名）已在 proof 文档 §9 显式列明。"
+    bounds: "backend/ 全量 Go 源码，ARCH_MAX_VIOLATIONS=0，13/13 规则受 TestAllRulesHaveSelfCheck 覆盖"
+    evidence_ref:
+      - backend/tools/archcheck/rules.go
+      - backend/tools/archcheck/rules_id.go
+      - backend/tools/archcheck/rules_test.go
+      - backend/tools/archcheck/rules_id_test.go
+      - scripts/arch-baseline.env
+      - docs/verification/proofs/pure-logic-invariants.md
+    counterexample_ref: null
+    resolution: "既有 12 条规则 + 新增 R13 共 13 条全部通过人造违规自检与两遍 0 违规棘轮。"
+
+  - id: INV-ARCH-003
+    module: platform/http/router
+    statement: "OpenAPI 契约以 Go 注解为单一来源：swagger.json 新鲜度（含条目数只增不减与静默跳过检测）、两端 openapi.d.ts 临时重生成逐字比对、契约与 Gin 路由表双向对账、admin 鉴权行为探测构成闭环；可空性三态（RequiredSchema / Nullable / OptionalFields）由契约派生工具与前端 typecheck 守护。"
+    tier: static
+    status: 已证明
+    assumptions:
+      - "swag 版本钉死在 scripts/tool-versions.env 并带 --v3.1。"
+      - "RequiredSchema / Nullable / OptionalFields 语义选型与注解禁写 map[string]any 仍需人工 review 配合。"
+    bounds: "backend/docs/swagger.json + frontend & frontend_admin openapi.d.ts + 8 条 test-contract-freshness 行为用例"
+    evidence_ref:
+      - scripts/gates/gates.json
+      - scripts/check-contract-freshness.mjs
+      - scripts/test-contract-freshness.mjs
+      - scripts/contract-structures.json
+      - backend/internal/platform/http/router/contract_routes_test.go
+      - backend/internal/platform/http/router/admin_gate_test.go
+    counterexample_ref: null
+    resolution: "全部纳入单一来源门禁清单 scripts/gates/gates.json 与 verify-gates.sh 演练（第 5/6/7/8 节）。"
+
+  - id: INV-ARCH-004
+    module: platform/mysql/ddl
+    statement: "零 DDL 加法硬约束（A1）：schema.sql 仅包含 CREATE TABLE IF NOT EXISTS，既有表新增列与唯一索引统一经 ddl.columnAdditions 在 `-db` 幂等补齐（先查 information_schema，只 ADD 不改名/改类型/删列）；新建库与删列后补列两条路径逐列一致。"
+    tier: static
+    status: 已证明
+    assumptions:
+      - "生产部署每次变更 schema.sql / columnAdditions 后均按 AGENTS.md 执行 `-db`。"
+      - "禁止任何绕过 columnAdditions 的手工破坏性 ALTER（由 review 与 ADR 例外制度守护）。"
+    bounds: "schema.sql 全表 + ddl.columnAdditions 登记清单 + 真 MySQL migrate_roundtrip_test"
+    evidence_ref:
+      - backend/internal/platform/mysql/ddl/schema.sql
+      - backend/internal/platform/mysql/ddl/migrate.go
+      - backend/internal/platform/mysql/ddl/migrate_roundtrip_test.go
+      - docs/architecture/overview.md:570-592
+    counterexample_ref: null
+    resolution: "由 schema.sql + ddl.Apply 幂等补列 + migrate_roundtrip_test.go 闭环守护。"
+
+  - id: INV-ARCH-005
+    module: platform/es/articlesync
+    statement: "【守卫缺口】全仓所有对 ctype.ID 集合的排序操作均按数值顺序（Uint64()）而非字符串字典序执行。"
+    tier: static
+    status: 已证伪
+    assumptions:
+      - "ctype.ID 底层类型为 string，天然满足 Go 泛型约束 cmp.Ordered（~string）。"
+      - "archcheck R13 当前仅拦截源码中的直接二元关系运算符 < / <= / > / >=。"
+    bounds: "backend/ 全仓 slices.Sort / cmp.Compare 扫描（命中 3 处）"
+    evidence_ref:
+      - backend/internal/platform/es/articlesync/article_sync_load.go:136
+      - backend/internal/platform/es/articlesync/article_sync_load.go:169
+      - backend/internal/platform/es/articlesync/article_sync_update.go:52
+      - docs/verification/proofs/pure-logic-invariants.md
+    counterexample_ref: docs/verification/counterexamples/INV-ARCH-005-slices-sort-ctype-id.md
+    resolution: "实测发现 platform/es/articlesync 中 3 处 slices.Sort([]ctype.ID) 对 [10, 9] 产出字典序 [10, 9]。因该包超出 T6 独占改动域，登记为已证伪交后续单票改为 slices.SortFunc(..., cmp.Compare(a.Uint64(), b.Uint64())) 并扩展 R13 拦截泛型有序函数。"

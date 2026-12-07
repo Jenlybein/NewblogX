@@ -1,0 +1,2 @@
+go test fuzz v1
+string("<div class=\"svg-block\">\n\n<svg viewBox=\"0 0 10 10\" onload=\"alert(1)\"><script>alert(1)</script><title>图标题</title><text>标注</text><rect width=\"10\" height=\"10\"/></svg>\n\n<center>图注</center>\n\n</div>\n\n正文\n")

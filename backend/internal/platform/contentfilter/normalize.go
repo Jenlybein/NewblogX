@@ -16,10 +16,12 @@ const zeroWidthSentinel = '\uFFFF'
 // 只做"一个 rune 换一个 rune"的变换：整段 NFKC 会改变 rune 数量（例如 ㍿ → 株式会社），
 // 命中区间就无法映射回原文，替换一定错位。所以这里逐 rune 折叠，不做组合展开。
 func foldRune(r rune) rune {
+	// 全角 ASCII（U+FF01–U+FF5E）与半角 ASCII 一一对应；先折到半角再做大小写折叠，
+	// 否则全角大写 'Ａ'..'Ｚ' 只折到 'A'..'Z'（"ＶＰＮ" 绕过 "vpn"，且 foldRune 不幂等）。
+	if r >= 0xFF01 && r <= 0xFF5E {
+		r -= 0xFEE0
+	}
 	switch {
-	// 全角 ASCII（U+FF01–U+FF5E）与半角 ASCII 一一对应。
-	case r >= 0xFF01 && r <= 0xFF5E:
-		return r - 0xFEE0
 	// 全角空格折叠为普通空格（同样 1:1）。
 	case r == 0x3000:
 		return ' '

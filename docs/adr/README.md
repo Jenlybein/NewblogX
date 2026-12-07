@@ -1,6 +1,6 @@
 # 架构决策记录（ADR）
 
-本目录是决策入口，**一条决策一个文件，编号连续 0001–0041（0035 预留；0039–0041 为 `提议`）**。每条回答「为什么这样定、否决了什么、代价是什么、当前生效约束」。改某条规则或某个取舍前，先读对应的 ADR；后端架构的硬约束总表是 [`../architecture/overview.md`](../architecture/overview.md) §六，ADR 记录的是每条约束的**出处与理由**；前端呈现层的约束写在各自 ADR 的「当前生效约束」里。
+本目录是决策入口，**一条决策一个文件，编号连续 0001–0041（0035 预留；0039–0040 为 `提议`）**。每条回答「为什么这样定、否决了什么、代价是什么、当前生效约束」。改某条规则或某个取舍前，先读对应的 ADR；后端架构的硬约束总表是 [`../architecture/overview.md`](../architecture/overview.md) §六，ADR 记录的是每条约束的**出处与理由**；前端呈现层的约束写在各自 ADR 的「当前生效约束」里。
 
 > **整理口径（2026-11-13）**：同一主题前后冲突只保留最新一条。被取代的决策与修订型 ADR 已整体并入保留下来的条目，旧文件物理删除；正文一律直接写现行结论，不留「后续修订」「实施记录」「差异表」尾段，也不留 `已取代` 状态。编号因此压缩重排为 0001–0029（此后新增正常续号），**旧编号与本次之前的引用一律失效**；历史版本查 git。整理时笔记与归档目录一并删除，过程记录、实测数字与 v1 归档只存在于 git 历史。
 
@@ -47,7 +47,7 @@
 | [0038](./0038-ai-agent-multi-model-routing-and-resumable-runs.md) | AI 智能体三层模型路由、零向量 Graph 编排、白名单前端动作与 5 分钟断点续传 | 三层模型路由（Scene → Profile → Provider，零 DDL 存 `ai` 段、自动降级与删除保护）；无状态 `eino` Graph 意图分流 + 7 类（8 个）有界只读工具（`singleflight` 45s 缓存 + 脱敏）；阅读页后端查文防注入 + 字节稳定 KV Cache 五段前缀；白名单前端动作三档放权（第 2 档幂等自动执行、第 3 档强制确认卡）；无服务端历史（`localStorage` 分桶 + `BroadcastChannel` 跨 Tab）+ Redis Stream 5 分钟续传与进程内 `RunHub`（零阻塞连接）+ 双层并发闸门；后台 AI 助手 4 单组件子页 | [AI 智能体设计方案](../architecture/ai-agent-design.md) · [AI 接入](../architecture/ai-integration.md) · [GLOSSARY · AI](../../GLOSSARY.md) |
 | [0039](./0039-build-time-openapi-ts-types.md) | 两端 `openapi.d.ts` 改构建期派生、仅保留 `swagger.json` 入库（`提议`） | 仅保留 `backend/docs/swagger.json` 入库，两端 `openapi.d.ts` 移出 git 并 `.gitignore`（净减约 25.6k 行）；`postinstall` 仅在契约存在时生成，`pre*` 钩子与 Dockerfile 在 `pnpm install` 之后触发以护住依赖缓存层；`contract-types` 门禁改为验未入库与可复现生成；交付时并入 ADR-0003 | [ADR-0003](./0003-generated-contract-single-source.md) · [契约](../architecture/contracts.md) · [验证与提速路线图](../verification/README.md) |
 | [0040](./0040-formal-verification-and-dual-tier-property-testing.md) | 分层形式化验证、历史缺陷属性测试与双档门禁（`提议`） | `docs/verification/` 统一承载三态不变量台账、历史缺陷台账与 TLA+ 规约；8 组并发/跨模块协议用 `tla2tools.jar`（TLC）建模，纯逻辑用演绎证明 + `rapid`/`go test -fuzz`/`fast-check`，结构约束进 `archcheck`/类型；不可属性化 bug 诚实落确定性回归或 canary；PR 固定 seed 有界（≤30s）+ nightly 深度探索 | [验证与提速路线图](../verification/README.md) · [治理](../architecture/governance.md) · [GLOSSARY · 质量与门禁](../../GLOSSARY.md) |
-| [0041](./0041-ci-prebuilt-production-images-via-oci-registry.md) | 生产镜像改由 CI 预构建并推送国内 OCI 镜像仓库（`提议`） | 将 `blogx-{server,web,admin}` 生产构建迁至 GitHub Actions（`linux/amd64`），按标准 OCI 参数化 Secrets 推往国内镜像仓库（默认示例腾讯云 TCR，兼容阿里云 ACR），规避 3.6G 内存生产机 OOM；`main` 合并按路径触发 + `workflow_dispatch`，双标签 `sha-<7位>` 与 `production`；保留 Dockerfile 离线兜底 | [验证与提速路线图](../verification/README.md) · 根 [AGENTS](../../AGENTS.md) |
+| [0041](./0041-ci-prebuilt-production-images-via-oci-registry.md) | 生产镜像改由 CI 预构建并推送国内 OCI 镜像仓库 | 将 `blogx-{server,web,admin}` 生产构建迁至 GitHub Actions（`linux/amd64`，关闭 `provenance`），按标准 OCI 参数化 Secrets 推往国内镜像仓库（缺参显式非零退出，默认示例腾讯云 TCR，兼容阿里云 ACR），规避 3.6G 内存生产机 OOM；`main` 合并按路径触发（含 `swagger.json` 与 `skills/**`）+ `workflow_dispatch`，双标签 `sha-<7位>` 与 `production`；保留 Dockerfile 离线兜底 | [publish-images.yml](../../.github/workflows/publish-images.yml) · [验证与提速路线图](../verification/README.md) · 根 [AGENTS](../../AGENTS.md) |
 
 > **0035 的位置**：「违规计分与申诉」在代码里有十几处注释引用 ADR-0035（`moderation` 模块、
 > `filter/app` 与 `media/app` 的违规上报口、`app/moderation_score_wiring.go` 等），

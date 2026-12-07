@@ -1,0 +1,2 @@
+go test fuzz v1
+string("<p>正文</p><img src=\"https://image.example.com/myblogx/images/20261102/aaa\"><img src=\"https://image.example.com/myblogx/images/20261102/bbb\"><img src=\"https://other.example/ext.png\">")

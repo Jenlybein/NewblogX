@@ -13,7 +13,9 @@
 //      - counterexample_ref：仅 `已证伪` 必填且路径必须真实存在；`已证明` 禁止残留非空反例引用；
 //      - resolution：`已证伪` 与 `不可判定` 必填非空说明。
 //   2. 若 docs/verification/bug-ledger.yaml 存在（或显式传入 --bug-ledger），同步校验其字段契约：
-//      id / sources / summary / module / classification / non_property_reason / test_ref / status。
+//      id / batch / module / summary / sources / classification / non_property_reason / test_ref / status；
+//      默认允许 status=pending（待办批次 T8–T11，test_ref 必须为 null），status=bound 强制校验
+//      文件存在与 #Symbol 锚点；传 `--strict-bugs` 时任何 pending 均判红（T11 合闸用）。
 //   3. `--tla`：从 scripts/tool-versions.env 单一来源读取 TLA+ 版本与 SHA256，校验已缓存的
 //      tla2tools.jar 摘要与 `java` 运行时，并对 docs/verification/tla/*.cfg 逐一执行确定性
 //      有界 TLC（`-workers 1 -seed 1 -fp 0 -cleanup -metadir <tmp>`），断言 0 错误 / 0 违例。
@@ -24,6 +26,7 @@
 //
 // 用法：
 //   node scripts/check-verification.mjs                      # 校验台账
+//   node scripts/check-verification.mjs --strict-bugs        # 校验台账且禁止 bug-ledger 存在 pending
 //   node scripts/check-verification.mjs --tla                # 校验台账 + 跑全量有界 TLC
 //   node scripts/check-verification.mjs --tla-only           # 仅跑有界 TLC
 //   node scripts/check-verification.mjs --self-test          # 台账与 SHA256 人造违规自检
@@ -63,6 +66,8 @@ export const REQUIRED_INVARIANT_KEYS = [
 const ALLOWED_INVARIANT_KEY_SET = new Set(REQUIRED_INVARIANT_KEYS);
 const INVARIANT_ID_RE = /^INV-[A-Z0-9]+(?:-[A-Z0-9]+)*$/;
 
+export const ALLOWED_BUG_BATCHES = new Set(['T8', 'T9', 'T10', 'T11']);
+export const ALLOWED_BUG_STATUSES = new Set(['bound', 'pending']);
 export const ALLOWED_BUG_CLASSIFICATIONS = new Set([
   'property',
   'fuzz',
@@ -72,9 +77,10 @@ export const ALLOWED_BUG_CLASSIFICATIONS = new Set([
 const NON_PROPERTY_CLASSIFICATIONS = new Set(['deterministic_regression', 'gate_canary']);
 export const REQUIRED_BUG_KEYS = [
   'id',
-  'sources',
-  'summary',
+  'batch',
   'module',
+  'summary',
+  'sources',
   'classification',
   'non_property_reason',
   'test_ref',
@@ -469,6 +475,49 @@ function validateRepoRef(rawRef, repoRoot, label, problems, opts = {}) {
       return null;
     }
   }
+  if (opts.checkSymbolAnchor && anchor) {
+    const src = readFileSync(abs, 'utf8');
+    const lineMatch = anchor.match(/^L(\d+)(?:-L?(\d+))?$/);
+    if (lineMatch) {
+      const start = Number(lineMatch[1]);
+      const end = lineMatch[2] ? Number(lineMatch[2]) : start;
+      const totalLines = src.split(/\r?\n/).length;
+      if (start < 1 || end < start || end > totalLines) {
+        problems.push(`${label} 悬空行号引用：${fileRel}#${anchor}（共 ${totalLines} 行）`);
+        return null;
+      }
+    } else if (fileRel.endsWith('.tla')) {
+      const symRe = new RegExp(`^\\s*${escapeRegExp(anchor)}\\s*(?:\\([^)]*\\))?\\s*==`, 'm');
+      if (!symRe.test(src)) {
+        problems.push(`${label} 悬空符号引用：${fileRel} 中未定义 ${anchor}`);
+        return null;
+      }
+    } else if (fileRel.endsWith('.go')) {
+      const escaped = escapeRegExp(anchor);
+      const goRe = new RegExp(`^\\s*(?:func\\s+(?:\\([^)]*\\)\\s*)?|type\\s+|var\\s+|const\\s+)${escaped}\\b`, 'm');
+      if (!goRe.test(src)) {
+        problems.push(`${label} 悬空符号引用：${fileRel} 中未定义 ${anchor}`);
+        return null;
+      }
+    } else if (/\.(?:[cm]?[jt]s|tsx|jsx)$/.test(fileRel)) {
+      const escaped = escapeRegExp(anchor);
+      const declRe = new RegExp(`(?:^|\\s)(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?(?:function|const|let|var|class|interface|type)\\s+${escaped}\\b`, 'm');
+      const testRe = new RegExp(`\\b(?:describe|it|test)(?:\\.(?:each|only|skip|concurrent|todo))?\\s*\\(\\s*(['"\`])${escaped}\\1`);
+      if (!declRe.test(src) && !testRe.test(src)) {
+        problems.push(`${label} 悬空符号引用：${fileRel} 中未定义 ${anchor}`);
+        return null;
+      }
+    } else if (fileRel.endsWith('.sh')) {
+      const shRe = new RegExp(`^\\s*(?:function\\s+)?${escapeRegExp(anchor)}\\s*\\(\\)`, 'm');
+      if (!shRe.test(src)) {
+        problems.push(`${label} 悬空符号引用：${fileRel} 中未定义 ${anchor}`);
+        return null;
+      }
+    } else if (!src.includes(anchor)) {
+      problems.push(`${label} 悬空符号引用：${fileRel} 中未找到 ${anchor}`);
+      return null;
+    }
+  }
   return { fileRel, anchor, abs };
 }
 
@@ -610,26 +659,35 @@ export function checkInvariantsLedger({ file, repoRoot }) {
 
 // ── bug-ledger.yaml 可选校验（阶段② T7 落盘后自动生效） ───────────────
 
-export function checkBugLedger({ file, repoRoot, required = false }) {
+export function checkBugLedger({ file, repoRoot, required = false, strict = false }) {
+  const emptyStats = {
+    byStatus: { bound: 0, pending: 0 },
+    byBatch: { T8: 0, T9: 0, T10: 0, T11: 0 },
+    byClass: { property: 0, fuzz: 0, deterministic_regression: 0, gate_canary: 0 },
+  };
   if (!existsSync(file)) {
     if (required) {
-      return { ok: false, skipped: false, count: 0, problems: [`历史缺陷台账不存在：${file}`] };
+      return { ok: false, skipped: false, count: 0, ...emptyStats, problems: [`历史缺陷台账不存在：${file}`] };
     }
-    return { ok: true, skipped: true, count: 0, problems: [] };
+    return { ok: true, skipped: true, count: 0, ...emptyStats, problems: [] };
   }
   const problems = [];
   let doc;
   try {
     doc = parseSimpleYaml(readFileSync(file, 'utf8'));
   } catch (err) {
-    return { ok: false, skipped: false, count: 0, problems: [`bug-ledger.yaml 解析失败：${err.message}`] };
+    return { ok: false, skipped: false, count: 0, ...emptyStats, problems: [`bug-ledger.yaml 解析失败：${err.message}`] };
   }
   const list = isPlainObject(doc) ? (doc.bugs ?? doc.entries) : null;
   if (!Array.isArray(list) || list.length === 0) {
-    return { ok: false, skipped: false, count: 0, problems: ['bug-ledger.yaml 必须包含非空 bugs 列表'] };
+    return { ok: false, skipped: false, count: 0, ...emptyStats, problems: ['bug-ledger.yaml 必须包含非空 bugs 列表'] };
   }
 
   const seenIds = new Set();
+  const byStatus = { bound: 0, pending: 0 };
+  const byBatch = { T8: 0, T9: 0, T10: 0, T11: 0 };
+  const byClass = { property: 0, fuzz: 0, deterministic_regression: 0, gate_canary: 0 };
+
   for (let i = 0; i < list.length; i += 1) {
     const item = list[i];
     const tag = `bugs[${i}]`;
@@ -656,27 +714,52 @@ export function checkBugLedger({ file, repoRoot, required = false }) {
     } else {
       seenIds.add(id);
     }
+    if (!ALLOWED_BUG_BATCHES.has(item.batch)) {
+      problems.push(`${label}: batch 取值非法（收到 ${JSON.stringify(item.batch)}，允许：${[...ALLOWED_BUG_BATCHES].join(' / ')}）`);
+    } else {
+      byBatch[item.batch] += 1;
+    }
     if (!Array.isArray(item.sources) || item.sources.length === 0 || !item.sources.every(isNonEmptyString)) {
       problems.push(`${label}: sources 必须是非空字符串列表`);
     }
     if (!isNonEmptyString(item.summary)) problems.push(`${label}: summary 必须是非空字符串`);
     if (!isNonEmptyString(item.module)) problems.push(`${label}: module 必须是非空字符串`);
-    if (!isNonEmptyString(item.status)) problems.push(`${label}: status 必须是非空字符串`);
     if (!ALLOWED_BUG_CLASSIFICATIONS.has(item.classification)) {
       problems.push(`${label}: classification 取值非法（允许：${[...ALLOWED_BUG_CLASSIFICATIONS].join(' / ')}）`);
-    } else if (NON_PROPERTY_CLASSIFICATIONS.has(item.classification) && !isNonEmptyString(item.non_property_reason)) {
-      problems.push(`${label}: 非属性类缺陷（${item.classification}）必须填写 non_property_reason`);
-    }
-    const testRefs = normalizeRefList(item.test_ref);
-    if (!testRefs || testRefs.length === 0) {
-      problems.push(`${label}: test_ref 必须是非空路径或路径列表`);
     } else {
-      for (const ref of testRefs) {
-        validateRepoRef(ref, repoRoot, `${label}.test_ref`, problems);
+      byClass[item.classification] += 1;
+      if (NON_PROPERTY_CLASSIFICATIONS.has(item.classification)) {
+        if (!isNonEmptyString(item.non_property_reason)) {
+          problems.push(`${label}: 非属性类缺陷（${item.classification}）必须填写 non_property_reason`);
+        }
+      } else if (item.non_property_reason !== null) {
+        problems.push(`${label}: 属性/模糊类缺陷（${item.classification}）的 non_property_reason 必须为 null`);
       }
     }
+    if (!ALLOWED_BUG_STATUSES.has(item.status)) {
+      problems.push(`${label}: status 取值非法（收到 ${JSON.stringify(item.status)}，允许：${[...ALLOWED_BUG_STATUSES].join(' / ')}）`);
+    } else {
+      byStatus[item.status] += 1;
+      if (strict && item.status === 'pending') {
+        problems.push(`${label}: --strict-bugs 模式下不允许 status=pending（待办批次 ${item.batch}）`);
+      }
+    }
+    const testRefs = normalizeRefList(item.test_ref);
+    if (testRefs === null) {
+      problems.push(`${label}: test_ref 必须是 null、路径字符串或路径列表`);
+    } else if (item.status === 'bound') {
+      if (testRefs.length === 0) {
+        problems.push(`${label}: status=bound 时 test_ref 必须是非空路径或路径列表`);
+      } else {
+        for (const ref of testRefs) {
+          validateRepoRef(ref, repoRoot, `${label}.test_ref`, problems, { checkSymbolAnchor: true });
+        }
+      }
+    } else if (item.status === 'pending' && testRefs.length > 0) {
+      problems.push(`${label}: status=pending 时 test_ref 必须为 null（已绑定请改为 bound）`);
+    }
   }
-  return { ok: problems.length === 0, skipped: false, count: list.length, problems };
+  return { ok: problems.length === 0, skipped: false, count: list.length, byStatus, byBatch, byClass, problems };
 }
 
 // ── TLA+ / TLC 产物与模型检验 ──────────────────────────────────────────
@@ -911,33 +994,75 @@ invariants:
 const SAMPLE_BUG_LEDGER_YAML = `version: 1
 bugs:
   - id: BUG-DEMO-001
+    batch: T8
+    module: chat
+    summary: "示例属性化缺陷"
     sources:
       - commit:abc1234
-    summary: "示例属性化缺陷"
-    module: chat
     classification: property
     non_property_reason: null
-    test_ref: docs/verification/demo_note.md
-    status: covered
+    test_ref: backend/demo_test.go#TestDemoProp
+    status: bound
   - id: BUG-DEMO-002
+    batch: T10
+    module: frontend
+    summary: "示例不可属性化缺陷"
     sources:
       - issue:#999
-    summary: "示例不可属性化缺陷"
-    module: frontend
     classification: deterministic_regression
     non_property_reason: "CSS 溢出无有意义随机输入域"
     test_ref:
+      - "frontend/demo.test.ts#demo prop"
       - docs/verification/demo_note.md
-    status: covered
+    status: bound
+  - id: BUG-DEMO-003
+    batch: T11
+    module: infra_ops
+    summary: "示例待办批次缺陷"
+    sources:
+      - doc:docs/verification/demo_note.md
+    classification: gate_canary
+    non_property_reason: "容器启动脚本差异无随机输入域"
+    test_ref: null
+    status: pending
+`;
+
+const SAMPLE_BUG_LEDGER_ALL_BOUND_YAML = `version: 1
+bugs:
+  - id: BUG-DEMO-001
+    batch: T8
+    module: chat
+    summary: "示例属性化缺陷"
+    sources:
+      - commit:abc1234
+    classification: property
+    non_property_reason: null
+    test_ref: backend/demo_test.go#TestDemoProp
+    status: bound
+  - id: BUG-DEMO-002
+    batch: T10
+    module: frontend
+    summary: "示例不可属性化缺陷"
+    sources:
+      - issue:#999
+    classification: deterministic_regression
+    non_property_reason: "CSS 溢出无有意义随机输入域"
+    test_ref:
+      - "frontend/demo.test.ts#demo prop"
+    status: bound
 `;
 
 function makeTempFixtureRoot() {
   const root = mkdtempSync(join(tmpdir(), 'blogx-verify-gate-'));
   mkdirSync(join(root, 'docs', 'verification', 'tla'), { recursive: true });
   mkdirSync(join(root, 'docs', 'verification', 'counterexamples'), { recursive: true });
+  mkdirSync(join(root, 'backend'), { recursive: true });
+  mkdirSync(join(root, 'frontend'), { recursive: true });
   writeFileSync(join(root, 'docs', 'verification', 'tla', 'demo_spec.tla'), SAMPLE_TLA, 'utf8');
   writeFileSync(join(root, 'docs', 'verification', 'demo_note.md'), '# note\n', 'utf8');
   writeFileSync(join(root, 'docs', 'verification', 'counterexamples', 'demo_cex.md'), '# cex\n', 'utf8');
+  writeFileSync(join(root, 'backend', 'demo_test.go'), 'package demo\n\nfunc TestDemoProp() {}\n', 'utf8');
+  writeFileSync(join(root, 'frontend', 'demo.test.ts'), 'it("demo prop", () => {});\n', 'utf8');
   return root;
 }
 
@@ -1050,9 +1175,19 @@ const INVARIANT_FAIL_CASES = [
 
 const BUG_FAIL_CASES = [
   {
+    name: 'bug-ledger 空列表（禁止假绿）',
+    yaml: 'version: 1\nbugs: []\n',
+    expect: '非空 bugs 列表',
+  },
+  {
     name: 'bug-ledger 非属性类缺 non_property_reason',
     yaml: SAMPLE_BUG_LEDGER_YAML.replace('CSS 溢出无有意义随机输入域', ''),
     expect: 'non_property_reason',
+  },
+  {
+    name: 'bug-ledger 属性类残留非空 non_property_reason',
+    yaml: SAMPLE_BUG_LEDGER_YAML.replace('non_property_reason: null', 'non_property_reason: "不应填写"'),
+    expect: '必须为 null',
   },
   {
     name: 'bug-ledger 未知 classification',
@@ -1060,9 +1195,60 @@ const BUG_FAIL_CASES = [
     expect: 'classification 取值非法',
   },
   {
-    name: 'bug-ledger 悬空 test_ref',
-    yaml: SAMPLE_BUG_LEDGER_YAML.replace('test_ref: docs/verification/demo_note.md', 'test_ref: docs/no.go'),
+    name: 'bug-ledger 未知 batch',
+    yaml: SAMPLE_BUG_LEDGER_YAML.replace('batch: T8', 'batch: T99'),
+    expect: 'batch 取值非法',
+  },
+  {
+    name: 'bug-ledger 未知 status',
+    yaml: SAMPLE_BUG_LEDGER_YAML.replace('status: bound', 'status: covered'),
+    expect: 'status 取值非法',
+  },
+  {
+    name: 'bug-ledger 空 sources 列表',
+    yaml: SAMPLE_BUG_LEDGER_YAML.replace('    sources:\n      - commit:abc1234', '    sources: []'),
+    expect: 'sources',
+  },
+  {
+    name: 'bug-ledger 重复 id',
+    yaml: SAMPLE_BUG_LEDGER_YAML.replace('id: BUG-DEMO-003', 'id: BUG-DEMO-001'),
+    expect: 'id 重复',
+  },
+  {
+    name: 'bug-ledger bound 缺 test_ref',
+    yaml: SAMPLE_BUG_LEDGER_YAML.replace('test_ref: backend/demo_test.go#TestDemoProp', 'test_ref: null'),
+    expect: 'status=bound',
+  },
+  {
+    name: 'bug-ledger pending 残留 test_ref',
+    yaml: SAMPLE_BUG_LEDGER_YAML.replace('    test_ref: null\n    status: pending', '    test_ref: docs/verification/demo_note.md\n    status: pending'),
+    expect: 'status=pending',
+  },
+  {
+    name: 'bug-ledger 悬空 test_ref 文件',
+    yaml: SAMPLE_BUG_LEDGER_YAML.replace('test_ref: backend/demo_test.go#TestDemoProp', 'test_ref: docs/no.go'),
     expect: '悬空引用',
+  },
+  {
+    name: 'bug-ledger 悬空 Go 符号引用',
+    yaml: SAMPLE_BUG_LEDGER_YAML.replace('backend/demo_test.go#TestDemoProp', 'backend/demo_test.go#TestMissing'),
+    expect: '悬空符号引用',
+  },
+  {
+    name: 'bug-ledger 悬空 TS 符号引用',
+    yaml: SAMPLE_BUG_LEDGER_YAML.replace('frontend/demo.test.ts#demo prop', 'frontend/demo.test.ts#missing prop'),
+    expect: '悬空符号引用',
+  },
+  {
+    name: 'bug-ledger 未知字段拼写错误',
+    yaml: SAMPLE_BUG_LEDGER_YAML.replace('    status: pending', '    status: pending\n    typo_field: 1'),
+    expect: '未知字段 typo_field',
+  },
+  {
+    name: 'bug-ledger --strict-bugs 拒绝 pending 条目',
+    yaml: SAMPLE_BUG_LEDGER_YAML,
+    strict: true,
+    expect: '--strict-bugs',
   },
 ];
 
@@ -1099,7 +1285,7 @@ export function runSelfTest({ withTla = false, versionsFile = DEFAULT_VERSIONS_F
     // 3. bug-ledger.yaml 负向与正向对照
     for (const tc of BUG_FAIL_CASES) {
       writeFileSync(bugFile, tc.yaml, 'utf8');
-      const res = checkBugLedger({ file: bugFile, repoRoot: root, required: true });
+      const res = checkBugLedger({ file: bugFile, repoRoot: root, required: true, strict: Boolean(tc.strict) });
       const msg = res.problems.join('\n');
       if (res.ok || !msg.includes(tc.expect)) {
         lines.push({ ok: false, text: `人造违规「${tc.name}」未按预期判红：${msg || '意外通过'}` });
@@ -1108,11 +1294,18 @@ export function runSelfTest({ withTla = false, versionsFile = DEFAULT_VERSIONS_F
       }
     }
     writeFileSync(bugFile, SAMPLE_BUG_LEDGER_YAML, 'utf8');
-    const passBug = checkBugLedger({ file: bugFile, repoRoot: root, required: true });
-    if (!passBug.ok || passBug.count !== 2) {
+    const passBug = checkBugLedger({ file: bugFile, repoRoot: root, required: true, strict: false });
+    if (!passBug.ok || passBug.count !== 3 || passBug.byStatus?.bound !== 2 || passBug.byStatus?.pending !== 1) {
       lines.push({ ok: false, text: `合规 bug-ledger 对照用例被误杀：${passBug.problems.join('; ')}` });
     } else {
-      lines.push({ ok: true, text: '合规 bug-ledger 对照用例通过' });
+      lines.push({ ok: true, text: '合规 bug-ledger 对照用例通过（默认模式允许 pending）' });
+    }
+    writeFileSync(bugFile, SAMPLE_BUG_LEDGER_ALL_BOUND_YAML, 'utf8');
+    const passBugStrict = checkBugLedger({ file: bugFile, repoRoot: root, required: true, strict: true });
+    if (!passBugStrict.ok || passBugStrict.count !== 2) {
+      lines.push({ ok: false, text: `全绑定 bug-ledger 在 --strict-bugs 下被误杀：${passBugStrict.problems.join('; ')}` });
+    } else {
+      lines.push({ ok: true, text: '合规 bug-ledger 对照用例通过（--strict-bugs 全绑定）' });
     }
 
     // 4. TLA+ jar SHA256 篡改必红（无需联网）
@@ -1185,6 +1378,7 @@ export function runSelfTest({ withTla = false, versionsFile = DEFAULT_VERSIONS_F
 function runCli(argv) {
   const opts = {
     selfTest: false,
+    strictBugs: false,
     tla: false,
     tlaOnly: false,
     repoRoot: DEFAULT_REPO_ROOT,
@@ -1199,6 +1393,7 @@ function runCli(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--self-test') opts.selfTest = true;
+    else if (arg === '--strict-bugs') opts.strictBugs = true;
     else if (arg === '--tla') opts.tla = true;
     else if (arg === '--tla-only') { opts.tla = true; opts.tlaOnly = true; }
     else if (arg === '--root' && argv[i + 1]) opts.repoRoot = resolve(argv[(i += 1)]);
@@ -1211,7 +1406,7 @@ function runCli(argv) {
     else if (arg === '--cache-dir' && argv[i + 1]) opts.cacheDir = resolve(argv[(i += 1)]);
     else {
       console.error(
-        `✗ 未知或不完整参数 ${arg}（用法：node scripts/check-verification.mjs [--self-test] [--tla|--tla-only]）`,
+        `✗ 未知或不完整参数 ${arg}（用法：node scripts/check-verification.mjs [--self-test] [--strict-bugs] [--tla|--tla-only]）`,
       );
       return 2;
     }
@@ -1250,11 +1445,20 @@ function runCli(argv) {
     }
 
     const bugFile = opts.bugLedgerFile || join(opts.repoRoot, DEFAULT_BUG_LEDGER_REL);
-    const bugRes = checkBugLedger({ file: bugFile, repoRoot: opts.repoRoot, required: opts.bugLedgerExplicit });
+    const bugRes = checkBugLedger({
+      file: bugFile,
+      repoRoot: opts.repoRoot,
+      required: opts.bugLedgerExplicit || opts.strictBugs,
+      strict: opts.strictBugs,
+    });
     if (bugRes.skipped) {
       console.log('· bug-ledger.yaml 尚未创建（阶段② T7 交付后自动纳入校验）');
     } else if (bugRes.ok) {
-      console.log(`✓ 历史缺陷台账校验通过（${bugRes.count} 条）`);
+      const bs = bugRes.byStatus;
+      const bb = bugRes.byBatch;
+      console.log(
+        `✓ 历史缺陷台账校验通过（${bugRes.count} 条：bound ${bs.bound} / pending ${bs.pending}；T8=${bb.T8} T9=${bb.T9} T10=${bb.T10} T11=${bb.T11}${opts.strictBugs ? '，strict' : ''}）`,
+      );
     } else {
       console.error(`✗ 历史缺陷台账校验失败（${bugFile}）：`);
       for (const p of bugRes.problems) console.error(`  - ${p}`);

@@ -61,6 +61,7 @@ require (
 	github.com/mileusna/useragent v1.3.5
 	github.com/yihleego/trie v0.0.0-20220914121334-78377532f78e
 	google.golang.org/genai v1.70.0
+	pgregory.net/rapid v1.3.0
 )
 
 require (

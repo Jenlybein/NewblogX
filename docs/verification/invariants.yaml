@@ -611,16 +611,17 @@ invariants:
 
   - id: INV-ARCH-003
     module: platform/http/router
-    statement: "OpenAPI 契约以 Go 注解为单一来源：swagger.json 新鲜度（含条目数只增不减与静默跳过检测）、两端 openapi.d.ts 临时重生成逐字比对、契约与 Gin 路由表双向对账、admin 鉴权行为探测构成闭环；可空性三态（RequiredSchema / Nullable / OptionalFields）由契约派生工具与前端 typecheck 守护。"
+    statement: "OpenAPI 契约以 Go 注解为单一来源：swagger.json 新鲜度（含条目数只增不减与静默跳过检测）、两端 openapi.d.ts 构建期派生门禁（未入库/已忽略 + 临时重生成非空且 paths/schemas 完整覆盖 swagger.json 与基线）、契约与 Gin 路由表双向对账、admin 鉴权行为探测构成闭环；可空性三态（RequiredSchema / Nullable / OptionalFields）由契约派生工具与前端 typecheck 守护。"
     tier: static
     status: 已证明
     assumptions:
       - "swag 版本钉死在 scripts/tool-versions.env 并带 --v3.1。"
       - "RequiredSchema / Nullable / OptionalFields 语义选型与注解禁写 map[string]any 仍需人工 review 配合。"
-    bounds: "backend/docs/swagger.json + frontend & frontend_admin openapi.d.ts + 8 条 test-contract-freshness 行为用例"
+    bounds: "backend/docs/swagger.json + frontend & frontend_admin 构建期派生 openapi.d.ts + 8 条 test-contract-freshness 行为用例 + 12 条 check-contract-types --self-test 用例"
     evidence_ref:
       - scripts/gates/gates.json
       - scripts/check-contract-freshness.mjs
+      - scripts/check-contract-types.mjs
       - scripts/test-contract-freshness.mjs
       - scripts/contract-structures.json
       - backend/internal/platform/http/router/contract_routes_test.go

@@ -100,7 +100,7 @@ jobs:
                 [ -z "$path" ] && continue
                 case "$path" in
                   backend/docs/swagger.json)
-                    # 同时触发读者站与管理后台，确保兼容 ADR-0039（T12）构建期派生 openapi.d.ts
+                    # 同时触发读者站与管理后台，确保兼容 ADR-0003 构建期派生 openapi.d.ts
                     build_server=true
                     build_web=true
                     build_admin=true

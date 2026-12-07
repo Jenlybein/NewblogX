@@ -10,7 +10,7 @@
 //   4. frontend_admin/app/utils/decoParams.ts —— 只替换 GENERATED DECO 区（后台常量/元数据）
 //   5. 契约（开放接口契约）不在这里生成：先 make openapi，再由
 //      scripts/decorate-deco-contract.mjs 从同一参数表注入 min/max/default，
-//      最后两端各自 pnpm openapi:types 派生类型。
+//      两端 openapi.d.ts 由构建期/校验脚本自动从 swagger.json 派生（不入库）。
 //
 // 产出必须与 gofmt 逐字一致（否则 `gofmt -l backend` 会红），所以 Go 源码里的
 // 常量块、结构体字段与复合字面量在这里就按列对齐，不指望事后跑一次 gofmt。

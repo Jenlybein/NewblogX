@@ -25,8 +25,8 @@
 Go handler 注解 + struct（单一来源：后端代码）
         │  cd backend && make openapi        （swag v2，直出 OpenAPI 3.1）
         ▼
-backend/docs/swagger.json                    （唯一产物，json 单格式）
-        │  pnpm openapi:types                （两个前端各自跑，一步生成）
+backend/docs/swagger.json                    （唯一入库契约产物，json 单格式）
+        │  pnpm openapi:types                （两个前端各自构建期派生，.gitignore 忽略不入库）
         ├──────────────▶ frontend/app/types/openapi.d.ts
         └──────────────▶ frontend_admin/app/types/openapi.d.ts
 ```
@@ -48,7 +48,7 @@ openapi:
 
 > 生成工具版本不在本文复述：`scripts/tool-versions.env` 是仓库级单一来源，`go install` 与判定实现都读它。
 
-两个前端（`package.json`，两端同名）：
+两个前端（`package.json`，两端同名；产物已移出 git 并加入 `.gitignore`，`postinstall` 条件派生、开发/构建/lint/typecheck/test 显式前置强制派生，Docker 在 `pnpm install` 之后 `COPY swagger.json` 并派生）：
 
 ```json
 "openapi:types": "openapi-typescript ../backend/docs/swagger.json -o app/types/openapi.d.ts"
@@ -396,13 +396,14 @@ E 消灭的是根因：隐式转换消失后，类型和 JSON 永远是同一个
 6. 清单点名的本次新增结构必须在场，缺席报 `ADDED_STRUCTURE_MISSING`。
 
 ```bash
-# 仓库根：与 CI 的 contract job、门禁自检第 5 节同一条判定
+# 仓库根：与 CI / 门禁自检共用同一份判定
 node scripts/check-contract-freshness.mjs
+node scripts/check-contract-types.mjs --all
 
-# 人工重生成（产物仍落在 docs/，两端类型同批重生成并提交）
+# 人工重生成（只需提交 backend/docs/swagger.json；两端 openapi.d.ts 由构建期自动派生、不入库）
 cd backend && make openapi
-cd ../frontend       && corepack pnpm openapi:types && corepack pnpm typecheck
-cd ../frontend_admin && corepack pnpm openapi:types && corepack pnpm typecheck
+cd ../frontend       && corepack pnpm typecheck
+cd ../frontend_admin && corepack pnpm typecheck
 
 # 全量门禁
 bash scripts/check.sh

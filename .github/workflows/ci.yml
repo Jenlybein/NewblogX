@@ -544,9 +544,10 @@ jobs:
 
       - run: pnpm typecheck
 
-  # ── 契约 → 前端派生类型：必须重新生成过 ──────────────────────────
-  # 仅执行 openapi-typescript 读取 ../backend/docs/swagger.json 并比对，
-  # 不涉及跨包 import，因此 frontend_admin 无需多余安装读者站依赖。
+  # ── 契约 → 前端派生类型：未入库 + 可复现生成且结构完整（ADR-0003）──
+  # 仅校验 git 未追踪/已忽略，并调用 openapi-typescript 读取 ../backend/docs/swagger.json
+  # 写到临时文件核对条目完整性；不涉及跨包 import，frontend_admin 无需多余安装读者站依赖。
+  # 注意：job 显示名 `${{ matrix.app }} (contract types up-to-date)` 与分支保护 20 项必过检查绑定，勿改名。
   contract-types:
     name: ${{ matrix.app }} (contract types up-to-date)
     runs-on: ubuntu-latest
@@ -586,20 +587,12 @@ jobs:
 
       - run: node ../scripts/gates/install.mjs pnpm
 
-      - name: 重新生成契约类型到临时文件
-        run: pnpm exec openapi-typescript ../backend/docs/swagger.json -o /tmp/openapi.d.ts
+      - name: 契约派生类型门禁自检（人造违规必红）
+        if: matrix.app == 'frontend'
+        run: node ../scripts/check-contract-types.mjs --self-test
 
-      - name: 必须与提交内容一致
-        run: |
-          if ! diff -q /tmp/openapi.d.ts app/types/openapi.d.ts; then
-            echo ""
-            echo "✗ app/types/openapi.d.ts 与 backend/docs/swagger.json 不一致。"
-            echo "  请在本地执行 cd ${{ matrix.app }} && pnpm openapi:types 并把产物一起提交。"
-            echo "  否则前端会照着过期契约编译，而门禁却全绿。"
-            echo ""
-            diff -u app/types/openapi.d.ts /tmp/openapi.d.ts | head -40
-            exit 1
-          fi
+      - name: 校验未追踪、已忽略且可复现派生完整契约类型
+        run: node ../scripts/check-contract-types.mjs --app ${{ matrix.app }}
 
   # ── 前端单测 ──────────────────────────────────────────────────────
   frontend-test:

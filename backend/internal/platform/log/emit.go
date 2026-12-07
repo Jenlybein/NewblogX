@@ -19,14 +19,30 @@ import (
 // 真超了说明某处把整个对象图塞进了日志，那是要修的 bug，不是要容忍的常态。
 const MaxEventBytes = 32 << 10
 
+// maxRetainedArenaBytes 限制单写协程复用字节竞技场的常驻容量上限。
+//
+// 512KB 足以覆盖常规 500 条/批（~250KB）零分配复用；遇到单批含多条 16KB 审计 body
+// 临时扩容后立即释放回上限以内，避免 6 条管道在 3.6G 宿主机上常驻大块内存。
+const maxRetainedArenaBytes = 512 << 10
+
 // record 是入队的内部包装，size 在 Emit 时算好，出队时直接扣减预算。
 //
-// line 非空表示调用方已经编码好整行 JSON（表格式日志用这条路径），
-// 此时 ev 为空，flush 不再做编码。
+// 三种载荷互斥：
+//   - line 非空：调用方已经编码好整行 JSON（EmitLine）；
+//   - enc 非空：由写协程通过 LineEncoder 直接编码到复用字节竞技场（EmitEncoded）；
+//   - 两者均为空：普通结构化 Event（Emit）。
 type record struct {
 	ev   Event
 	line []byte
+	enc  LineEncoder
 	size int64
+}
+
+// lineSpan 记录单条已编码行在 flushArena 中的区间，或外部零拷贝 raw 切片。
+type lineSpan struct {
+	start int
+	end   int
+	raw   []byte
 }
 
 // Emitter 是有界异步日志投递器。
@@ -55,6 +71,11 @@ type Emitter struct {
 	batches   atomic.Uint64
 	writeErrs atomic.Uint64
 	oversized atomic.Uint64
+
+	// 以下三个缓冲仅供唯一写协程 run()/flush() 复用，不存在并发访问。
+	flushArena []byte
+	flushSpans []lineSpan
+	flushLines [][]byte
 }
 
 // New 构造并启动写协程。sink 为 nil 时只统计、不输出（用于压测与单测）。
@@ -68,11 +89,15 @@ func New(opts Options, sink Sink) *Emitter {
 		done: make(chan struct{}),
 	}
 
-	// 写协程 panic 不能让日志管道无声消失：记一次写错误并收尾。
+	// 写协程 panic 不能让日志管道无声消失：先记一次写错误再关闭 done，
+	// 避免 Close() 在 writeErrs 递增前就提前返回。
 	safego.Go(func(any, []byte) {
 		e.writeErrs.Add(1)
 		e.finish()
-	}, e.run)
+	}, func() {
+		e.run()
+		e.finish()
+	})
 
 	return e
 }
@@ -118,11 +143,11 @@ func (e *Emitter) Emit(ctx context.Context, ev Event) {
 	}
 
 	sz := ev.size()
-	if e.buffered.Load()+sz > e.opts.MaxBytes {
+	if e.buffered.Add(sz) > e.opts.MaxBytes {
+		e.buffered.Add(-sz)
 		e.dropped.Add(1)
 		return
 	}
-	e.buffered.Add(sz)
 
 	select {
 	case e.ch <- record{ev: ev, size: sz}:
@@ -172,14 +197,53 @@ func (e *Emitter) EmitLine(ctx context.Context, level Level, line []byte) {
 
 	// 队列里每条记录还有 channel/mutex 等固定开销，按 64 字节预留。
 	sz := int64(len(line)) + 64
-	if e.buffered.Load()+sz > e.opts.MaxBytes {
+	if e.buffered.Add(sz) > e.opts.MaxBytes {
+		e.buffered.Add(-sz)
 		e.dropped.Add(1)
 		return
 	}
-	e.buffered.Add(sz)
 
 	select {
 	case e.ch <- record{line: line, size: sz}:
+		e.emitted.Add(1)
+	default:
+		e.buffered.Add(-sz)
+		e.dropped.Add(1)
+	}
+}
+
+// EmitEncoded 投递一条延迟到后台写协程编码的表格式日志。
+//
+// 请求路径只做级别判断、大小估算与一次非阻塞入队，零 json.Marshal、零序列化缓冲分配；
+// 真正编码在写协程里直接追加到复用字节竞技场，超 MaxEventBytes 时整条丢弃并计 Oversized。
+func (e *Emitter) EmitEncoded(ctx context.Context, level Level, enc LineEncoder) {
+	if e == nil || e.closed.Load() || enc == nil {
+		return
+	}
+	if !level.enabled(e.opts.Level) {
+		return
+	}
+	if ctx != nil {
+		select {
+		case <-ctx.Done():
+			e.dropped.Add(1)
+			return
+		default:
+		}
+	}
+
+	sz := enc.EstimateSize()
+	if sz <= 0 {
+		sz = 256
+	}
+	if e.buffered.Add(sz) > e.opts.MaxBytes {
+		e.buffered.Add(-sz)
+		e.dropped.Add(1)
+		return
+	}
+
+	select {
+	case e.ch <- record{enc: enc, size: sz}:
 		e.emitted.Add(1)
 	default:
 		e.buffered.Add(-sz)
@@ -245,7 +309,6 @@ func (e *Emitter) Close(ctx context.Context) error {
 func (e *Emitter) run() {
 	ticker := time.NewTicker(e.opts.FlushInterval)
 	defer ticker.Stop()
-	defer e.finish()
 
 	batch := make([]record, 0, e.opts.BatchSize)
 
@@ -256,17 +319,21 @@ func (e *Emitter) run() {
 			e.buffered.Add(-rec.size)
 			if len(batch) >= e.opts.BatchSize {
 				e.flush(batch)
+				clear(batch)
 				batch = batch[:0]
 			}
 		case <-ticker.C:
 			if len(batch) > 0 {
 				e.flush(batch)
+				clear(batch)
 				batch = batch[:0]
 			}
 		case <-e.stop:
 			e.drain(&batch)
 			if len(batch) > 0 {
 				e.flush(batch)
+				clear(batch)
+				batch = batch[:0]
 			}
 			return
 		}
@@ -282,6 +349,7 @@ func (e *Emitter) drain(batch *[]record) {
 			e.buffered.Add(-rec.size)
 			if len(*batch) >= e.opts.BatchSize {
 				e.flush(*batch)
+				clear(*batch)
 				*batch = (*batch)[:0]
 			}
 		default:
@@ -290,7 +358,10 @@ func (e *Emitter) drain(batch *[]record) {
 	}
 }
 
-// flush 在写协程里序列化并交给 sink。这里的 json 编码发生在后台，不在请求路径上。
+// flush 在写协程里序列化并交给 sink。这里的编码发生在后台，不在请求路径上。
+//
+// 复用单一字节竞技场（flushArena）与切片（flushSpans/flushLines），
+// 稳态 500 条/批几乎零堆分配，且完成后将超大竞技场回收到 maxRetainedArenaBytes 内。
 func (e *Emitter) flush(batch []record) {
 	if len(batch) == 0 {
 		return
@@ -301,47 +372,88 @@ func (e *Emitter) flush(batch []record) {
 		return
 	}
 
-	lines := make([][]byte, len(batch))
-	buf := make([]byte, 0, 256)
-	for i := range batch {
-		if batch[i].line != nil {
-			// 已由调用方编码：直接交出所有权，不再复制。
-			lines[i] = batch[i].line
-			continue
+	arena := e.flushArena[:0]
+	if arena == nil {
+		initCap := len(batch) * 256
+		if initCap > maxRetainedArenaBytes {
+			initCap = maxRetainedArenaBytes
 		}
-		buf = encodeEvent(buf[:0], &batch[i].ev, e.opts.TimeFormat)
-		if len(buf) > MaxEventBytes {
-			// 整条丢弃：截断会产出非法 JSON，比丢一条更糟。
-			lines[i] = nil
-			e.oversized.Add(1)
-			continue
-		}
-		line := make([]byte, len(buf))
-		copy(line, buf)
-		lines[i] = line
+		arena = make([]byte, 0, initCap)
+	}
+	spans := e.flushSpans[:0]
+	if cap(spans) < len(batch) {
+		spans = make([]lineSpan, 0, len(batch))
 	}
 
-	// 去掉被丢弃的条目，避免把 nil 交给 sink。
-	kept := make([][]byte, 0, len(lines))
-	for _, line := range lines {
-		if line != nil {
-			kept = append(kept, line)
+	for i := range batch {
+		rec := &batch[i]
+		if rec.line != nil {
+			// 已由调用方编码：直接交出所有权，不再复制。
+			spans = append(spans, lineSpan{raw: rec.line})
+			continue
 		}
+
+		start := len(arena)
+		if rec.enc != nil {
+			arena = rec.enc.AppendJSON(arena)
+		} else {
+			arena = encodeEvent(arena, &rec.ev, e.opts.TimeFormat)
+		}
+
+		n := len(arena) - start
+		if n == 0 || n > MaxEventBytes {
+			// 整条丢弃：截断会产出非法 JSON，比丢一条更糟。
+			arena = arena[:start]
+			if n > MaxEventBytes {
+				e.oversized.Add(1)
+			}
+			continue
+		}
+		spans = append(spans, lineSpan{start: start, end: len(arena)})
 	}
-	if len(kept) == 0 {
+
+	if len(spans) == 0 {
 		e.batches.Add(1)
+		e.retainScratch(arena, spans, e.flushLines[:0])
 		return
+	}
+
+	lines := e.flushLines[:0]
+	if cap(lines) < len(spans) {
+		lines = make([][]byte, 0, len(spans))
+	}
+	for _, sp := range spans {
+		if sp.raw != nil {
+			lines = append(lines, sp.raw)
+		} else {
+			lines = append(lines, arena[sp.start:sp.end:sp.end])
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
+	err := e.sink.WriteBatch(ctx, lines)
+	cancel()
 
 	e.batches.Add(1)
-	if err := e.sink.WriteBatch(ctx, kept); err != nil {
+	if err != nil {
 		e.writeErrs.Add(1)
-		return
+	} else {
+		e.written.Add(uint64(len(lines)))
 	}
-	e.written.Add(uint64(len(kept)))
+
+	clear(spans)
+	clear(lines)
+	e.retainScratch(arena, spans[:0], lines[:0])
+}
+
+func (e *Emitter) retainScratch(arena []byte, spans []lineSpan, lines [][]byte) {
+	if cap(arena) > maxRetainedArenaBytes {
+		e.flushArena = nil
+	} else {
+		e.flushArena = arena[:0]
+	}
+	e.flushSpans = spans
+	e.flushLines = lines
 }
 
 // finish 保证 done 只关一次（正常退出与 panic 退出都会走到）。

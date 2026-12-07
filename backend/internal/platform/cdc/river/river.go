@@ -20,6 +20,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"time"
 
 	"myblogx/conf"
 	"myblogx/internal/platform/cdc/canalbase"
@@ -51,7 +52,8 @@ type River struct {
 
 	master *masterInfo // 位点
 
-	syncCh chan posSaver // 位点落盘通道
+	syncCh        chan posSaver // 位点落盘通道
+	flushInterval time.Duration // 定时刷盘间隔（零值默认 3s）
 }
 
 // SetLogOptions 注入日志选项（装配层调用）。
@@ -166,11 +168,17 @@ func (r *River) Close() {
 		r.log.Infof("开始关闭 River 同步服务")
 	}
 
-	r.cancel()
+	if r.cancel != nil {
+		r.cancel()
+	}
 
-	r.canal.Close()
-
-	r.master.Close()
+	if r.canal != nil {
+		r.canal.Close()
+	}
 
 	r.wg.Wait()
+
+	if r.master != nil {
+		_ = r.master.Close()
+	}
 }

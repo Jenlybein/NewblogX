@@ -1,8 +1,6 @@
 package writer
 
 import (
-	"encoding/json"
-	"fmt"
 	"strings"
 
 	"myblogx/internal/kernel/ctype"
@@ -43,10 +41,7 @@ type AICallEvent struct {
 // MarshalJSON 保证 ai_call_logs 不会输出 ip 键：该表刻意不建 ip 列，
 // 外层 json:"-" 在 encoding/json 中无法遮蔽内嵌 baseEvent.IP。
 func (e AICallEvent) MarshalJSON() ([]byte, error) {
-	type aiCallEventAlias AICallEvent
-	copied := aiCallEventAlias(e)
-	copied.baseEvent.IP = ""
-	return json.Marshal(copied)
+	return e.AppendJSON(make([]byte, 0, e.EstimateSize())), nil
 }
 
 // AICallLogInput 是业务侧的入参。
@@ -105,17 +100,18 @@ func EmitAICallLog(deps Options, input AICallLogInput) {
 	base.ErrorMessage, _ = truncateByBytes(strings.TrimSpace(input.ErrorMessage), 512)
 	base.UserID = input.UserID.Uint64()
 
-	extra := make(map[string]any, len(input.Extra)+1)
-	for key, value := range input.Extra {
-		extra[key] = value
-	}
 	// 让"上游没回用量"在数据里可见：否则 0 token 会被当成"这个模型不要钱"。
 	if !input.UsageAvailable {
-		extra["usage_source"] = "missing"
+		if len(input.Extra) == 0 {
+			base.ExtraJSON = `{"usage_source":"missing"}`
+		} else {
+			base.ExtraJSON = encodeStringExtraJSON(input.Extra, extraKV{key: "usage_source", strVal: "missing"})
+		}
+	} else if len(input.Extra) > 0 {
+		base.ExtraJSON = encodeStringExtraJSON(input.Extra)
 	}
-	base.ExtraJSON = marshalExtra(extra)
 
-	event := AICallEvent{
+	event := &AICallEvent{
 		baseEvent:        base,
 		Scene:            scene,
 		Vendor:           vendor,
@@ -131,21 +127,30 @@ func EmitAICallLog(deps Options, input AICallLogInput) {
 		UsageAvailable:   boolToUint8(input.UsageAvailable),
 		LatencyMS:        clampToUint32(int(input.LatencyMS)),
 	}
-	emitRow(deps, platformlog.KindAICall, parseLevel(base.Level), event)
+	emitEncodedRow(deps, platformlog.KindAICall, parseLevel(base.Level), event)
 }
 
 // buildAICallMessage 组一条人能读懂、且不含用户内容的摘要。
 func buildAICallMessage(scene, vendor, model string) string {
-	parts := make([]string, 0, 3)
-	for _, item := range []string{scene, vendor, model} {
-		if item != "" {
-			parts = append(parts, item)
-		}
-	}
-	if len(parts) == 0 {
+	if scene == "" && vendor == "" && model == "" {
 		return "AI 调用"
 	}
-	return fmt.Sprintf("AI 调用（%s）", strings.Join(parts, " / "))
+	var sb strings.Builder
+	sb.Grow(len("AI 调用（）") + len(scene) + len(vendor) + len(model) + 6)
+	sb.WriteString("AI 调用（")
+	wrote := false
+	for _, item := range [3]string{scene, vendor, model} {
+		if item == "" {
+			continue
+		}
+		if wrote {
+			sb.WriteString(" / ")
+		}
+		sb.WriteString(item)
+		wrote = true
+	}
+	sb.WriteString("）")
+	return sb.String()
 }
 
 // clampToUint32 负数按 0 处理。

@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"io"
 	"os"
-	"path"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -35,7 +35,7 @@ func loadMasterInfo(dataDir string, logger *logrus.Logger) (*masterInfo, error) 
 		return &m, nil
 	}
 
-	m.filePath = path.Join(dataDir, "master.yaml")
+	m.filePath = filepath.Join(dataDir, "master.yaml")
 	m.lastSaveTime = time.Now()
 
 	if err := os.MkdirAll(dataDir, 0755); err != nil {
@@ -55,8 +55,17 @@ func loadMasterInfo(dataDir string, logger *logrus.Logger) (*masterInfo, error) 
 	return &m, errors.Trace(err)
 }
 
-// Save 保存MySQL位置信息到文件
+// Save 保存MySQL位置信息到文件（带 1s 落盘节流）
 func (m *masterInfo) Save(pos mysql.Position) error {
+	return m.save(pos, false)
+}
+
+// SaveForce 立即将 MySQL 位置信息原子落盘（绕过 1s 节流，用于 rotate/DDL/定时刷盘与优雅停机）。
+func (m *masterInfo) SaveForce(pos mysql.Position) error {
+	return m.save(pos, true)
+}
+
+func (m *masterInfo) save(pos mysql.Position, force bool) error {
 	if m.logger != nil {
 		m.logger.Debugf("保存同步位点: %s", pos)
 	}
@@ -74,7 +83,7 @@ func (m *masterInfo) Save(pos mysql.Position) error {
 	}
 
 	n := time.Now()
-	if n.Sub(m.lastSaveTime) < time.Second {
+	if !force && n.Sub(m.lastSaveTime) < time.Second {
 		return nil
 	}
 
@@ -112,24 +121,33 @@ func (m *masterInfo) Position() mysql.Position {
 	}
 }
 
-// Close 关闭master信息，保存当前位置
+// Close 关闭master信息，强制落盘当前非空位置
 func (m *masterInfo) Close() error {
 	pos := m.Position()
-
-	return m.Save(pos)
+	if pos.Name == "" && pos.Pos == 0 {
+		return nil
+	}
+	return m.SaveForce(pos)
 }
 
 func WriteFileAtomic(filename string, data []byte, perm os.FileMode) error {
-	dir, name := path.Dir(filename), path.Base(filename)
+	dir, name := filepath.Dir(filename), filepath.Base(filename)
 	f, err := os.CreateTemp(dir, name)
 	if err != nil {
 		return err
 	}
 	n, err := f.Write(data)
-	f.Close()
 	if err == nil && n < len(data) {
 		err = io.ErrShortWrite
-	} else {
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err == nil {
 		err = os.Chmod(f.Name(), perm)
 	}
 	if err != nil {

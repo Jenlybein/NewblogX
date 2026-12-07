@@ -355,4 +355,68 @@ node scripts/perf/backend-load.mjs --base http://127.0.0.1 --seed 560 --concurre
 
 ## 赛道 5：异步 CDC 与日志管道（T20 / #580）
 
-_待 T20 落地后补充本地真 MySQL/ES/ClickHouse 固定种子压测对比。_
+### 5.1 测量口径、环境与物理下限声明
+
+- **实测环境**：`windows/amd64`、`AMD Ryzen 9 5900HS with Radeon Graphics`（16 逻辑核），优化前（未改业务代码）与优化后均在同一套基准代码上运行 `go test -run='^$' -bench='.' -benchmem -count=5`，取 5 次样本中位数（`ns/op`、`B/op`、`allocs/op` 与自定义 SQL/ES/批次计数）。
+- **复现命令**：
+  ```bash
+  cd backend
+  go test -run='^$' -bench='.' -benchmem -count=5 \
+    ./internal/platform/log \
+    ./internal/platform/log/persist \
+    ./internal/platform/log/writer \
+    ./internal/platform/cdc/river \
+    ./internal/platform/cdc/imageref \
+    ./internal/platform/cdc/outboxrelay
+  ```
+- **零语义变更与可靠性红线**：
+  - **日志硬约束（`docs/architecture/overview.md` §六 C1–C4 / D8）**：字段保持封闭、禁 `any`（`archcheck R9` = 0 违规）；请求路径零 `json.Marshal` / 零落盘 / 零雪花 ID；`AICallEvent` 在 `MarshalJSON` 与 `AppendJSON` 双路径均严格省略 `ip` 键；断库时不可丢类别仍原子落 WAL（`.tmp` → `fsync` → `rename`），仅在整组 `WriteBatch` 成功后按序删除；`internal/platform/log` 单测覆盖率提升至 **94.9%**（满足 D8 ≥ 90%）。
+  - **CDC 与 Outbox 不变量（Stage 1 T4：`outbox_dlq.tla` / `media_audit_imageref.tla`）**：完整保留 `outboxrelay` 的 `(attempts, status, available_at/updated_at)` CAS 领取、`markDone/markFailed/markScheduled` 租约围栏、原子 `reapExhausted`（`dead` + `cdc_dead_letter` 同事务）、`*RescheduleError` 短路后续订阅者与 `SkipEventNames` 隔离；完整保留 `imageref` 对软删文章立即硬删账本行与批量失败逐行回退重试 + DLQ 的语义。
+- **物理下限与本机 Docker 状态说明**：
+  - **本会话中本机 Docker Desktop 守护进程未启动**，因此本节实测数据由 Go `testing.B` 微基准（含真实本地磁盘 `fsync` WAL 读写、SQLite 内存库 SQL 次数计数及 `httptest` mock ES 请求计数）现场采集；在真实 MySQL/ES/ClickHouse 容器链路中，WAL `fsync`（单批 ~1.5ms）与外部网络往返仍为不可压缩的物理下限，而减少 98%–100% 冗余 SQL/ES/ClickHouse 批次往返在真实网络 RTT 下收益将更显著。
+  - 待本地 Docker 启动 `deploy/compose/local` 后，可直接执行 `go test -tags integration -race -count=1 ./internal/platform/log/... ./internal/platform/cdc/...` 验收真 MySQL/ClickHouse 集成链路。
+
+### 5.2 有界异步日志管道优化前后实测（`-count=5` 中位数）
+
+| 包与基准项 | 优化前 `ns/op` | 优化后 `ns/op` | 提速倍数 | 优化前 → 优化后 `B/op` | 优化前 → 优化后 `allocs/op` | 核心根因与零语义变更优化 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `platform/log` / `BenchmarkEncodeEvent` | 1,168 | **477.6** | **2.45×** | 24 → **0** (-100.0%) | 1 → **0** (-100.0%) | 消除 `encodeEvent` 闭包与 `TS.Format` 分配，改用 `AppendFormat` + 分段拷贝 `quote` |
+| `platform/log` / `BenchmarkEmitterEmitHotPath` | 71.45 | **53.79** | **1.33×** | 0 → **0** (0%) | 0 → **0** (0%) | `buffered.Add(sz)` 原子预占消除 Load+Add TOCTOU 竞争与额外原子读 |
+| `platform/log` / `BenchmarkEmitterFlush500` | 627,170 | **244,609** | **2.56×** | 277,361 → **436** (-99.8%) | 1,007 → **4** (-99.6%) | 单写协程复用平铺字节竞技场 `flushArena`（≤512KiB 回收上限）+ `flushSpans/flushLines`，仅余 `context.WithTimeout` 分配 |
+| `platform/log` / `BenchmarkWriterSinkWriteBatch500` | 55,098 | **6,346** | **8.68×** | 458,752 → **1** (-100.0%) | 3 → **0** (-100.0%) | 精确求和预分配 + 互斥锁内复用有界拼接缓冲（≤512KiB） |
+| `platform/log/persist` / `BenchmarkWALSinkAppendBatch500` | 1,626,475 | **1,503,189** | **1.08×** *(注1)* | 132,891 → **1,512** (-98.9%) | 13 → **10** (-23.1%) | 缓存 `dirReady` 免去每次 `os.MkdirAll`（删目录自动重建）+ 复用有界写缓冲（≤512KiB）；保留完整 `fsync` 崩溃安全 |
+| `platform/log/persist` / `BenchmarkReplayWAL_200SmallFiles` | 206,194,767 | **191,967,200** | **1.07×** *(注2)* | 423,829 → 474,289 (+11.9%) | 2,416 → **2,221** (-8.1%) | 连续小 WAL 文件按 `≤2000 行 / ≤4MiB` 合并重放，**下游 `WriteBatch`（ClickHouse `INSERT`）由 200 → 1 次/op（-99.5%）**，整组成功后再删文件；`ClickHouseSink` 精确 `Grow` |
+| `platform/log/writer` / `BenchmarkEmitActionAudit_HotPath` | 16,273 | **619.7** | **26.26×** | 1,865 → **537** (-71.2%) | 13 → **4** (-69.2%) | 缓存 `os.Hostname()` + `LineEncoder` 延迟编码至写协程（请求路径零 `json.Marshal`）+ 无反射 `Extra` 编码 |
+| `platform/log/writer` / `BenchmarkEmitAICallLog_HotPath` | 18,549 | **656.0** | **28.28×** | 3,771 → **553** (-85.3%) | 21 → **5** (-76.2%) | 同上 + 消除 `map[string]any` 拷贝与双重 `json.Marshal`，严格保留省略 `"ip"` 契约 |
+| `platform/log/writer` / `BenchmarkEmitRuntimeLog_HotPath` | 2,831 | **622.1** | **4.55×** | 1,935 → **500** (-74.2%) | 11 → **6** (-45.5%) | 惰性分配 `leftover` map + `LineEncoder` 延迟编码至写协程；启动 `ReplayWAL` 设 30s 超时防启动卡死 |
+
+> *(注1)*：`BenchmarkWALSinkAppendBatch500` 的耗时主要受物理磁盘 `f.Sync()` 下限支配，优化体现在消除 98.9% 堆内存分配与冗余目录检查。  
+> *(注2)*：`BenchmarkReplayWAL_200SmallFiles` 的本地耗时受 200 次文件读取与 `os.Remove` 系统调用支配；在真实 ClickHouse 断库恢复场景中，**200 → 1 次 `INSERT`**（-99.5%）直接消除 199 次网络 RTT 并防止 `Too many parts`。
+
+### 5.3 异步 CDC（`river` / `imageref` / `outboxrelay`）优化前后实测（`-count=5` 中位数）
+
+| 包与基准项 | 优化前 `ns/op` | 优化后 `ns/op` | 提速倍数 | 外部 I/O 消减 | 内存 `B/op`（`allocs/op`） | 落地优化说明 |
+| --- | ---: | ---: | ---: | --- | ---: | --- |
+| `cdc/river` / `BenchmarkUserUpdate_UnchangedProjectedCols` | 248,362 | **181.8** | **1,366.1×** | ES：**1 → 0/op (-100%)**<br>SQL：**2 → 0/op (-100%)** | 52,043 → **0** (-100.0%)<br>641 → **0** (-100.0%) | `user_models` UPDATE 仅当 `nickname`/`avatar`/`role`/`deleted_at` 变更时才重算 ES，登录刷 `ip`/`addr`/`token_version`/`updated_at` 零开销跳过 |
+| `cdc/river` / `BenchmarkUserUpdate_ChangedNickname` *(对照)* | 248,775 | 253,792 | 0.98× *(持平)* | ES：1 → 1/op<br>SQL：2 → 2/op | 52,085 → 52,239<br>641 → 641 | 对照项：投影列确实变更时 100% 触发 ES 同步（零漏同步） |
+| `cdc/river` / `BenchmarkCategoryUpdate_UnchangedProjectedCols` | 242,097 | **79.14** | **3,059.1×** | ES：**1 → 0/op (-100%)**<br>SQL：**2 → 0/op (-100%)** | 50,734 → **0** (-100.0%)<br>608 → **0** (-100.0%) | `category_models` UPDATE 仅关注 `title`/`deleted_at` |
+| `cdc/river` / `BenchmarkTagUpdate_UnchangedProjectedCols` | 395,648 | **98.43** | **4,019.6×** | ES：**1 → 0/op (-100%)**<br>SQL：**4 → 0/op (-100%)** | 86,418 → **0** (-100.0%)<br>988 → **0** (-100.0%) | `tag_models` UPDATE 仅关注 `title`/`sort`/`deleted_at` |
+| `cdc/river` / `BenchmarkCollectArticleModelDeltas_50Rows` | 28,426 | **12,020** | **2.36×** | — | 19,280 → 19,568<br>151 → 152 | 强类型 `binlogValuesEqual` 替代 `reflect.DeepEqual` + 预归一化列名；另修复 `syncLoop` 死代码 `hasPending`、补齐定时刷盘与停机 `SaveForce` |
+| `cdc/imageref` / `BenchmarkParseMarkdownImageURLs_CleanLongArticle` | 15,803 | **5,304** | **2.98×** | — | 12,288 → **0** (-100.0%)<br>1 → **0** (-100.0%) | 零分配 ASCII 扫描 `<img` 替代整文 `strings.ToLower` 拷贝 |
+| `cdc/imageref` / `BenchmarkParseMarkdownImageURLs_ArticleWith10Images` | 28,521 | **22,363** | **1.28×** | — | 30,169 → **11,326** (-62.5%)<br>208 → **94** (-54.8%) | 复用包级只读 `goldmark` Parser + 按需跳过 AST/正则路径 |
+| `cdc/imageref` / `BenchmarkOnRow_InsertBatch50Articles` | 9,943,511 | **1,281,486** | **7.76×** | SQL：**150 → 3/op (-98.0%)** | 2,396,310 → **566,666** (-76.4%)<br>23,013 → **5,787** (-74.9%) | 有界分批（≤100 owner / ≤200 refs）合并对象键反查 + 批量删插 + 单遍 `extractObjectKey`（批量失败退回逐行重试与 DLQ）；新增 `image_ref_master.yaml` 位点持久化消除重启全量 `mysqldump` |
+| `cdc/imageref` / `BenchmarkOnRow_DeleteBatch50Articles` | 2,787,412 | **51,754** | **53.86×** | SQL：**50 → 1/op (-98.0%)** | 426,503 → **19,301** (-95.5%)<br>4,308 → **280** (-93.5%) | `DeleteOwnersRefs` 合并为单条 `WHERE ref_type = ? AND owner_id IN ?`（≤100/批，失败退回逐行 DLQ） |
+| `cdc/outboxrelay` / `BenchmarkRelayDispatch_SingleEvent` | 145,755 | 146,078 | 1.00× *(持平)* | SQL：3 → 3/op | 28,821 → 28,774<br>397 → 395 | CDC 单条直投保留完整 `Take` → CAS `claim` → 租约围栏 `markDone`；订阅者读路径写时复制零分配 |
+| `cdc/outboxrelay` / `BenchmarkRelayDispatch_AlreadyDone` | 79,098 | **26,378** | **3.00×** | SQL：**2 → 1/op (-50.0%)** | 18,484 → **6,938** (-62.5%)<br>275 → **127** (-53.8%) | `done`/`dead` 终态行短路跳过无效条件 `UPDATE` |
+| `cdc/outboxrelay` / `BenchmarkRelayDispatch_SkippedEvent` | 84,139 | **23,009** | **3.66×** | SQL：**2 → 1/op (-50.0%)** | 19,093 → **6,939** (-63.7%)<br>290 → **127** (-56.2%) | `SkipEventNames` O(1) 集合命中后短路跳过无效条件 `UPDATE` |
+| `cdc/outboxrelay` / `BenchmarkRelaySweepAndDispatch_50Events` | 8,583,782 | **6,413,779** | **1.34×** | SQL：**151 → 104/op (-31.1%)** | 1,524,992 → **1,292,232** (-15.3%)<br>21,102 → **15,939** (-24.5%) | `Sweep`/`reapExhausted` 拆分 `OR` 命中 T18 复合索引 `idx_outbox_status_available`/`idx_outbox_status_updated`；`Sweep` 预取小载荷行（≤8KiB）入队使 worker 跳过 `Take`（3→2 RTT），`purge` 复用 ID 切片 |
+
+### 5.4 3.6G 单机内存预算与并发边界核查
+
+| 组件 | 关键上限参数 | 最坏常驻内存估算 | 防 OOM / 防连接池打满保障 |
+| --- | --- | ---: | --- |
+| `platform/log`（6 条管道） | `BufferEntries=8192`、`MaxBytes=8MiB`、`BatchSize=500`、`maxRetainedArenaBytes=512KiB` | 队列硬顶 6×8MiB（实际仅突发占满）+ 竞技场常驻 ≤ **3MiB** | 原子 `buffered.Add` 严控字节预算；超 512KiB 临时批处理完毕立即释放回 GC；每条管道仅 1 个写协程 |
+| `log/persist` & `dailyFileSink` | `maxRetainedWALBufBytes=512KiB`、`maxRetainedDailyBufBytes=512KiB`、`maxReplayLines=2000`、`maxReplayBytes=4MiB` | 稳态复用 ≤ **3MiB**；启动 WAL 重放单批峰值 ≤ **4MiB** | 串行逐类重放 + 30s 启动超时上限，不会把 ClickHouse 写连接打满或撑爆堆 |
+| `cdc/imageref` | `maxRefBatchOwners=100`、`maxRefInsertRows=200`、`maxRefLookupKeys=500`、`syncCh=4096` | 单批解析与写入 < **2MiB** | 持久化 `image_ref_master.yaml` 避免重启全量 `mysqldump` 冲击内存与 MySQL I/O |
+| `cdc/outboxrelay` | `Workers=2`、`QueueSize=1024`、`SweepLimit=100`、`maxQueuedPayloadBytes=8KiB` | 预取行队列上限 ≤ **8MiB** | 超过 8KiB 的大载荷仅入队 `ctype.ID` 按需回查；固定 2 worker 不会放大 MySQL 连接占用 |
+| `cdc/river` | `syncCh=4096`、`flushInterval=3s` | 常驻 < **1MiB** | 修复 `hasPending` 停机强制刷盘 + 定时刷盘，重启不再重放大量历史 binlog |

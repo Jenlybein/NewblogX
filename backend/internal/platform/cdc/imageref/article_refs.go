@@ -22,22 +22,39 @@ func RebuildArticleRefs(tx *gorm.DB, qiNiuConfig conf.QiNiu, articleID ctype.ID,
 }
 
 func RebuildArticleRefsByRow(tx *gorm.DB, qiNiuConfig conf.QiNiu, snapshot rowSnapshot) error {
-	articleID, err := snapshot.ID()
+	plan, err := extractArticleRefPlan(snapshot)
 	if err != nil {
 		return err
 	}
+	if tx == nil {
+		return gorm.ErrInvalidDB
+	}
+	if len(plan.Candidates) == 0 && snapshot.IsDeleted() {
+		return DeleteOwnerRefs(tx, image_ref_enum.RefTypeArticle, plan.OwnerID)
+	}
+	return replaceOwnerRefs(tx, qiNiuConfig, image_ref_enum.RefTypeArticle, plan.OwnerID, plan.Candidates)
+}
+
+func extractArticleRefPlan(snapshot rowSnapshot) (ownerRefPlan, error) {
+	articleID, err := snapshot.ID()
+	if err != nil {
+		return ownerRefPlan{}, err
+	}
 	if snapshot.IsDeleted() {
-		return DeleteOwnerRefs(tx, image_ref_enum.RefTypeArticle, articleID)
+		return ownerRefPlan{OwnerID: articleID}, nil
 	}
 	content, err := snapshot.RequireString("content")
 	if err != nil {
-		return err
+		return ownerRefPlan{}, err
 	}
 	cover, err := snapshot.RequireString("cover")
 	if err != nil {
-		return err
+		return ownerRefPlan{}, err
 	}
-	return RebuildArticleRefs(tx, qiNiuConfig, articleID, content, cover)
+	return ownerRefPlan{
+		OwnerID:    articleID,
+		Candidates: parseArticleRefCandidates(content, cover),
+	}, nil
 }
 
 func parseArticleRefCandidates(content, cover string) []refCandidate {

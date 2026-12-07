@@ -45,13 +45,20 @@ type eventHandler struct {
 	r *River
 }
 
-// OnRotate 处理 binlog 切换事件：位点换了文件，必须立刻记住。
-func (h *eventHandler) OnRotate(header *replication.EventHeader, e *replication.RotateEvent) error {
-	h.r.syncCh <- posSaver{
-		pos:   mysql.Position{Name: string(e.NextLogName), Pos: uint32(e.Position)},
-		force: true,
+func (h *eventHandler) enqueuePos(saver posSaver) error {
+	select {
+	case h.r.syncCh <- saver:
+	case <-h.r.ctx.Done():
 	}
 	return h.r.ctx.Err()
+}
+
+// OnRotate 处理 binlog 切换事件：位点换了文件，必须立刻记住。
+func (h *eventHandler) OnRotate(header *replication.EventHeader, e *replication.RotateEvent) error {
+	return h.enqueuePos(posSaver{
+		pos:   mysql.Position{Name: string(e.NextLogName), Pos: uint32(e.Position)},
+		force: true,
+	})
 }
 
 // OnTableChanged 处理表结构变更。
@@ -65,14 +72,12 @@ func (h *eventHandler) OnTableChanged(header *replication.EventHeader, schema, t
 
 // OnDDL 处理 DDL 语句事件
 func (h *eventHandler) OnDDL(header *replication.EventHeader, nextPos mysql.Position, queryEvent *replication.QueryEvent) error {
-	h.r.syncCh <- posSaver{pos: nextPos, force: true}
-	return h.r.ctx.Err()
+	return h.enqueuePos(posSaver{pos: nextPos, force: true})
 }
 
 // OnXID 处理事务提交事件
 func (h *eventHandler) OnXID(header *replication.EventHeader, nextPos mysql.Position) error {
-	h.r.syncCh <- posSaver{pos: nextPos}
-	return h.r.ctx.Err()
+	return h.enqueuePos(posSaver{pos: nextPos})
 }
 
 // OnRow 处理行事件。
@@ -138,10 +143,20 @@ func (h *eventHandler) String() string {
 // 通用路径删掉之后，同步通道里只剩 posSaver —— 真正写 ES 的动作由投影分支同步完成。
 // 保留"攒一下再写"的行为：每次事务提交都落一次盘没有必要，3 秒一次足够
 // （进程崩溃最多重放 3 秒的 binlog，而整条链路是幂等的）。
+//
+// 关键修复：
+//  1. 非 force 位点在 3 秒窗口内始终暂存到 pending（不再丢弃）；
+//  2. 由 ticker 定期把 pending 原子落盘，流量突发停止后不会卡在内存里；
+//  3. 优雅退出时先 drain syncCh 残留位点，再 SaveForce 强制落盘（绕过 1s 节流）。
 func (r *River) syncLoop() {
 	defer r.wg.Done()
 
-	const flushInterval = 3 * time.Second
+	interval := r.flushInterval
+	if interval <= 0 {
+		interval = 3 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
 
 	var (
 		lastSavedTime = time.Now()
@@ -149,34 +164,64 @@ func (r *River) syncLoop() {
 		hasPending    bool
 	)
 
-	for {
-		select {
-		case v := <-r.syncCh:
-			now := time.Now()
-			if v.force || now.Sub(lastSavedTime) > flushInterval {
-				pending, hasPending = v.pos, true
-			}
-		case <-r.ctx.Done():
-			// 退出前把最后一个位点落盘：否则重启会重放一段已经同步过的 binlog
-			// （幂等，但白干一遍）。
-			if hasPending && r.master != nil {
-				_ = r.master.Save(pending)
-			}
-			return
+	save := func(pos mysql.Position, force bool) bool {
+		if r.master == nil {
+			hasPending = false
+			return true
 		}
-
-		if !hasPending {
-			continue
+		var err error
+		if force {
+			err = r.master.SaveForce(pos)
+		} else {
+			err = r.master.Save(pos)
 		}
-		if err := r.master.Save(pending); err != nil {
+		if err != nil {
 			if r.log != nil {
-				r.log.Errorf("保存同步位点失败，停止同步: 位点=%s 错误=%v", pending, err)
+				r.log.Errorf("保存同步位点失败，停止同步: 位点=%s 错误=%v", pos, err)
 			}
-			r.cancel()
-			return
+			if r.cancel != nil {
+				r.cancel()
+			}
+			return false
 		}
 		lastSavedTime = time.Now()
 		hasPending = false
+		return true
+	}
+
+	for {
+		select {
+		case v := <-r.syncCh:
+			pending, hasPending = v.pos, true
+			if v.force {
+				if !save(pending, true) {
+					return
+				}
+			} else if time.Since(lastSavedTime) >= interval {
+				if !save(pending, true) {
+					return
+				}
+			}
+		case <-ticker.C:
+			if hasPending {
+				if !save(pending, true) {
+					return
+				}
+			}
+		case <-r.ctx.Done():
+			// 退出前先排空队列里的最新位点再强制落盘：避免重启重放已同步过的 binlog。
+			for {
+				select {
+				case v := <-r.syncCh:
+					pending, hasPending = v.pos, true
+				default:
+					if hasPending && r.master != nil {
+						_ = r.master.SaveForce(pending)
+					}
+					return
+				}
+			}
+		}
 	}
 }
 

@@ -190,7 +190,12 @@ if (opts.mode === 'affected') {
 if (opts.mode === 'versions') {
   const versions = readToolVersions(opts.versionsFile);
   if (opts.json) console.log(JSON.stringify(versions, null, 2));
-  else console.log(`swag：${versions.swag.module}@${versions.swag.version}（来源 ${versions.file}）`);
+  else {
+    console.log(`swag：${versions.swag.module}@${versions.swag.version}（来源 ${versions.file}）`);
+    if (versions.tla) {
+      console.log(`tla：${versions.tla.version} sha256=${versions.tla.sha256}（来源 ${versions.file}）`);
+    }
+  }
   process.exit(0);
 }
 

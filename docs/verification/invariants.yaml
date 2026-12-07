@@ -1,0 +1,281 @@
+# 隐式不变量三态台账（Invariant Ledger，ADR-0040 / #560）
+#
+# 最小字段契约（由 scripts/check-verification.mjs 机械校验，见 docs/verification/README.md）：
+#   - id                唯一编号（INV-<MODULE>-<NNN>）
+#   - module            所属模块
+#   - statement         不变量陈述
+#   - tier              验证层级：tla | deductive+property | static
+#   - status            三态结论：已证明 | 已证伪 | 不可判定
+#   - assumptions       显式前置假设（非空列表）
+#   - bounds            模型/验证边界（非空字符串或键值映射）
+#   - evidence_ref      证据引用（仓库相对路径，.tla#Symbol 会核验符号真实存在）
+#   - counterexample_ref 最小反例引用（仅 status=已证伪 必填；已证明 必须为 null）
+#   - resolution        处置结论（已证伪 / 不可判定 必填）
+
+version: 1
+
+invariants:
+  # ── 协议 ⑧a：图形验证码原子取删与入口闸门（ADR-0033） ────────────────
+
+  - id: INV-CAPTCHA-001
+    module: platform/captcha
+    statement: "同一 captcha_id 在 clear=true 校验下最多通过 1 次（不可重放）；并发请求在原子取删与 equalFoldTrim 比较之间任意交错，无论提交正确答案还是错误答案，首次取出后键即从存储消失。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "生成侧与校验侧在 app.WireHTTP 装配同一 store 实例（RedisStore 或 TtlMemoryStore）。"
+      - "base64Captcha 每次 Generate 产出唯一 captcha_id，不重复签发同一 ID。"
+      - "Redis GETDEL 在服务端单命令原子执行；TtlMemoryStore.Get 在 sync.Mutex 保护下原子完成过期判定与 delete。"
+      - "CaptchaGate 校验路径始终传入 clear=true。"
+    bounds:
+      CaptchaIDs: "{1, 2}"
+      Workers: "{w1, w2}"
+      TTLValues: "{1, 2}"
+      MaxTime: 2
+      RawInputs: "{AB, ' ab ', XX}"
+      Stores: "{redis, memory}"
+    evidence_ref:
+      - docs/verification/tla/captcha_getdel.tla#AtMostOncePass
+      - docs/verification/tla/captcha_getdel.tla#ConsumedAbsentFromStore
+      - docs/verification/tla/captcha_getdel.cfg
+      - backend/internal/platform/captcha/store_redis.go:88-112
+      - backend/internal/platform/captcha/store_memory.go:49-73
+      - backend/internal/platform/captcha/store_redis_test.go:157-169
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过；已与 RedisStore / TtlMemoryStore 实现对齐。"
+
+  - id: INV-CAPTCHA-002
+    module: platform/captcha
+    statement: "未签发或已过期（now >= expiresAt）的验证码永不校验通过；任何通过的请求其原子取删时刻必然严格早于该 ID 签发时锁定的 expiresAt。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "Redis 键过期与 TtlMemoryStore 的 `!e.expires.After(now)` 均将 now >= expiresAt 视为过期。"
+      - "系统时钟在单条验证码生命周期内单调非降。"
+    bounds:
+      CaptchaIDs: "{1, 2}"
+      Workers: "{w1, w2}"
+      TTLValues: "{1, 2}"
+      MaxTime: 2
+    evidence_ref:
+      - docs/verification/tla/captcha_getdel.tla#NoPassExpiredOrUnissued
+      - backend/internal/platform/captcha/store_memory.go:56-59
+      - backend/internal/platform/captcha/store_redis_test.go:176-185
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过。"
+
+  - id: INV-CAPTCHA-003
+    module: platform/captcha
+    statement: "答案比较口径为去首尾空白并忽略大小写（equalFoldTrim），RedisStore 与 TtlMemoryStore 共用同一函数；空串与错误答案永不通过，大小写及首尾空白等价变体在有效期内一致通过。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "NormalizeCaptcha / dedupCaptchaSource 已剥离字符集空白字符，签发答案非空且不含首尾空白。"
+      - "Go 运行期 strings.EqualFold(strings.TrimSpace(want), strings.TrimSpace(answer)) 满足等价类抽象 Normalize。"
+    bounds:
+      RawInputs: "{AB, ab, ' ab ', XX, ''}"
+      Stores: "{redis, memory}"
+    evidence_ref:
+      - docs/verification/tla/captcha_getdel.tla#NormalizedAnswerSound
+      - backend/internal/platform/captcha/store_redis.go:106-120
+      - backend/internal/platform/captcha/store_memory.go:67-73
+      - backend/internal/site/app/captcha.go:227-248
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 与 ASSUME 穷举校验 0 违例通过。"
+
+  - id: INV-CAPTCHA-004
+    module: platform/http/middleware
+    statement: "CaptchaGate(scope) 仅在总开关 captcha.captcha 与对应已登记入口闸门（login / email_verify / phone_verify / register）同时开启时校验；未知 scope 显式跳过（ADR-0033 约束 10）；闸门开启且 ImageCaptchaStore == nil 时失败关闭拒绝。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "RuntimeSite 缺失时中间件按既有契约直接放行（captcha_middleware.go:53-55），生产 WireHTTP 始终注入 RuntimeSite。"
+      - "四条已登记入口共享相同的 switch-case 合取逻辑（ASSUME 穷举全部 4 入口 × 未知 scope 真值表）。"
+    bounds:
+      AllRegisteredScopes: "{login, email_verify, phone_verify, register}"
+      StateMachineScopes: "{login, unknown}"
+      TruthTableStates: 64
+    evidence_ref:
+      - docs/verification/tla/captcha_getdel.tla#ScopeGateSound
+      - backend/internal/platform/http/middleware/captcha_middleware.go:52-97
+      - docs/adr/0033-captcha-configurable-and-redis-store.md
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 与全量 4 入口真值表 ASSUME 0 违例通过。"
+
+  - id: INV-CAPTCHA-005
+    module: platform/captcha
+    statement: "存储实现仅在装配期决定（infra.Redis == nil 才降级到 TtlMemoryStore），运行期 Redis 抖动绝不自动切回内存；运行期修改 expire_seconds 只影响新签发验证码，不改变已签发条目的过期时间。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "Redis 写/读失败时返回错误或空串，不触发 store 重建或进程内兜底写入。"
+      - "TTLFunc 回调仅在 Set 时读取一次，已写入的 expiresAt 不可变。"
+    bounds:
+      CaptchaIDs: "{1, 2}"
+      TTLValues: "{1, 2}"
+      MaxTime: 2
+      RedisOutageToggle: "boolean"
+    evidence_ref:
+      - docs/verification/tla/captcha_getdel.tla#NoRuntimeFallbackAndTTLImmutable
+      - backend/app/wiring_http.go:31-42
+      - backend/internal/platform/captcha/store_redis.go:52-100
+      - backend/internal/platform/captcha/store_redis_test.go:101-126
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过。"
+
+  # ── 协议 ⑧b：私信双通道与派生主键排序/水位（ADR-0018） ───────────────
+
+  - id: INV-CHAT-001
+    module: chat
+    statement: "写消息以 HTTP 事务落库为唯一真相；WS 仅作无正文下行通知并拒绝一切上行写请求；每条已提交消息在同事务内落一条 chat.message.sent 发件箱事件；离线 0 连接推送与 WS 丢包不产生死信；river 角色（DeliverChatPush=false）跳过私信事件。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "MySQL 事务提供原子性与隔离性，msgRow 插入与 emitEvent(tx, ...) 同事务提交或回滚。"
+      - "main 角色映射正确传入 OutboxWiringOptions{DeliverChatPush}（api/all 为 true，river 为 false）。"
+      - "Handler.Ws 读取任意上行帧均返回错误提示而不调用 Service.Send。"
+    bounds:
+      MaxTime: 2
+      PageSize: 1
+      MaxMsgs: 2
+      DeepVerifiedBounds: "MaxTime=2, PageSize=2, MaxMsgs=3 (11,167,201 generated / 1,065,172 distinct, 0 violations)"
+      WsInFlightCap: 2
+    evidence_ref:
+      - docs/verification/tla/chat_dual_channel.tla#HttpTxSingleTruth
+      - docs/verification/tla/chat_dual_channel.cfg
+      - backend/internal/chat/adapter/mysql/chat.go:126-250
+      - backend/internal/chat/adapter/mysql/outbox.go:46-68
+      - backend/internal/chat/adapter/http/handler.go:402-411
+      - backend/app/chat_wiring.go:93-140
+      - backend/app/outbox_wiring.go:89-93
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过。"
+
+  - id: INV-CHAT-002
+    module: chat
+    statement: "client_msg_id 经 msgid.FromClientKey(sender, key) 派生到 [2^62, 2^63) 保留区间（与雪花 ID < 2^62 不相交），重复提交撞主键回滚事务并释放限流预占额度，不产生重复消息或重复未读；跨发送人哈希碰撞由 existing.SenderID != cmd.SenderID 失败关闭拒绝。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "GORM 启用 TranslateError，MySQL 唯一键冲突稳定映射为 gorm.ErrDuplicatedKey。"
+      - "雪花 ID 纪元 2024、41 位毫秒在 2058 年前严格小于 2^62。"
+      - "同一发送人复用同一 client_msg_id 视为同一次发送的重试（ADR-0018 决策 4，不按 receiver 区分）。"
+    bounds:
+      DerivedBase: 100
+      SnowflakeIDs: "{1}"
+      DerivedIDs: "{102, 105, 109}"
+      MaxMsgs: 2
+    evidence_ref:
+      - docs/verification/tla/chat_dual_channel.tla#IdempotencyAndQuotaSound
+      - backend/internal/chat/domain/msgid/msgid.go:30-43
+      - backend/internal/chat/domain/msgid/msgid_test.go:15-33
+      - backend/internal/chat/app/service.go:134-153
+      - backend/internal/chat/adapter/mysql/chat.go:116-156
+      - backend/internal/chat/adapter/mysql/chat.go:251-265
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过。"
+
+  - id: INV-CHAT-003
+    module: chat
+    statement: "在派生主键严格非单调（较新消息 ID 小于较旧消息 ID）且存在雪花/派生混排与同毫秒并列时，按 (send_time ASC, id ASC) 排序与复合游标 (before_send_time, before_id) 逐页前翻的结果严格等于全量可见集，无重复、无跳条、无错序。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "id 仅用于 send_time 相等时的确定性并列裁决，不单独作为时序键。"
+      - "ListMessages 游标参数必须成对出现且 RFC3339Nano 解析精确保持 datetime(3) 毫秒。"
+    bounds:
+      MaxTime: 2
+      PageSize: 1
+      MaxMsgs: 2
+      NonMonotonicPair: "k_high=109, k_low=102, snowflake=1"
+    evidence_ref:
+      - docs/verification/tla/chat_dual_channel.tla#OrderingAndCursorSound
+      - backend/internal/chat/adapter/mysql/chat.go:368-434
+      - backend/internal/chat/domain/chat.go:115-139
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过。"
+
+  - id: INV-CHAT-004
+    module: chat
+    statement: "WebSocket 通知帧经历任意丢包、重复投递或乱序到达后，客户端通过 HTTP ListMessages 刷新得到的消息序列始终与权威数据库可见集的升序结果逐项一致。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "WS 通知仅触发客户端走 HTTP 拉取，不直接把通知体拼接为消息真相。"
+      - "客户端断线重连后执行权威刷新（onReconnected -> refreshSummary / ListMessages）。"
+    bounds:
+      MaxTime: 2
+      PageSize: 1
+      MaxMsgs: 2
+      DeepVerifiedBounds: "MaxTime=2, PageSize=2, MaxMsgs=3 (11,167,201 generated / 1,065,172 distinct, 0 violations)"
+      WsInFlightCap: 2
+    evidence_ref:
+      - docs/verification/tla/chat_dual_channel.tla#ClientViewSorted
+      - backend/internal/chat/domain/chat.go:179-190
+      - backend/app/chat_wiring.go:82-125
+      - docs/adr/0018-chat-dual-channel-http-write-ws-notify.md
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过。"
+
+  - id: INV-CHAT-005
+    module: chat
+    statement: "清空会话水位 clear_before_msg_id 按 (send_time DESC, id DESC) 选取（非 MAX(id)）并以 Unscoped 子查询反查 send_time：send_time <= watermark.send_time 的历史永不复活（即使水位行被软删或旧消息派生主键更大），且 send_time 严格晚于水位毫秒的新消息必然可见（除非用户级删除）。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "清空后新发送消息的 send_time（datetime(3)）严格大于水位消息的 send_time（同毫秒边界见已证伪条目 INV-CHAT-007）。"
+      - "clear_before_msg_id 指向的行仅软删而不被物理删除，Unscoped 子查询可稳定读回其 send_time。"
+      - "ListMessages、MarkReadSession、ReconcileChatUnread 三处均复用 visibilityScope 同一实现。"
+    bounds:
+      MaxTime: 2
+      PageSize: 1
+      MaxMsgs: 2
+      ClearCountCap: 1
+      SoftDeleteWatermarkRow: true
+    evidence_ref:
+      - docs/verification/tla/chat_dual_channel.tla#ClearWatermarkTimeBased
+      - backend/internal/chat/adapter/mysql/visibility.go:70-173
+      - backend/internal/chat/adapter/mysql/chat.go:602-653
+      - backend/internal/chat/adapter/mysql/unread_reconcile.go:36-74
+      - backend/internal/chat/adapter/mysql/chat_visibility_integration_test.go:64-152
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过；已将同毫秒前提显式收敛（关联 INV-CHAT-007）。"
+
+  - id: INV-CHAT-006
+    module: chat
+    statement: "sendGuard.check 一次判定五项发送资格并一律失败关闭：任一依赖未装配（blocks/relations/stranger/limiter 及图片消息的 imageCheck）、双向屏蔽/拉黑、非本站图片 URL、陌生人两级开关（站点总闸 AND 接收方个人开关）任一级关闭或限流拒绝，均阻止落库与额度提交。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "sendGuard 为 Service.Send 进入 write.Send 前的唯一资格判定入口。"
+      - "外部依赖查询报错时原样返回 error，不降级为默认放行。"
+    bounds:
+      GuardBooleanSpace: "2^10 = 1024 exhaustive ASSUME combinations"
+      CanonicalDenyCases: 8
+    evidence_ref:
+      - docs/verification/tla/chat_dual_channel.tla#EligibilityFailClosed
+      - backend/internal/chat/app/eligibility.go:48-199
+      - backend/internal/chat/module.go:143-160
+    counterexample_ref: null
+    resolution: "TLC 启动期 ASSUME 穷举全部 1,024 组布尔组合 + 状态机不变量 0 违例通过。"
+
+  - id: INV-CHAT-007
+    module: chat
+    statement: "【过强隐式假设】清空会话（DeleteSessions）后任意时刻写入的新消息（包含与水位消息落在同一 datetime(3) 毫秒内的新消息）都对清空方立即可见。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "允许清空会话与紧随其后的新消息发送共享同一 datetime(3) 毫秒 send_time。"
+      - "遵循 ADR-0018 零 DDL 约束（A1），chat_msg_models 不新增单调序号列，且派生主键非单调。"
+    bounds:
+      MaxTime: 2
+      PageSize: 1
+      MaxMsgs: 2
+      CounterexampleDepth: 4
+    evidence_ref:
+      - docs/verification/tla/chat_dual_channel.tla#PostClearSameMsVisible
+      - backend/internal/chat/adapter/mysql/visibility.go:100-105
+      - backend/internal/chat/adapter/mysql/chat.go:193-228
+      - backend/internal/platform/mysql/ddl/schema.sql:238-253
+    counterexample_ref: docs/verification/counterexamples/INV-CHAT-007-same-ms-watermark.md
+    resolution: "TLC 在深度 4（173 generated / 116 distinct，exit=12）证伪：因 visibility.go 采用严格 `send_time > watermark.send_time`，同毫秒新消息被过滤；对端同毫秒发送时 unread_count 暂升为 1 直至 30 分钟 ReconcileChatUnread 覆盖回 0。属零 DDL + 非单调 FNV-1a 主键的数学边界（无越权/数据损坏风险），已修订 INV-CHAT-005 显式声明严格大于水位毫秒前提；若后续需消除 1ms 窗口，须另立 ADR 评估在 Send 中将 send_time 钳至 > watermark.send_time 或新增序号列。"

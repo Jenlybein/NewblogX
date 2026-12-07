@@ -1,0 +1,161 @@
+name: Cache Warm (main)
+
+# 背景：GitHub Actions 缓存按 git ref 隔离，PR 分支只能读取自身与 base（refs/heads/main）的缓存，
+# 无法跨 PR 互读。由于 ci.yml 的 precheck 会跳过 main 上的 squash merge 提交，
+# 此前 refs/heads/main 上长期存在 0 份缓存，导致每个新 PR 都承受 100% 冷编译（~100-145s）。
+#
+# 本 workflow 仅在 main 合入依赖/源码变更后异步运行（不阻塞 PR 合并、不改变 ci.yml 的 6s 跳过语义），
+# 以约 1.06 GiB 总占用统一预热 5 条主线缓存（替代原先每 PR 写 2.57 GiB 触及 10 GiB 驱逐上限）：
+#   - gomod-v1-*                (~/go/pkg/mod)
+#   - gotools-v1-*-swag-*       (~/go/bin/swag)
+#   - gobuild-v1-*-nonrace-full (* 全部 189 包含 -tags integration)
+#   - gobuild-v1-*-race-full    (* scripts/ci-race-packages.txt 全部并发包 -race)
+#   - pnpm-store-v1-*           (frontend + frontend_admin 统一内容寻址 store)
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "frontend/pnpm-lock.yaml"
+      - "frontend_admin/pnpm-lock.yaml"
+      - "scripts/tool-versions.env"
+      - "scripts/ci-race-packages.txt"
+      - ".github/workflows/cache-warm.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cache-warm-main
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: "1.25"
+  NODE_VERSION: "22"
+
+jobs:
+  warm-go-nonrace:
+    name: warm cache (go nonrace + gomod + swag)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: 缓存 Go 模块（GOMODCACHE）
+        id: gomod-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-go${{ env.GO_VERSION }}-${{ hashFiles('backend/go.sum') }}
+          restore-keys: |
+            gomod-v1-${{ runner.os }}-go${{ env.GO_VERSION }}-
+
+      - name: 缓存 swag 二进制
+        id: swag-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/go/bin
+          key: gotools-v1-${{ runner.os }}-go${{ env.GO_VERSION }}-swag-${{ hashFiles('scripts/tool-versions.env') }}
+
+      - name: 缓存 Go nonrace 全量构建产物
+        id: gobuild-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: gobuild-v1-${{ runner.os }}-go${{ env.GO_VERSION }}-nonrace-full-${{ hashFiles('backend/go.sum') }}-${{ hashFiles('backend/**/*.go', 'backend/go.sum') }}
+          restore-keys: |
+            gobuild-v1-${{ runner.os }}-go${{ env.GO_VERSION }}-nonrace-full-${{ hashFiles('backend/go.sum') }}-
+            gobuild-v1-${{ runner.os }}-go${{ env.GO_VERSION }}-nonrace-full-
+
+      - name: 下载 Go 模块（未精确命中时）
+        if: steps.gomod-cache.outputs.cache-hit != 'true'
+        run: node scripts/gates/install.mjs go-mod --dir backend
+
+      - name: 安装 swag（未精确命中时，单一版本来源）
+        if: steps.swag-cache.outputs.cache-hit != 'true'
+        run: node scripts/gates/install.mjs swag
+
+      - name: 预编译全部后端包与集成测试（未精确命中时，不执行测试）
+        if: steps.gobuild-cache.outputs.cache-hit != 'true'
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          go build ./...
+          go vet ./...
+          go test -tags integration -exec=true ./... >/dev/null
+
+  warm-go-race:
+    name: warm cache (go race)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: 恢复 Go 模块缓存（只读）
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-go${{ env.GO_VERSION }}-${{ hashFiles('backend/go.sum') }}
+          restore-keys: |
+            gomod-v1-${{ runner.os }}-go${{ env.GO_VERSION }}-
+
+      - name: 缓存 Go race 全量构建产物
+        id: gobuild-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: gobuild-v1-${{ runner.os }}-go${{ env.GO_VERSION }}-race-full-${{ hashFiles('backend/go.sum') }}-${{ hashFiles('backend/**/*.go', 'backend/go.sum', 'scripts/ci-race-packages.txt') }}
+          restore-keys: |
+            gobuild-v1-${{ runner.os }}-go${{ env.GO_VERSION }}-race-full-${{ hashFiles('backend/go.sum') }}-
+            gobuild-v1-${{ runner.os }}-go${{ env.GO_VERSION }}-race-full-
+
+      - name: 预编译并发竞态包（未精确命中时，不执行测试）
+        if: steps.gobuild-cache.outputs.cache-hit != 'true'
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          mapfile -t pkgs < <(grep -vE '^\s*(#|$)' ../scripts/ci-race-packages.txt)
+          go test -race -tags integration -exec=true "${pkgs[@]}" >/dev/null
+
+  warm-pnpm:
+    name: warm cache (pnpm unified store)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: 获取 pnpm store 路径
+        id: pnpm-store
+        run: echo "path=$(pnpm store path | tail -n 1)" >> "$GITHUB_OUTPUT"
+
+      - name: 缓存统一 pnpm store（两端共享）
+        id: pnpm-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-v1-${{ runner.os }}-node${{ env.NODE_VERSION }}-${{ hashFiles('frontend/pnpm-lock.yaml', 'frontend_admin/pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-store-v1-${{ runner.os }}-node${{ env.NODE_VERSION }}-
+
+      - name: 填充两端 pnpm 依赖（未精确命中时）
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          node scripts/gates/install.mjs pnpm --dir frontend
+          node scripts/gates/install.mjs pnpm --dir frontend_admin

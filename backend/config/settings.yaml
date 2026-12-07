@@ -243,6 +243,8 @@ image_ref_river:
   server_id: ${BLOGX_IMAGE_REF_RIVER_SERVER_ID}
   # 上游数据库类型；当前项目为 mysql
   flavor: mysql
+  # image_ref_river 运行时数据目录，用于保存位点等状态
+  data_dir: ./var
   # 需要监听的库名
   schema: "${BLOGX_IMAGE_REF_RIVER_SCHEMA}"
   mysql:

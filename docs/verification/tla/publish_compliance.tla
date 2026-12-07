@@ -23,11 +23,16 @@
 EXTENDS Naturals, TLC
 
 CONSTANTS
-    AllowSnapshotSkew,      \* FALSE in serialized model; TRUE reproduces MySQL RR write-skew (INV-PUB-007)
-    FailureCounterDown,     \* FALSE when Redis healthy; TRUE reproduces (0, nil) swallow liveness bug (INV-PUB-011)
-    FixSystemRejectGuard,   \* TRUE in committed fixed code (INV-PUB-004); FALSE reproduces pre-fix draft bypass
-    FixStaleVerdictGuard,   \* TRUE in committed fixed code (INV-PUB-005); FALSE reproduces pre-fix TOCTOU
-    FixNotifyVisibilityGuard \* TRUE in committed fixed code (INV-PUB-010, T4); FALSE reproduces pre-fix premature notice
+    MaxRev,                     \* Bounded content revisions (2 in PR, 3 in nightly)
+    MaxDay,                     \* Bounded discrete days (2 in PR, 3 in nightly)
+    AllowSnapshotSkew,          \* TRUE enables split MySQL RR txns (tests INV-PUB-007 locking)
+    FailureCounterDown,         \* TRUE enables Redis counter failure mode (tests INV-PUB-011)
+    FixSystemRejectGuard,       \* TRUE in committed fixed code (INV-PUB-004); FALSE reproduces pre-fix draft bypass
+    FixStaleVerdictGuard,       \* TRUE in committed fixed code (INV-PUB-005); FALSE reproduces pre-fix TOCTOU
+    FixNotifyVisibilityGuard,   \* TRUE in committed fixed code (INV-PUB-010, T4); FALSE reproduces pre-fix premature notice
+    FixSnapshotSkewLock,        \* TRUE in committed fixed code (INV-PUB-007: FindForUpdate + ListPendingByArticleForUpdate)
+    FixScoreFreshness,          \* TRUE in committed fixed code (INV-PUB-009: content_hash freshness in ai/app + article/app)
+    FixFailureCounterDegraded   \* TRUE in committed fixed code (INV-PUB-011: counter error escalates to manual review)
 
 (* ---- Pure Combinational Domain Functions (Exhaustively Checked via ASSUME) ---- *)
 
@@ -145,8 +150,6 @@ ASSUME
 
 (* ---- Concurrent State Machine ---- *)
 
-MaxRev == 2
-MaxDay == 2
 MaxOutboxAttempts == 3
 ScoreEscalateThreshold == 3
 
@@ -164,7 +167,7 @@ VARIABLES
     manualTasks,        \* Pending manual review task count (model_suspect / model_failure / quota_deferred)
     clearance,          \* "none" | "gate_passed" | "gate_not_configured"
     judgedCleanRev,     \* Revision genuinely cleared when set to Published + visible
-    day,                \* Discrete day clock: 0 (submit), 1 (next day), 2 (day after)
+    day,                \* Discrete day clock: 0 (submit), 1 (next day), ..., MaxDay
     updatedDay,         \* Day when article_models.updated_at was last bumped
     outbox,             \* "none" | "ready" | "scheduled" | "lost" | "dlq" | "done"
     schedDay,           \* Day when scheduled outbox event becomes ready
@@ -174,6 +177,7 @@ VARIABLES
     judgeRev,           \* Snapshot revision captured in tx1 (0..MaxRev)
     judgeClearance,     \* Clearance carried into compliance step
     sweepPc,            \* "idle" | "read_examining"
+    rowLock,            \* "none" | "judge" | "sweep" (InnoDB SELECT ... FOR UPDATE on article_models PK)
     quotaUsed,          \* Submit quota charged count (0..MaxRev)
     falseNoticeSent,    \* Latched when notifySubscriber fires "已发布!" for non-visible article
     scoreMisjudged,     \* Latched when stale score falsely rejects good draft OR passes bad edit
@@ -183,7 +187,7 @@ vars == <<
     status, vis, rev, lastDisp, aiRanForRev, quality, scoreVal, scoreRev,
     sysRejectTask, everSysRejected, manualTasks, clearance, judgedCleanRev,
     day, updatedDay, outbox, schedDay, outboxAttempts, scoreFailCount,
-    judgePc, judgeRev, judgeClearance, sweepPc, quotaUsed,
+    judgePc, judgeRev, judgeClearance, sweepPc, rowLock, quotaUsed,
     falseNoticeSent, scoreMisjudged, prematurelySwept
 >>
 
@@ -220,6 +224,7 @@ TypeOK ==
     /\ judgeRev \in 0..MaxRev
     /\ judgeClearance \in {"none", "gate_passed", "gate_not_configured"}
     /\ sweepPc \in {"idle", "read_examining"}
+    /\ rowLock \in {"none", "judge", "sweep"}
     /\ quotaUsed \in 0..MaxRev
     /\ falseNoticeSent \in BOOLEAN
     /\ scoreMisjudged \in BOOLEAN
@@ -249,6 +254,7 @@ Init ==
     /\ judgeRev = 0
     /\ judgeClearance = "none"
     /\ sweepPc = "idle"
+    /\ rowLock = "none"
     /\ quotaUsed = 0
     /\ falseNoticeSent = FALSE
     /\ scoreMisjudged = FALSE
@@ -287,7 +293,7 @@ CreateSubmit(disp, q) ==
             /\ outbox' = "ready"  \* article.published -> publishJudgeSubscriber
     /\ UNCHANGED <<aiRanForRev, scoreVal, scoreRev, manualTasks, clearance, judgedCleanRev,
                    day, schedDay, outboxAttempts, scoreFailCount,
-                   judgePc, judgeRev, judgeClearance, sweepPc,
+                   judgePc, judgeRev, judgeClearance, sweepPc, rowLock,
                    falseNoticeSent, scoreMisjudged, prematurelySwept>>
 
 \* Direct visible submit when !NeedsAsyncJudge (e.g. skip_examining OR both deferred gate & AI off).
@@ -305,21 +311,25 @@ CreateDirectVisible ==
     /\ outbox' = "done"
     /\ UNCHANGED <<aiRanForRev, scoreVal, scoreRev, sysRejectTask, everSysRejected,
                    manualTasks, day, schedDay, outboxAttempts, scoreFailCount,
-                   judgePc, judgeRev, judgeClearance, sweepPc,
+                   judgePc, judgeRev, judgeClearance, sweepPc, rowLock,
                    falseNoticeSent, scoreMisjudged, prematurelySwept>>
 
 \* Author edits & resubmits while in draft or published (including concurrent edit while judge checks v1!).
 \* Also allows human-rejected resubmit (status="rejected" /\ ~sysRejectTask, per #303).
-\* Models scanSubmitRisk reading stale scoreVal without content_hash (INV-PUB-009).
+\* When FixScoreFreshness = TRUE (INV-PUB-009): scanSubmitRisk checks score.MatchesContent(content)
+\* and ignores stale scores whose content_hash does not match the rewritten revision.
 AuthorEditResubmit(q) ==
-    /\ rev = 1
+    /\ rev >= 1 /\ rev < MaxRev
+    /\ rowLock = "none"
     /\ status \in {"draft", "published", "rejected"}
     /\ q \in {"high", "low"}
     /\ ~sysRejectTask   \* Direct resubmit blocked when risk_check / compliance task is pending.
-    /\ LET riskRejected == (scoreVal = "low")
-           staleFalseReject == riskRejected /\ (scoreRev < 2) /\ (q = "high")
+    /\ LET nextRev          == rev + 1
+           scoreFresh       == (~FixScoreFreshness) \/ (scoreVal # "none" /\ scoreRev = nextRev)
+           riskRejected     == scoreFresh /\ (scoreVal = "low")
+           staleFalseReject == riskRejected /\ (scoreRev < nextRev) /\ (q = "high")
        IN
-        /\ rev' = 2
+        /\ rev' = nextRev
         /\ lastDisp' = "release"
         /\ quality' = q
         /\ quotaUsed' = quotaUsed + 1
@@ -341,7 +351,7 @@ AuthorEditResubmit(q) ==
                 /\ outbox' = "ready"
                 /\ UNCHANGED everSysRejected
     /\ UNCHANGED <<aiRanForRev, scoreVal, scoreRev, clearance, judgedCleanRev,
-                   day, schedDay, judgePc, judgeRev, judgeClearance, sweepPc,
+                   day, schedDay, judgePc, judgeRev, judgeClearance, sweepPc, rowLock,
                    falseNoticeSent, prematurelySwept>>
 
 \* Author calls Update with TargetStatus = StatusDraft OR non-submit HitDraft edit on a system-rejected article.
@@ -359,7 +369,7 @@ AuthorBackToDraftOrHitDraft(mode) ==
     /\ updatedDay' = day
     /\ UNCHANGED <<rev, aiRanForRev, quality, scoreVal, scoreRev, everSysRejected, manualTasks,
                    clearance, judgedCleanRev, day, outbox, schedDay, outboxAttempts,
-                   scoreFailCount, judgePc, judgeRev, judgeClearance, sweepPc, quotaUsed,
+                   scoreFailCount, judgePc, judgeRev, judgeClearance, sweepPc, rowLock, quotaUsed,
                    falseNoticeSent, scoreMisjudged, prematurelySwept>>
 
 \* Human reviewer rejects an examining article (no sysRejectTask) -> author may revise & resubmit (#303).
@@ -368,6 +378,7 @@ HumanReviewerReject ==
     /\ manualTasks >= 1
     /\ judgePc = "idle"
     /\ sweepPc = "idle"
+    /\ rowLock = "none"
     /\ status' = "rejected"
     /\ vis' = "visible"
     /\ manualTasks' = 0
@@ -375,20 +386,22 @@ HumanReviewerReject ==
     /\ UNCHANGED <<rev, lastDisp, aiRanForRev, quality, scoreVal, scoreRev, sysRejectTask,
                    everSysRejected, clearance, judgedCleanRev, day, outbox, schedDay,
                    outboxAttempts, scoreFailCount, judgePc, judgeRev, judgeClearance,
-                   sweepPc, quotaUsed, falseNoticeSent, scoreMisjudged, prematurelySwept>>
+                   sweepPc, rowLock, quotaUsed, falseNoticeSent, scoreMisjudged, prematurelySwept>>
 
 (* ---- Async Publish Judge Actions (publish_judge.go + compliance_transition.go) ---- *)
 
 \* Step 1 (tx1): Outbox worker loads article (captures judgeRev), runs score/quality gate, enters compliance check.
+\* When FixScoreFreshness = TRUE (INV-PUB-009): EnsureScoreIfMissing re-scores whenever scoreRev # rev
+\* (content_hash mismatch), and assessDeferredQuality refuses stale scores.
 JudgeStartQualityPass ==
     /\ judgePc = "idle"
     /\ outbox = "ready"
     /\ IsPendingOrDeferred
-    /\ LET \* EnsureScoreIfMissing (ai/app/service.go:580-589) skips if existing != nil OR !article.Published.
-           effScore == IF scoreVal # "none" THEN scoreVal
+    /\ LET hasFreshScore == scoreVal # "none" /\ ((~FixScoreFreshness) \/ scoreRev = rev)
+           effScore == IF hasFreshScore THEN scoreVal
                        ELSE IF status = "published" THEN quality
                        ELSE "none"
-           effScoreRev == IF scoreVal # "none" THEN scoreRev
+           effScoreRev == IF hasFreshScore THEN scoreRev
                           ELSE IF status = "published" THEN rev
                           ELSE 0
        IN
@@ -403,7 +416,7 @@ JudgeStartQualityPass ==
         /\ scoreMisjudged' = (scoreMisjudged \/ (effScoreRev < rev /\ quality = "low"))
         /\ UNCHANGED <<status, vis, rev, lastDisp, quality, sysRejectTask, everSysRejected,
                        manualTasks, clearance, judgedCleanRev, day, updatedDay,
-                       outbox, schedDay, outboxAttempts, sweepPc, quotaUsed,
+                       outbox, schedDay, outboxAttempts, sweepPc, rowLock, quotaUsed,
                        falseNoticeSent, prematurelySwept>>
 
 \* Quality gate fails (low score) -> demote to draft & short-circuit AI compliance (aiRanForRev unchanged!).
@@ -412,10 +425,12 @@ JudgeQualityDemote ==
     /\ judgePc = "idle"
     /\ outbox = "ready"
     /\ IsPendingOrDeferred
-    /\ LET effScore == IF scoreVal # "none" THEN scoreVal
+    /\ rowLock = "none"
+    /\ LET hasFreshScore == scoreVal # "none" /\ ((~FixScoreFreshness) \/ scoreRev = rev)
+           effScore == IF hasFreshScore THEN scoreVal
                        ELSE IF status = "published" THEN quality
                        ELSE "none"
-           effScoreRev == IF scoreVal # "none" THEN scoreRev
+           effScoreRev == IF hasFreshScore THEN scoreRev
                           ELSE IF status = "published" THEN rev
                           ELSE 0
        IN
@@ -430,21 +445,27 @@ JudgeQualityDemote ==
         /\ falseNoticeSent' = IF FixNotifyVisibilityGuard THEN falseNoticeSent ELSE TRUE
         /\ UNCHANGED <<rev, lastDisp, aiRanForRev, quality, sysRejectTask, everSysRejected,
                        manualTasks, clearance, judgedCleanRev, day, schedDay, outboxAttempts,
-                       judgePc, judgeRev, judgeClearance, sweepPc, quotaUsed,
+                       judgePc, judgeRev, judgeClearance, sweepPc, rowLock, quotaUsed,
                        scoreMisjudged, prematurelySwept>>
 
-\* Score unavailable during deferred quality gate (publish_judge.go:247-260).
-\* When FailureCounterDown = TRUE (Redis returns (0, nil)), count stays 0 < 3 -> DLQ strands pending_review!
-JudgeScoreUnavailable ==
+\* Score unavailable during deferred quality gate (publish_judge.go:276-296).
+\* When FailureCounterDown = TRUE, explores BOTH healthy Redis (counterDown=FALSE) AND
+\* degraded Redis (counterDown=TRUE):
+\*   - FixFailureCounterDegraded = FALSE: degraded Redis returns (0, nil) -> DLQ strands pending_review (INV-PUB-011);
+\*   - FixFailureCounterDegraded = TRUE: counter error escalates immediately to manual review (IsTerminal!).
+JudgeScoreUnavailable(counterDown) ==
     /\ judgePc = "idle"
     /\ outbox = "ready"
+    /\ rowLock = "none"
     /\ status = "published"
     /\ vis = "pending_review"
-    /\ scoreVal = "none"
-    /\ LET nextFail == IF FailureCounterDown THEN 0 ELSE scoreFailCount + 1
-           nextAtt  == outboxAttempts + 1
+    /\ (scoreVal = "none" \/ (FixScoreFreshness /\ scoreRev # rev))
+    /\ counterDown \in (IF FailureCounterDown THEN BOOLEAN ELSE {FALSE})
+    /\ LET degradedEscalate == counterDown /\ FixFailureCounterDegraded
+           nextFail         == IF counterDown THEN 0 ELSE scoreFailCount + 1
+           nextAtt          == outboxAttempts + 1
        IN
-        /\ IF nextFail >= ScoreEscalateThreshold THEN
+        /\ IF degradedEscalate \/ nextFail >= ScoreEscalateThreshold THEN
                 /\ status' = "examining"
                 /\ vis' = "visible"
                 /\ manualTasks' = 1
@@ -466,7 +487,7 @@ JudgeScoreUnavailable ==
                 /\ UNCHANGED <<status, vis, manualTasks, outbox, updatedDay>>
     /\ UNCHANGED <<rev, lastDisp, aiRanForRev, quality, scoreVal, scoreRev, sysRejectTask,
                    everSysRejected, clearance, judgedCleanRev, day, schedDay,
-                   judgePc, judgeRev, judgeClearance, sweepPc, quotaUsed,
+                   judgePc, judgeRev, judgeClearance, sweepPc, rowLock, quotaUsed,
                    scoreMisjudged, prematurelySwept>>
 
 \* Step 2a (tx2): Compliance returns "clean" (or ai_failure_action="release" after retry) -> publishForCompliance.
@@ -474,6 +495,7 @@ JudgeScoreUnavailable ==
 \* Post-fix (FixStaleVerdictGuard = TRUE): skips stale verdict when rev # judgeRev.
 JudgeCommitClean ==
     /\ judgePc = "checking"
+    /\ rowLock = "none"
     /\ judgePc' = "idle"
     /\ judgeRev' = 0
     /\ judgeClearance' = "none"
@@ -492,12 +514,13 @@ JudgeCommitClean ==
                 /\ UNCHANGED <<status, vis, clearance, judgedCleanRev, updatedDay>>
     /\ UNCHANGED <<rev, lastDisp, aiRanForRev, quality, scoreVal, scoreRev, sysRejectTask,
                    everSysRejected, manualTasks, day, schedDay, outboxAttempts,
-                   scoreFailCount, sweepPc, quotaUsed, falseNoticeSent, scoreMisjudged,
+                   scoreFailCount, sweepPc, rowLock, quotaUsed, falseNoticeSent, scoreMisjudged,
                    prematurelySwept>>
 
 \* Step 2b (tx2): Compliance returns high-confidence "violation" (risk_level >= 2) -> autoRejectForCompliance.
 JudgeCommitAutoReject ==
     /\ judgePc = "checking"
+    /\ rowLock = "none"
     /\ judgePc' = "idle"
     /\ judgeRev' = 0
     /\ judgeClearance' = "none"
@@ -519,11 +542,12 @@ JudgeCommitAutoReject ==
                                updatedDay, falseNoticeSent>>
     /\ UNCHANGED <<rev, lastDisp, aiRanForRev, quality, scoreVal, scoreRev, clearance,
                    judgedCleanRev, day, schedDay, outboxAttempts, scoreFailCount,
-                   sweepPc, quotaUsed, scoreMisjudged, prematurelySwept>>
+                   sweepPc, rowLock, quotaUsed, scoreMisjudged, prematurelySwept>>
 
 \* Step 2c (tx2): Exhausted AI failure with ai_failure_action="draft" -> demoteForComplianceFailure.
 JudgeCommitFailDraft ==
     /\ judgePc = "checking"
+    /\ rowLock = "none"
     /\ judgePc' = "idle"
     /\ judgeRev' = 0
     /\ judgeClearance' = "none"
@@ -539,14 +563,15 @@ JudgeCommitFailDraft ==
             /\ UNCHANGED <<status, vis, updatedDay, falseNoticeSent>>
     /\ UNCHANGED <<rev, lastDisp, aiRanForRev, quality, scoreVal, scoreRev, sysRejectTask,
                    everSysRejected, manualTasks, clearance, judgedCleanRev, day, schedDay,
-                   outboxAttempts, scoreFailCount, sweepPc, quotaUsed,
+                   outboxAttempts, scoreFailCount, sweepPc, rowLock, quotaUsed,
                    scoreMisjudged, prematurelySwept>>
 
 \* Step 2d (tx2): Compliance returns "suspect" / low violation / exhausted error (manual).
-\* Serialized atomic path:
+\* Serialized atomic path (also handles published -> examining when AllowSnapshotSkew = TRUE):
 JudgeCommitManualAtomic ==
     /\ judgePc = "checking"
-    /\ ~AllowSnapshotSkew
+    /\ (~AllowSnapshotSkew \/ status # "examining")
+    /\ rowLock = "none"
     /\ judgePc' = "idle"
     /\ judgeRev' = 0
     /\ judgeClearance' = "none"
@@ -563,18 +588,22 @@ JudgeCommitManualAtomic ==
             /\ UNCHANGED <<status, vis, manualTasks, updatedDay, falseNoticeSent>>
     /\ UNCHANGED <<rev, lastDisp, aiRanForRev, quality, scoreVal, scoreRev, sysRejectTask,
                    everSysRejected, clearance, judgedCleanRev, day, schedDay,
-                   outboxAttempts, scoreFailCount, sweepPc, quotaUsed,
+                   outboxAttempts, scoreFailCount, sweepPc, rowLock, quotaUsed,
                    scoreMisjudged, prematurelySwept>>
 
-\* Split tx2 under MySQL REPEATABLE READ snapshot read (only when AllowSnapshotSkew = TRUE):
-\* backToReviewForCompliance reads examining + 0 tasks without FOR UPDATE, then inserts.
+\* Split tx2 under MySQL REPEATABLE READ (when AllowSnapshotSkew = TRUE):
+\*   - FixSnapshotSkewLock = FALSE: plain snapshot read without FOR UPDATE allows write-skew (INV-PUB-007);
+\*   - FixSnapshotSkewLock = TRUE: FindForUpdate + ListPendingByArticleForUpdate acquire rowLock ("judge"),
+\*     blocking concurrent SweepSnapshotRead until commit releases rowLock!
 JudgeManualSnapshotRead ==
     /\ AllowSnapshotSkew
     /\ judgePc = "checking"
+    /\ (~FixSnapshotSkewLock \/ rowLock = "none")
     /\ status = "examining"
     /\ manualTasks = 0
     /\ rev = judgeRev
     /\ judgePc' = "read_examining"
+    /\ rowLock' = IF FixSnapshotSkewLock THEN "judge" ELSE rowLock
     /\ UNCHANGED <<status, vis, rev, lastDisp, aiRanForRev, quality, scoreVal, scoreRev,
                    sysRejectTask, everSysRejected, manualTasks, clearance, judgedCleanRev,
                    day, updatedDay, outbox, schedDay, outboxAttempts, scoreFailCount,
@@ -590,6 +619,7 @@ JudgeManualSnapshotInsert ==
     /\ judgeClearance' = "none"
     /\ manualTasks' = manualTasks + 1
     /\ outbox' = "done"
+    /\ rowLock' = IF FixSnapshotSkewLock THEN "none" ELSE rowLock
     /\ falseNoticeSent' = IF FixNotifyVisibilityGuard THEN falseNoticeSent ELSE TRUE
     /\ UNCHANGED <<status, vis, rev, lastDisp, aiRanForRev, quality, scoreVal, scoreRev,
                    sysRejectTask, everSysRejected, clearance, judgedCleanRev, day,
@@ -598,9 +628,10 @@ JudgeManualSnapshotInsert ==
 
 \* Step 2e (tx2): Quota exhausted (or AIFailureHold) -> deferForCompliance + RescheduleError to day+1.
 \* On Day >= 1 when already StatusExamining, a.BackToReview returns ErrInvalidTransition,
-\* so updatedDay is NOT bumped (compliance_transition.go:62-65)!
+\* so updatedDay is NOT bumped (compliance_transition.go:145-155)!
 JudgeCommitDeferQuota ==
     /\ judgePc = "checking"
+    /\ rowLock = "none"
     /\ day < MaxDay
     /\ judgePc' = "idle"
     /\ judgeRev' = 0
@@ -625,7 +656,7 @@ JudgeCommitDeferQuota ==
             /\ UNCHANGED <<status, vis, manualTasks, updatedDay, schedDay, falseNoticeSent>>
     /\ UNCHANGED <<rev, lastDisp, aiRanForRev, quality, scoreVal, scoreRev, sysRejectTask,
                    everSysRejected, clearance, judgedCleanRev, day, outboxAttempts,
-                   scoreFailCount, sweepPc, quotaUsed, scoreMisjudged, prematurelySwept>>
+                   scoreFailCount, sweepPc, rowLock, quotaUsed, scoreMisjudged, prematurelySwept>>
 
 \* Scheduled outbox row lost (DB restore / accidental delete) -> rescued by 05:10 sweep.
 ScheduledEventLost ==
@@ -635,7 +666,7 @@ ScheduledEventLost ==
     /\ UNCHANGED <<status, vis, rev, lastDisp, aiRanForRev, quality, scoreVal, scoreRev,
                    sysRejectTask, everSysRejected, manualTasks, clearance, judgedCleanRev,
                    day, updatedDay, schedDay, outboxAttempts, scoreFailCount,
-                   judgePc, judgeRev, judgeClearance, sweepPc, quotaUsed,
+                   judgePc, judgeRev, judgeClearance, sweepPc, rowLock, quotaUsed,
                    falseNoticeSent, scoreMisjudged, prematurelySwept>>
 
 \* No-op drain when event arrives for an article already settled.
@@ -647,7 +678,7 @@ JudgeNoopDrain ==
     /\ UNCHANGED <<status, vis, rev, lastDisp, aiRanForRev, quality, scoreVal, scoreRev,
                    sysRejectTask, everSysRejected, manualTasks, clearance, judgedCleanRev,
                    day, updatedDay, schedDay, outboxAttempts, scoreFailCount,
-                   judgePc, judgeRev, judgeClearance, sweepPc, quotaUsed,
+                   judgePc, judgeRev, judgeClearance, sweepPc, rowLock, quotaUsed,
                    falseNoticeSent, scoreMisjudged, prematurelySwept>>
 
 (* ---- Clock Rollover & Daily 05:10 Sweep (compliance_sweep.go) ---- *)
@@ -660,12 +691,13 @@ AdvanceDay ==
     /\ UNCHANGED <<status, vis, rev, lastDisp, aiRanForRev, quality, scoreVal, scoreRev,
                    sysRejectTask, everSysRejected, manualTasks, clearance, judgedCleanRev,
                    updatedDay, schedDay, outboxAttempts, scoreFailCount,
-                   judgePc, judgeRev, judgeClearance, sweepPc, quotaUsed,
+                   judgePc, judgeRev, judgeClearance, sweepPc, rowLock, quotaUsed,
                    falseNoticeSent, scoreMisjudged, prematurelySwept>>
 
 \* 05:10 cron SweepDeferredCompliance (grace = 24h => updatedDay < day).
 SweepEscalateAtomic ==
     /\ ~AllowSnapshotSkew
+    /\ rowLock = "none"
     /\ status = "examining"
     /\ manualTasks = 0
     /\ updatedDay < day
@@ -674,17 +706,21 @@ SweepEscalateAtomic ==
     /\ UNCHANGED <<status, vis, rev, lastDisp, aiRanForRev, quality, scoreVal, scoreRev,
                    sysRejectTask, everSysRejected, clearance, judgedCleanRev,
                    day, updatedDay, outbox, schedDay, outboxAttempts, scoreFailCount,
-                   judgePc, judgeRev, judgeClearance, sweepPc, quotaUsed,
+                   judgePc, judgeRev, judgeClearance, sweepPc, rowLock, quotaUsed,
                    falseNoticeSent, scoreMisjudged>>
 
-\* Split sweep escalation under MySQL REPEATABLE READ snapshot read (AllowSnapshotSkew = TRUE):
+\* Split sweep escalation under MySQL REPEATABLE READ (AllowSnapshotSkew = TRUE):
+\*   - FixSnapshotSkewLock = FALSE: plain snapshot read races with JudgeManualSnapshotRead;
+\*   - FixSnapshotSkewLock = TRUE: FindForUpdate + ListPendingByArticleForUpdate acquire rowLock ("sweep").
 SweepSnapshotRead ==
     /\ AllowSnapshotSkew
     /\ sweepPc = "idle"
+    /\ (~FixSnapshotSkewLock \/ rowLock = "none")
     /\ status = "examining"
     /\ manualTasks = 0
     /\ updatedDay < day
     /\ sweepPc' = "read_examining"
+    /\ rowLock' = IF FixSnapshotSkewLock THEN "sweep" ELSE rowLock
     /\ UNCHANGED <<status, vis, rev, lastDisp, aiRanForRev, quality, scoreVal, scoreRev,
                    sysRejectTask, everSysRejected, manualTasks, clearance, judgedCleanRev,
                    day, updatedDay, outbox, schedDay, outboxAttempts, scoreFailCount,
@@ -697,6 +733,7 @@ SweepSnapshotInsert ==
     /\ manualTasks < 2
     /\ sweepPc' = "idle"
     /\ manualTasks' = manualTasks + 1
+    /\ rowLock' = IF FixSnapshotSkewLock THEN "none" ELSE rowLock
     /\ prematurelySwept' = (prematurelySwept \/ (outbox = "scheduled" /\ schedDay > day))
     /\ UNCHANGED <<status, vis, rev, lastDisp, aiRanForRev, quality, scoreVal, scoreRev,
                    sysRejectTask, everSysRejected, clearance, judgedCleanRev,
@@ -709,6 +746,7 @@ Terminating ==
     /\ (IsTerminal \/ (outbox = "dlq" /\ day = MaxDay))
     /\ judgePc = "idle"
     /\ sweepPc = "idle"
+    /\ rowLock = "none"
     /\ outbox \in {"done", "lost", "dlq"}
     /\ UNCHANGED vars
 
@@ -720,7 +758,7 @@ Next ==
     \/ HumanReviewerReject
     \/ JudgeStartQualityPass
     \/ JudgeQualityDemote
-    \/ JudgeScoreUnavailable
+    \/ \E cd \in (IF FailureCounterDown THEN BOOLEAN ELSE {FALSE}) : JudgeScoreUnavailable(cd)
     \/ JudgeCommitClean
     \/ JudgeCommitAutoReject
     \/ JudgeCommitFailDraft
@@ -739,7 +777,7 @@ Next ==
 Fairness ==
     /\ WF_vars(JudgeStartQualityPass)
     /\ WF_vars(JudgeQualityDemote)
-    /\ WF_vars(JudgeScoreUnavailable)
+    /\ WF_vars(\E cd \in (IF FailureCounterDown THEN BOOLEAN ELSE {FALSE}) : JudgeScoreUnavailable(cd))
     /\ WF_vars(JudgeCommitClean)
     /\ WF_vars(JudgeCommitAutoReject)
     /\ WF_vars(JudgeCommitFailDraft)
@@ -788,8 +826,9 @@ PendingReviewEventuallyTerminal ==
 
 (* ---- Falsified Invariants / Properties (Omitted from PR .cfg; reproduced via cex.cfg) ---- *)
 
-\* INV-PUB-007 (FALSIFIED when AllowSnapshotSkew = TRUE):
-\* MySQL REPEATABLE READ snapshot read without FOR UPDATE allows 2 concurrent manual review tasks.
+\* INV-PUB-007 (PROVEN when FixSnapshotSkewLock = TRUE even with AllowSnapshotSkew = TRUE;
+\* FALSIFIED when AllowSnapshotSkew = TRUE /\ FixSnapshotSkewLock = FALSE):
+\* FindForUpdate + ListPendingByArticleForUpdate serialize concurrent judge & 05:10 sweep under MySQL RR.
 NoDoubleManualTaskUnderSnapshotRead ==
     manualTasks <= 1
 
@@ -798,8 +837,9 @@ NoDoubleManualTaskUnderSnapshotRead ==
 HealthyMultiDayDeferralNotSwept ==
     ~prematurelySwept
 
-\* INV-PUB-009 (FALSIFIED):
-\* Missing content_hash validation on LatestScores / EnsureScoreIfMissing causes false rejection & gate bypass.
+\* INV-PUB-009 (PROVEN when FixScoreFreshness = TRUE; FALSIFIED when FALSE):
+\* content_hash validation in EnsureScoreIfMissing, scanSubmitRisk, and assessDeferredQuality
+\* prevents both false rejection of rewritten drafts and gate bypass by edited spam.
 ScoreFreshnessAcrossEdits ==
     ~scoreMisjudged
 
@@ -808,8 +848,9 @@ ScoreFreshnessAcrossEdits ==
 PublishNoticeOnlyWhenTrulyVisible ==
     ~falseNoticeSent
 
-\* INV-PUB-011 (FALSIFIED when FailureCounterDown = TRUE):
-\* Swallowed Redis error in redisQualityFailureCounter returns (0, nil) -> DLQ leaves article stuck in pending_review.
+\* INV-PUB-011 (PROVEN when FixFailureCounterDegraded = TRUE even with FailureCounterDown = TRUE;
+\* FALSIFIED when FailureCounterDown = TRUE /\ FixFailureCounterDegraded = FALSE):
+\* redisQualityFailureCounter returns error on Redis outage and settleQualityUnavailable escalates to manual review.
 PendingReviewTerminalWhenFailureCounterDegraded ==
     IsPendingOrDeferred ~> IsTerminal
 

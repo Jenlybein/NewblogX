@@ -81,8 +81,10 @@ func ResolveConfig(lookup func(string) (string, bool), cliSeedSet, cliRunsSet bo
 }
 
 var (
-	configureOnce sync.Once
-	configureErr  error
+	configureOnce  sync.Once
+	configureErr   error
+	runsOverridden bool
+	checkMu        sync.RWMutex
 )
 
 func ensureConfigured(tb testing.TB) {
@@ -98,6 +100,13 @@ func ensureConfigured(tb testing.TB) {
 					cliRunsSet = true
 				}
 			})
+		}
+		if cliRunsSet {
+			runsOverridden = true
+		} else if _, ok := os.LookupEnv("RAPID_CHECKS"); ok {
+			runsOverridden = true
+		} else if raw, ok := os.LookupEnv("BLOGX_PROP_RUNS"); ok && strings.TrimSpace(raw) != "" {
+			runsOverridden = true
 		}
 		cfg, err := ResolveConfig(os.LookupEnv, cliSeedSet, cliRunsSet)
 		if err != nil {
@@ -127,6 +136,38 @@ func ensureConfigured(tb testing.TB) {
 func Check(t testing.TB, prop func(*rapid.T)) {
 	t.Helper()
 	ensureConfigured(t)
+	checkMu.RLock()
+	defer checkMu.RUnlock()
+	rapid.Check(t, prop)
+}
+
+// CheckBounded caps PR-mode rapid checks to prRuns when neither CLI flags nor
+// RAPID_CHECKS / BLOGX_PROP_RUNS explicitly overrode the run budget (useful for
+// real-MySQL integration property tests so CI shards stay fast while nightly runs
+// still scale up automatically).
+func CheckBounded(t testing.TB, prRuns int, prop func(*rapid.T)) {
+	t.Helper()
+	ensureConfigured(t)
+	if runsOverridden || prRuns <= 0 {
+		checkMu.RLock()
+		defer checkMu.RUnlock()
+		rapid.Check(t, prop)
+		return
+	}
+	checkMu.Lock()
+	defer checkMu.Unlock()
+	prev := ""
+	if f := flag.Lookup("rapid.checks"); f != nil {
+		prev = f.Value.String()
+	}
+	if err := flag.Set("rapid.checks", strconv.Itoa(prRuns)); err != nil {
+		t.Fatalf("proptest set bounded rapid.checks: %v", err)
+	}
+	defer func() {
+		if prev != "" {
+			_ = flag.Set("rapid.checks", prev)
+		}
+	}()
 	rapid.Check(t, prop)
 }
 

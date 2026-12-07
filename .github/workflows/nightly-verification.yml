@@ -193,5 +193,11 @@ jobs:
           path: .cache/blogx-tools
           key: tla-tools-v1-${{ runner.os }}-${{ hashFiles('scripts/tool-versions.env') }}
 
-      - name: 运行统一验证门禁（台账 + 自检 + 全量 TLC）
-        run: node scripts/gates/run.mjs verification
+      - name: 安装并校验 tla2tools.jar（单一版本来源）
+        run: node scripts/gates/install.mjs tla
+
+      - name: 运行门禁自检（台账 + nightly 配对 + TLC 违例演练）
+        run: node scripts/check-verification.mjs --self-test --tla
+
+      - name: 运行 Nightly 扩界 TLA+ 检验与台账校验（严格模式）
+        run: node scripts/check-verification.mjs --strict-bugs --tla-nightly

@@ -35,18 +35,21 @@
           8. release writeMu.
         Snapshot() deep-clones all slices/maps/pointers (incl. AI.QuickPrompts
         and AI.Active) so caller mutations never corrupt live cache.
-    - backend/internal/site/app/service.go (L613, L660, L687)
-        contentFilterChanged post-commit hook executes OUTSIDE writeMu, which
-        permits out-of-order engine.Rebuild (falsified property INV-CFG-005:
-        PostCommitHookMatchesCache).
+    - backend/internal/site/app/service.go (notifyContentFilterChanged)
+        contentFilterChanged post-commit hook is serialized by contentFilterMu
+        and re-reads runtime.Snapshot().ContentFilter (FixContentFilterHookOrder = TRUE),
+        eliminating out-of-order engine.Rebuild (proving INV-CFG-005:
+        PostCommitHookMatchesCache; FixContentFilterHookOrder = FALSE reproduces
+        the pre-fix counterexample).
 *)
 
 EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANTS
-    Writers,        \* Concurrent admin writers (e.g. {w1, w2})
-    RealSecrets,    \* Non-empty secret plaintexts (e.g. {"s1", "s2"})
-    MaxOps          \* Bounded committed mutation epochs (e.g. 2)
+    Writers,                  \* Concurrent admin writers (e.g. {w1, w2})
+    RealSecrets,              \* Non-empty secret plaintexts (e.g. {"s1", "s2"})
+    MaxOps,                   \* Bounded committed mutation epochs (e.g. 2)
+    FixContentFilterHookOrder \* TRUE = contentFilterMu + fresh Snapshot(); FALSE = pre-fix race
 
 Placeholder == "******"
 ClearVal    == ""
@@ -111,7 +114,9 @@ VARIABLES
     lockHolder,       \* "none" | w \in Writers (models RuntimeConfigService.writeMu)
     wPc,              \* [Writers -> {"idle", "prepared", "db_committed"}]
     wPending,         \* [Writers -> pending mutation record while holding writeMu]
-    wHook,            \* [Writers -> 0..MaxOps] out-of-lock post-commit hook version (0 = none)
+    wHook,            \* [Writers -> 0..MaxOps] pending post-commit hook version (0 = none)
+    hookLockHolder,   \* "none" | w \in Writers (models Service.contentFilterMu)
+    wHookSnap,        \* [Writers -> 0..MaxOps] fresh Snapshot() epoch read inside contentFilterMu
     liveTrieVer,      \* Version installed in live content_filter AC trie
     lastAdminMask,    \* Most recent outbound admin read of mail.secret_key
     lastResolveOk,    \* Latched check that every ResolveSensitive round-trip matched exact spec
@@ -122,13 +127,13 @@ VARIABLES
 vars == <<
     hasMasterKey, epoch, pairSeq,
     dbSite, dbMail, cacheSite, cacheMail, cachePrompts,
-    lockHolder, wPc, wPending, wHook, liveTrieVer,
+    lockHolder, wPc, wPending, wHook, hookLockHolder, wHookSnap, liveTrieVer,
     lastAdminMask, lastResolveOk, tornObserved, staleObserved, aliasCorrupted
 >>
 
 WriterSym == Permutations(Writers)
 
-PromptOf(e) == IF e = 0 THEN "orig" ELSE IF e = 1 THEN "v1" ELSE "v2"
+PromptOf(e) == IF e = 0 THEN "orig" ELSE IF (e % 2) = 1 THEN "v1" ELSE "v2"
 
 \* Unseal helper mirroring openForUse (secrets.go:92-115):
 \* keeps sealed flag if master key is unavailable (never wipes!).
@@ -157,9 +162,11 @@ TypeOK ==
     /\ cacheMail.sealed \in BOOLEAN
     /\ cachePrompts \in {"orig", "v1", "v2"}
     /\ lockHolder \in ({"none"} \cup Writers)
+    /\ hookLockHolder \in ({"none"} \cup Writers)
     /\ \A w \in Writers :
         /\ wPc[w] \in {"idle", "prepared", "db_committed"}
         /\ wHook[w] \in 0..MaxOps
+        /\ wHookSnap[w] \in 0..MaxOps
     /\ liveTrieVer \in 0..MaxOps
     /\ lastAdminMask \in {Placeholder}
     /\ lastResolveOk \in BOOLEAN
@@ -180,6 +187,8 @@ Init ==
     /\ wPc = [w \in Writers |-> "idle"]
     /\ wPending = [w \in Writers |-> NoPending]
     /\ wHook = [w \in Writers |-> 0]
+    /\ hookLockHolder = "none"
+    /\ wHookSnap = [w \in Writers |-> 0]
     /\ liveTrieVer = 0
     /\ lastAdminMask = Placeholder
     /\ lastResolveOk = TRUE
@@ -244,7 +253,7 @@ MutatePrepare(w, sections, incoming, useResolve, touchUnlisted) ==
             /\ lastResolveOk' = (lastResolveOk /\ resolveCheckOk)
             /\ UNCHANGED <<hasMasterKey, epoch, pairSeq,
                            dbSite, dbMail, cacheSite, cacheMail, cachePrompts,
-                           lockHolder, wPc, wPending, wHook, liveTrieVer,
+                           lockHolder, wPc, wPending, wHook, hookLockHolder, wHookSnap, liveTrieVer,
                            lastAdminMask, tornObserved, staleObserved, aliasCorrupted>>
         ELSE
             /\ lockHolder' = w
@@ -265,7 +274,7 @@ MutatePrepare(w, sections, incoming, useResolve, touchUnlisted) ==
             /\ lastResolveOk' = (lastResolveOk /\ resolveCheckOk)
             /\ UNCHANGED <<hasMasterKey, epoch, pairSeq,
                            dbSite, dbMail, cacheSite, cacheMail, cachePrompts,
-                           wHook, liveTrieVer, lastAdminMask,
+                           wHook, hookLockHolder, wHookSnap, liveTrieVer, lastAdminMask,
                            tornObserved, staleObserved, aliasCorrupted>>
 
 \* Optional abort before commit (models fn returning validation error or DB tx rollback).
@@ -277,7 +286,7 @@ MutateAbortTx(w) ==
     /\ wPending' = [wPending EXCEPT ![w] = NoPending]
     /\ UNCHANGED <<hasMasterKey, epoch, pairSeq,
                    dbSite, dbMail, cacheSite, cacheMail, cachePrompts,
-                   wHook, liveTrieVer, lastAdminMask, lastResolveOk,
+                   wHook, hookLockHolder, wHookSnap, liveTrieVer, lastAdminMask, lastResolveOk,
                    tornObserved, staleObserved, aliasCorrupted>>
 
 \* Step 2 of Mutate: single atomic DB transaction upserts ALL listed sections
@@ -297,7 +306,7 @@ MutateCommitDB(w) ==
         /\ wPc' = [wPc EXCEPT ![w] = "db_committed"]
     /\ UNCHANGED <<hasMasterKey, epoch, pairSeq,
                    cacheSite, cacheMail, cachePrompts,
-                   lockHolder, wPending, wHook, liveTrieVer,
+                   lockHolder, wPending, wHook, hookLockHolder, wHookSnap, liveTrieVer,
                    lastAdminMask, lastResolveOk, tornObserved, staleObserved, aliasCorrupted>>
 
 \* Step 3 of Mutate: apply ONLY listed sections onto base (fixing unlisted-edit leak),
@@ -324,14 +333,40 @@ MutateSwapCache(w) ==
         /\ wPc' = [wPc EXCEPT ![w] = "idle"]
         /\ wPending' = [wPending EXCEPT ![w] = NoPending]
         /\ wHook' = [wHook EXCEPT ![w] = p.nextEpoch]
-    /\ UNCHANGED <<hasMasterKey, dbSite, dbMail, liveTrieVer,
+    /\ UNCHANGED <<hasMasterKey, dbSite, dbMail, hookLockHolder, wHookSnap, liveTrieVer,
                    lastAdminMask, lastResolveOk, tornObserved, staleObserved, aliasCorrupted>>
 
-\* Post-commit contentFilterChanged hook running OUTSIDE writeMu (site/app/service.go:613).
-RunPostCommitHook(w) ==
+\* Pre-fix (FixContentFilterHookOrder = FALSE): hook runs outside writeMu with stale captured version.
+RunPostCommitHookUnfixed(w) ==
+    /\ ~FixContentFilterHookOrder
     /\ wHook[w] > 0
     /\ liveTrieVer' = wHook[w]
     /\ wHook' = [wHook EXCEPT ![w] = 0]
+    /\ UNCHANGED <<hasMasterKey, epoch, pairSeq,
+                   dbSite, dbMail, cacheSite, cacheMail, cachePrompts,
+                   lockHolder, wPc, wPending, hookLockHolder, wHookSnap,
+                   lastAdminMask, lastResolveOk, tornObserved, staleObserved, aliasCorrupted>>
+
+\* Fixed (FixContentFilterHookOrder = TRUE): notifyContentFilterChanged acquires contentFilterMu
+\* and reads fresh runtime.Snapshot().ContentFilter (still allowing concurrent Mutate!).
+BeginPostCommitHook(w) ==
+    /\ FixContentFilterHookOrder
+    /\ wHook[w] > 0
+    /\ hookLockHolder = "none"
+    /\ hookLockHolder' = w
+    /\ wHookSnap' = [wHookSnap EXCEPT ![w] = epoch]
+    /\ UNCHANGED <<hasMasterKey, epoch, pairSeq,
+                   dbSite, dbMail, cacheSite, cacheMail, cachePrompts,
+                   lockHolder, wPc, wPending, wHook, liveTrieVer,
+                   lastAdminMask, lastResolveOk, tornObserved, staleObserved, aliasCorrupted>>
+
+FinishPostCommitHook(w) ==
+    /\ FixContentFilterHookOrder
+    /\ hookLockHolder = w
+    /\ liveTrieVer' = wHookSnap[w]
+    /\ wHook' = [wHook EXCEPT ![w] = 0]
+    /\ wHookSnap' = [wHookSnap EXCEPT ![w] = 0]
+    /\ hookLockHolder' = "none"
     /\ UNCHANGED <<hasMasterKey, epoch, pairSeq,
                    dbSite, dbMail, cacheSite, cacheMail, cachePrompts,
                    lockHolder, wPc, wPending,
@@ -343,7 +378,7 @@ AdminReadMasked ==
         lastAdminMask' = masked
     /\ UNCHANGED <<hasMasterKey, epoch, pairSeq,
                    dbSite, dbMail, cacheSite, cacheMail, cachePrompts,
-                   lockHolder, wPc, wPending, wHook, liveTrieVer,
+                   lockHolder, wPc, wPending, wHook, hookLockHolder, wHookSnap, liveTrieVer,
                    lastResolveOk, tornObserved, staleObserved, aliasCorrupted>>
 
 \* Concurrent Provider live-read closure (Snapshot()) + caller mutating returned copy.
@@ -370,7 +405,7 @@ ProviderReadAndMutateCopy ==
         /\ aliasCorrupted' = (aliasCorrupted \/ isCorrupted)
     /\ UNCHANGED <<hasMasterKey, epoch, pairSeq,
                    dbSite, dbMail, cacheSite, cacheMail, cachePrompts,
-                   lockHolder, wPc, wPending, wHook, liveTrieVer,
+                   lockHolder, wPc, wPending, wHook, hookLockHolder, wHookSnap, liveTrieVer,
                    lastAdminMask, lastResolveOk>>
 
 \* Manual soft-delete of a DB row (revived by subsequent Unscoped() upsert).
@@ -380,7 +415,7 @@ SoftDeleteMail ==
     /\ dbMail' = [dbMail EXCEPT !.deleted = TRUE]
     /\ UNCHANGED <<hasMasterKey, epoch, pairSeq,
                    dbSite, cacheSite, cacheMail, cachePrompts,
-                   lockHolder, wPc, wPending, wHook, liveTrieVer,
+                   lockHolder, wPc, wPending, wHook, hookLockHolder, wHookSnap, liveTrieVer,
                    lastAdminMask, lastResolveOk, tornObserved, staleObserved, aliasCorrupted>>
 
 \* Simulated process restart / InitRuntimeConfig reload from DB when quiescent.
@@ -391,7 +426,7 @@ RestartReload ==
     /\ cacheMail' = OpenMail(dbMail, hasMasterKey)
     /\ UNCHANGED <<hasMasterKey, epoch, pairSeq,
                    dbSite, dbMail, cachePrompts,
-                   lockHolder, wPc, wPending, wHook, liveTrieVer,
+                   lockHolder, wPc, wPending, wHook, hookLockHolder, wHookSnap, liveTrieVer,
                    lastAdminMask, lastResolveOk, tornObserved, staleObserved, aliasCorrupted>>
 
 \* Deployment key configuration change when quiescent (models starting with/without master key).
@@ -402,7 +437,7 @@ ToggleMasterKey ==
     /\ hasMasterKey' = ~hasMasterKey
     /\ UNCHANGED <<epoch, pairSeq,
                    dbSite, dbMail, cacheSite, cacheMail, cachePrompts,
-                   lockHolder, wPc, wPending, wHook, liveTrieVer,
+                   lockHolder, wPc, wPending, wHook, hookLockHolder, wHookSnap, liveTrieVer,
                    lastAdminMask, lastResolveOk, tornObserved, staleObserved, aliasCorrupted>>
 
 Next ==
@@ -413,7 +448,9 @@ Next ==
           \/ MutateAbortTx(w)
           \/ MutateCommitDB(w)
           \/ MutateSwapCache(w)
-          \/ RunPostCommitHook(w)
+          \/ RunPostCommitHookUnfixed(w)
+          \/ BeginPostCommitHook(w)
+          \/ FinishPostCommitHook(w)
     \/ AdminReadMasked
     \/ ProviderReadAndMutateCopy
     \/ SoftDeleteMail
@@ -466,12 +503,10 @@ ProviderReadFreshAndIsolated ==
     /\ ~aliasCorrupted
     /\ cachePrompts = PromptOf(epoch)
 
-(* ---- Falsified Over-Strong Property (NOT in .cfg; see INV-CFG-005) ---- *)
-
-\* INV-CFG-005 (FALSIFIED): Because contentFilterChanged runs outside writeMu
-\* (backend/internal/site/app/service.go:613,660,687), concurrent saves completing
-\* Mutate in order w1(v1) -> w2(v2) may execute engine.Rebuild in order w2(v2) -> w1(v1),
-\* leaving liveTrieVer = 1 while committed epoch = 2.
+\* INV-CFG-005 (PROVEN when FixContentFilterHookOrder = TRUE):
+\* notifyContentFilterChanged serializes under contentFilterMu and re-reads the
+\* latest committed runtime.Snapshot().ContentFilter (even while concurrent Mutate
+\* runs), so whenever all pending post-commit hooks have completed, liveTrieVer = epoch.
 PostCommitHookMatchesCache ==
     (\A w \in Writers : wHook[w] = 0) => (liveTrieVer = epoch)
 

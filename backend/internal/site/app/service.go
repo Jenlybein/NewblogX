@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"myblogx/conf"
 	siteconf "myblogx/conf/site"
@@ -82,6 +83,10 @@ type Service struct {
 	logger           Logger
 	aiReady          func() bool
 	aiProviderExists func(id string) bool
+
+	// contentFilterMu 串行化词表变更后的引擎重建，并总从最新提交快照读取词表，
+	// 防止并发保存乱序执行 Rebuild 把旧词表写回线上过滤引擎（INV-CFG-005）。
+	contentFilterMu sync.Mutex
 
 	// contentFilterChanged 在词表段保存成功后被调用，用来按新词表重建过滤引擎。
 	//
@@ -470,7 +475,20 @@ func (s *Service) AdminContentFilter() conf.ContentFilter { return s.snapshot().
 // `engine.Rebuild(words, whitelist)` 挂到这里，保存即生效的那一半就闭环了。
 // 传 nil 表示不关心（测试与尚未装配引擎的启动路径）。
 func (s *Service) SetContentFilterChangedHook(fn func(conf.ContentFilter)) {
+	s.contentFilterMu.Lock()
 	s.contentFilterChanged = fn
+	s.contentFilterMu.Unlock()
+}
+
+// notifyContentFilterChanged 在互斥锁内重新读取当前已提交的最新词表快照并重建过滤引擎，
+// 保证即使两个并发请求在 Mutate 返回后被乱序调度，最终生效的过滤引擎也与最新提交一致（INV-CFG-005）。
+func (s *Service) notifyContentFilterChanged() {
+	s.contentFilterMu.Lock()
+	defer s.contentFilterMu.Unlock()
+	if s.contentFilterChanged == nil || s.runtime == nil {
+		return
+	}
+	s.contentFilterChanged(s.runtime.Snapshot().ContentFilter)
 }
 
 // AutoDisposePatch 是 content_filter.auto_dispose 的字段级补丁：nil 表示保留现值。
@@ -543,7 +561,6 @@ func (s *Service) UpdateArticleReview(article *siteconf.Article, autoDispose *Au
 		sections = append(sections, config.SectionContentFilter)
 	}
 
-	var updatedFilter conf.ContentFilter
 	if err := s.runtime.Mutate(sections, func(cfg *config.RuntimeConfig) error {
 		if article != nil {
 			nextArticle := *article
@@ -565,15 +582,14 @@ func (s *Service) UpdateArticleReview(article *siteconf.Article, autoDispose *Au
 				return err
 			}
 			cfg.ContentFilter = normalized
-			updatedFilter = normalized
 		}
 		return nil
 	}); err != nil {
 		return err
 	}
 
-	if autoDispose != nil && s.contentFilterChanged != nil {
-		s.contentFilterChanged(updatedFilter)
+	if autoDispose != nil {
+		s.notifyContentFilterChanged()
 	}
 	return nil
 }
@@ -601,21 +617,17 @@ func ensureArticleReviewOwnsOnlyOwnFields(current, incoming siteconf.Article) er
 }
 
 func (s *Service) mutateContentFilter(build func(conf.ContentFilter) (conf.ContentFilter, error)) error {
-	var updated conf.ContentFilter
 	if err := s.mutateSection(config.SectionContentFilter, func(cfg *config.RuntimeConfig) error {
 		normalized, err := build(cfg.ContentFilter)
 		if err != nil {
 			return err
 		}
 		cfg.ContentFilter = normalized
-		updated = normalized
 		return nil
 	}); err != nil {
 		return err
 	}
-	if s.contentFilterChanged != nil {
-		s.contentFilterChanged(updated)
-	}
+	s.notifyContentFilterChanged()
 	return nil
 }
 

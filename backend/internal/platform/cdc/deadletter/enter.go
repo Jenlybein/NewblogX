@@ -70,7 +70,7 @@ func SaveBatch(db *gorm.DB, items []Item) error {
 					"action":       record.Action,
 					"target_key":   record.TargetKey,
 					"payload_json": record.PayloadJSON,
-					"retry_count":  gorm.Expr("CASE WHEN retry_count >= ? THEN retry_count ELSE ? END", record.RetryCount, record.RetryCount),
+					"retry_count":  gorm.Expr("GREATEST(retry_count, ?)", record.RetryCount),
 					"status":       StatusPending,
 					"error_code":   record.ErrorCode,
 					"error_msg":    record.ErrorMsg,

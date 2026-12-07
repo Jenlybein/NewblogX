@@ -98,7 +98,7 @@ func (s *Service) Update(ctx context.Context, cmd UpdateArticleCmd) (*UpdateResu
 		noop    bool
 	)
 	err = s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
-		a, err := r.Articles().Find(ctx, cmd.ArticleID)
+		a, err := r.Articles().FindForUpdate(ctx, cmd.ArticleID)
 		if err != nil {
 			return err
 		}

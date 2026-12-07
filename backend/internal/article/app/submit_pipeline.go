@@ -107,7 +107,7 @@ func (p submitPipeline) prepareSubmit(ctx context.Context, in prepareSubmitInput
 	}
 
 	if !in.Policy.SkipExamining && !in.ExistingArticleID.IsZero() {
-		risk, err := p.svc.scanSubmitRisk(ctx, in.ExistingArticleID)
+		risk, err := p.svc.scanSubmitRisk(ctx, in.ExistingArticleID, in.Content)
 		if err != nil {
 			p.svc.releaseSubmitQuota(ctx, out.Reservation)
 			return preTxCheckResult{}, err

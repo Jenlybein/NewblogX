@@ -16,21 +16,23 @@
 //      id / batch / module / summary / sources / classification / non_property_reason / test_ref / status；
 //      默认允许 status=pending（待办批次 T8–T11，test_ref 必须为 null），status=bound 强制校验
 //      文件存在与 #Symbol 锚点；传 `--strict-bugs` 时任何 pending 均判红（T11 合闸用）。
-//   3. `--tla`：从 scripts/tool-versions.env 单一来源读取 TLA+ 版本与 SHA256，校验已缓存的
-//      tla2tools.jar 摘要与 `java` 运行时，并对 docs/verification/tla/*.cfg 逐一执行确定性
-//      有界 TLC（`-workers 1 -seed 1 -fp 0 -cleanup -metadir <tmp>`），断言 0 错误 / 0 违例。
+//   3. `--tla` / `--tla-nightly`：从 scripts/tool-versions.env 单一来源读取 TLA+ 版本与 SHA256，校验已缓存的
+//      tla2tools.jar 摘要与 `java` 运行时，并对 docs/verification/tla/*.cfg（或 `--tla-nightly` 下的
+//      docs/verification/tla/nightly/*.cfg 扩界配置，同时校验与全部 PR 配置一一对应且非等价拷贝）逐一执行
+//      确定性有界 TLC（`-workers 1 -seed 1 -fp 0 -cleanup -metadir <tmp>`），断言 0 错误 / 0 违例。
 //   4. `--self-test`：在临时目录注入人造违规样本与对照样本，证明门禁本身真的会红（杜绝假绿）；
-//      叠加 `--tla` 时额外用 2 状态违例/合规 TLA+ 规约验证 TLC runner 自身会红。
+//      叠加 `--tla` 时额外用违例/合规/nightly 扩界 TLA+ 规约验证 TLC runner 自身会红且真正加载扩界配置。
 //
 // 零外部 npm 依赖，纯 Node ESM（兼容 Node 20/22，Windows 与 Linux CI 同口径）。
 //
 // 用法：
 //   node scripts/check-verification.mjs                      # 校验台账
 //   node scripts/check-verification.mjs --strict-bugs        # 校验台账且禁止 bug-ledger 存在 pending
-//   node scripts/check-verification.mjs --tla                # 校验台账 + 跑全量有界 TLC
-//   node scripts/check-verification.mjs --tla-only           # 仅跑有界 TLC
-//   node scripts/check-verification.mjs --self-test          # 台账与 SHA256 人造违规自检
-//   node scripts/check-verification.mjs --self-test --tla    # 含合成 TLA+ 违例自检
+//   node scripts/check-verification.mjs --tla                # 校验台账 + 跑全量 PR 有界 TLC
+//   node scripts/check-verification.mjs --tla-nightly        # 校验台账 + 跑全量 Nightly 扩界 TLC
+//   node scripts/check-verification.mjs --tla-only           # 仅跑 PR 有界 TLC
+//   node scripts/check-verification.mjs --self-test          # 台账、nightly 配对与 SHA256 人造违规自检
+//   node scripts/check-verification.mjs --self-test --tla    # 含合成 TLA+ 违例与 nightly 扩界演练自检
 // 退出码：0 = 通过；1 = 违规 / 检验失败；2 = 用法错误
 import { spawnSync } from 'node:child_process';
 import {
@@ -48,6 +50,7 @@ export const DEFAULT_REPO_ROOT = resolve(HERE, '..');
 export const DEFAULT_INVARIANTS_REL = 'docs/verification/invariants.yaml';
 export const DEFAULT_BUG_LEDGER_REL = 'docs/verification/bug-ledger.yaml';
 export const DEFAULT_TLA_DIR_REL = 'docs/verification/tla';
+export const DEFAULT_TLA_NIGHTLY_DIR_REL = 'docs/verification/tla/nightly';
 
 export const ALLOWED_TIERS = new Set(['tla', 'deductive+property', 'static']);
 export const ALLOWED_STATUSES = new Set(['已证明', '已证伪', '不可判定']);
@@ -824,7 +827,7 @@ export function runSingleTlc({ jarPath, tlaDir, cfgFile, tlaFile, timeoutMs = 12
         '-metadir',
         metaDir,
         '-config',
-        basename(cfgFile),
+        resolve(cfgFile),
         basename(tlaFile),
       ],
       { cwd: tlaDir, encoding: 'utf8', timeout: timeoutMs },
@@ -863,11 +866,76 @@ export function runSingleTlc({ jarPath, tlaDir, cfgFile, tlaFile, timeoutMs = 12
   }
 }
 
+export function normalizeTlaCfgContent(text) {
+  return text
+    .replace(/\(\*[\s\S]*?\*\)/g, '')
+    .split(/\r?\n/)
+    .map(line => line.replace(/\\\*.*$/, '').trim().replace(/\s+/g, ' '))
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function validateNightlyTlaConfigs({ tlaDir, cfgDir }) {
+  const problems = [];
+  if (!existsSync(tlaDir)) {
+    return { ok: false, reason: 'TLA_DIR_MISSING', cfgs: [], problems: [`TLA+ 目录不存在：${tlaDir}`] };
+  }
+  if (!existsSync(cfgDir)) {
+    return { ok: false, reason: 'TLA_NIGHTLY_DIR_MISSING', cfgs: [], problems: [`Nightly TLA+ 配置目录不存在：${cfgDir}`] };
+  }
+  const prCfgs = readdirSync(tlaDir)
+    .filter(name => name.endsWith('.cfg'))
+    .sort();
+  if (prCfgs.length === 0) {
+    return { ok: false, reason: 'NO_TLA_CONFIGS', cfgs: [], problems: [`${tlaDir} 下没有任何 PR .cfg 文件（禁止零规约假绿）`] };
+  }
+  const nightlyCfgs = readdirSync(cfgDir)
+    .filter(name => name.endsWith('.cfg'))
+    .sort();
+  if (nightlyCfgs.length === 0) {
+    return { ok: false, reason: 'NO_NIGHTLY_TLA_CONFIGS', cfgs: [], problems: [`${cfgDir} 下没有任何 nightly .cfg 文件（禁止零规约假绿）`] };
+  }
+
+  const nightlySet = new Set(nightlyCfgs);
+  for (const prCfg of prCfgs) {
+    if (!nightlySet.has(prCfg)) {
+      problems.push(`缺少与 PR 配置 ${prCfg} 对应的 nightly 扩界配置：${join(cfgDir, prCfg)}`);
+    }
+  }
+
+  for (const cfgName of nightlyCfgs) {
+    const base = cfgName.slice(0, -4);
+    const tlaName = `${base}.tla`;
+    const tlaFile = join(tlaDir, tlaName);
+    if (!existsSync(tlaFile)) {
+      problems.push(`缺少与 nightly 配置 ${cfgName} 配对的规约文件 ${tlaName}`);
+      continue;
+    }
+    const prCfgFile = join(tlaDir, cfgName);
+    if (existsSync(prCfgFile)) {
+      const prNorm = normalizeTlaCfgContent(readFileSync(prCfgFile, 'utf8'));
+      const nightlyNorm = normalizeTlaCfgContent(readFileSync(join(cfgDir, cfgName), 'utf8'));
+      if (prNorm === nightlyNorm) {
+        problems.push(`nightly 配置 ${cfgName} 与 PR 配置完全等价，未扩大状态边界（禁止假扩界）`);
+      }
+    }
+  }
+
+  return {
+    ok: problems.length === 0,
+    reason: problems.length === 0 ? null : 'NIGHTLY_TLA_CONFIG_INVALID',
+    cfgs: nightlyCfgs,
+    problems,
+  };
+}
+
 export function runTlaChecks({
   tlaDir,
+  cfgDir = null,
   versionsFile = DEFAULT_VERSIONS_FILE,
   cacheDir = resolveToolsCacheDir(),
   jarPathOverride = null,
+  timeoutMs = null,
 } = {}) {
   let jarPath = jarPathOverride;
   let version = 'override';
@@ -895,32 +963,43 @@ export function runTlaChecks({
     return { ok: false, reason: 'TLA_DIR_MISSING', results: [], totalMs: 0, problems: [`TLA+ 目录不存在：${tlaDir}`] };
   }
 
-  const cfgs = readdirSync(tlaDir)
-    .filter(name => name.endsWith('.cfg'))
-    .sort();
-  if (cfgs.length === 0) {
-    return {
-      ok: false,
-      reason: 'NO_TLA_CONFIGS',
-      results: [],
-      totalMs: 0,
-      problems: [`${tlaDir} 下没有任何 .cfg 文件（禁止零规约假绿）`],
-    };
+  const effectiveCfgDir = cfgDir || tlaDir;
+  let cfgs;
+  const problems = [];
+  if (cfgDir) {
+    const cfgCheck = validateNightlyTlaConfigs({ tlaDir, cfgDir });
+    if (!cfgCheck.ok) {
+      return { ok: false, reason: cfgCheck.reason, results: [], totalMs: 0, problems: cfgCheck.problems };
+    }
+    cfgs = cfgCheck.cfgs;
+  } else {
+    cfgs = readdirSync(tlaDir)
+      .filter(name => name.endsWith('.cfg'))
+      .sort();
+    if (cfgs.length === 0) {
+      return {
+        ok: false,
+        reason: 'NO_TLA_CONFIGS',
+        results: [],
+        totalMs: 0,
+        problems: [`${tlaDir} 下没有任何 .cfg 文件（禁止零规约假绿）`],
+      };
+    }
   }
 
+  const perSpecTimeoutMs = timeoutMs ?? (cfgDir ? 300000 : 120000);
   const results = [];
-  const problems = [];
   const totalStart = Date.now();
   for (const cfgName of cfgs) {
     const base = cfgName.slice(0, -4);
     const tlaName = `${base}.tla`;
-    const cfgFile = join(tlaDir, cfgName);
+    const cfgFile = join(effectiveCfgDir, cfgName);
     const tlaFile = join(tlaDir, tlaName);
     if (!existsSync(tlaFile)) {
       problems.push(`缺少与 ${cfgName} 配对的规约文件 ${tlaName}`);
       continue;
     }
-    const res = runSingleTlc({ jarPath, tlaDir, cfgFile, tlaFile });
+    const res = runSingleTlc({ jarPath, tlaDir, cfgFile, tlaFile, timeoutMs: perSpecTimeoutMs });
     results.push(res);
     if (!res.ok) {
       problems.push(`TLC 检验失败（${cfgName}）：${res.error}`);
@@ -1379,7 +1458,50 @@ export function runSelfTest({ withTla = false, versionsFile = DEFAULT_VERSIONS_F
       lines.push({ ok: true, text: '人造违规「tla2tools.jar SHA256 被篡改」正确判红（TLA_SHA256_MISMATCH）' });
     }
 
-    // 5. 可选：真跑 TLC 证明违例规约必红、合规规约必绿
+    // 4b. Nightly TLA+ 扩界配置配对与非等价校验（缺失 / 等价拷贝必红）
+    const nightlyPrDir = join(root, 'tla-nightly-pr');
+    const nightlyMissingDir = join(root, 'tla-nightly-missing');
+    const nightlyDupDir = join(root, 'tla-nightly-dup');
+    const nightlyWideDir = join(root, 'tla-nightly-wide');
+    mkdirSync(nightlyPrDir, { recursive: true });
+    mkdirSync(nightlyMissingDir, { recursive: true });
+    mkdirSync(nightlyDupDir, { recursive: true });
+    mkdirSync(nightlyWideDir, { recursive: true });
+    const boundedTla = '---- MODULE bounded ----\nEXTENDS Naturals\nCONSTANT MaxX\nVARIABLE x\nInit == x = 0\nNext == x\' = IF x < MaxX THEN x + 1 ELSE 0\nInRange == x \\in 0..MaxX\n====\n';
+    const boundedPrCfg = 'INIT Init\nNEXT Next\nCONSTANT MaxX = 1\nINVARIANT InRange\n';
+    const boundedNightlyCfg = 'INIT Init\nNEXT Next\nCONSTANT MaxX = 2\nINVARIANT InRange\n';
+    writeFileSync(join(nightlyPrDir, 'bounded.tla'), boundedTla, 'utf8');
+    writeFileSync(join(nightlyPrDir, 'bounded.cfg'), boundedPrCfg, 'utf8');
+    writeFileSync(join(nightlyPrDir, 'other.tla'), SAMPLE_TLA, 'utf8');
+    writeFileSync(join(nightlyPrDir, 'other.cfg'), 'INIT Init\nNEXT Next\nINVARIANT SafeInv\n', 'utf8');
+
+    writeFileSync(join(nightlyMissingDir, 'bounded.cfg'), boundedNightlyCfg, 'utf8');
+    const missingNightlyRes = validateNightlyTlaConfigs({ tlaDir: nightlyPrDir, cfgDir: nightlyMissingDir });
+    if (missingNightlyRes.ok || !missingNightlyRes.problems.join('\n').includes('缺少与 PR 配置 other.cfg 对应的 nightly 扩界配置')) {
+      lines.push({ ok: false, text: `人造违规「缺失 nightly .cfg」未按预期判红：${missingNightlyRes.problems.join('; ') || '意外通过'}` });
+    } else {
+      lines.push({ ok: true, text: '人造违规「缺失 nightly .cfg」正确判红（点明 other.cfg）' });
+    }
+
+    writeFileSync(join(nightlyDupDir, 'bounded.cfg'), `\\* 仅加注释未扩界\n${boundedPrCfg}`, 'utf8');
+    writeFileSync(join(nightlyDupDir, 'other.cfg'), 'INIT Init\nNEXT Next\nINVARIANT SafeInv\n', 'utf8');
+    const dupNightlyRes = validateNightlyTlaConfigs({ tlaDir: nightlyPrDir, cfgDir: nightlyDupDir });
+    if (dupNightlyRes.ok || !dupNightlyRes.problems.join('\n').includes('未扩大状态边界')) {
+      lines.push({ ok: false, text: `人造违规「nightly .cfg 与 PR 等价」未按预期判红：${dupNightlyRes.problems.join('; ') || '意外通过'}` });
+    } else {
+      lines.push({ ok: true, text: '人造违规「nightly .cfg 与 PR 等价（含注释伪装）」正确判红（未扩大状态边界）' });
+    }
+
+    writeFileSync(join(nightlyWideDir, 'bounded.cfg'), boundedNightlyCfg, 'utf8');
+    writeFileSync(join(nightlyWideDir, 'other.cfg'), 'INIT Init\nNEXT Next\nCONSTANT Unused = 1\nINVARIANT SafeInv\n', 'utf8');
+    const okNightlyCheck = validateNightlyTlaConfigs({ tlaDir: nightlyPrDir, cfgDir: nightlyWideDir });
+    if (!okNightlyCheck.ok || okNightlyCheck.cfgs.length !== 2) {
+      lines.push({ ok: false, text: `合规 nightly 配置配对被误杀：${okNightlyCheck.problems.join('; ')}` });
+    } else {
+      lines.push({ ok: true, text: '合规 nightly 配置配对校验通过' });
+    }
+
+    // 5. 可选：真跑 TLC 证明违例规约必红、合规规约与 nightly 扩界规约必绿
     if (withTla) {
       const brokenDir = join(root, 'tla-broken');
       mkdirSync(brokenDir, { recursive: true });
@@ -1398,18 +1520,22 @@ export function runSelfTest({ withTla = false, versionsFile = DEFAULT_VERSIONS_F
       }
 
       const okDir = join(root, 'tla-ok');
-      mkdirSync(okDir, { recursive: true });
-      writeFileSync(
-        join(okDir, 'good.tla'),
-        '---- MODULE good ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x\' = 1 - x\nInRange == x \\in {0, 1}\n====\n',
-        'utf8',
-      );
-      writeFileSync(join(okDir, 'good.cfg'), 'INIT Init\nNEXT Next\nINVARIANT InRange\n', 'utf8');
+      const okNightlyDir = join(okDir, 'nightly');
+      mkdirSync(okNightlyDir, { recursive: true });
+      writeFileSync(join(okDir, 'bounded.tla'), boundedTla, 'utf8');
+      writeFileSync(join(okDir, 'bounded.cfg'), boundedPrCfg, 'utf8');
+      writeFileSync(join(okNightlyDir, 'bounded.cfg'), boundedNightlyCfg, 'utf8');
       const okRes = runTlaChecks({ tlaDir: okDir, versionsFile, cacheDir });
       if (!okRes.ok || okRes.results.length !== 1 || okRes.results[0].stats.distinct !== 2) {
         lines.push({ ok: false, text: `合规 TLC 对照规约失败：${okRes.problems.join('; ')}` });
       } else {
-        lines.push({ ok: true, text: `合规 TLC 对照规约通过（2 distinct states，${okRes.totalMs}ms）` });
+        lines.push({ ok: true, text: `合规 TLC 对照规约通过（PR 2 distinct states，${okRes.totalMs}ms）` });
+      }
+      const okNightlyTlcRes = runTlaChecks({ tlaDir: okDir, cfgDir: okNightlyDir, versionsFile, cacheDir });
+      if (!okNightlyTlcRes.ok || okNightlyTlcRes.results.length !== 1 || okNightlyTlcRes.results[0].stats.distinct !== 3) {
+        lines.push({ ok: false, text: `合规 Nightly TLC 扩界规约失败：${okNightlyTlcRes.problems.join('; ')}` });
+      } else {
+        lines.push({ ok: true, text: `合规 Nightly TLC 扩界规约通过（3 distinct states > PR 2 states，${okNightlyTlcRes.totalMs}ms）` });
       }
     }
   } finally {
@@ -1425,12 +1551,14 @@ function runCli(argv) {
     selfTest: false,
     strictBugs: false,
     tla: false,
+    tlaNightly: false,
     tlaOnly: false,
     repoRoot: DEFAULT_REPO_ROOT,
     invariantsFile: null,
     bugLedgerFile: null,
     bugLedgerExplicit: false,
     tlaDir: null,
+    tlaNightlyDir: null,
     versionsFile: DEFAULT_VERSIONS_FILE,
     cacheDir: resolveToolsCacheDir(),
   };
@@ -1440,6 +1568,7 @@ function runCli(argv) {
     if (arg === '--self-test') opts.selfTest = true;
     else if (arg === '--strict-bugs') opts.strictBugs = true;
     else if (arg === '--tla') opts.tla = true;
+    else if (arg === '--tla-nightly') { opts.tla = true; opts.tlaNightly = true; }
     else if (arg === '--tla-only') { opts.tla = true; opts.tlaOnly = true; }
     else if (arg === '--root' && argv[i + 1]) opts.repoRoot = resolve(argv[(i += 1)]);
     else if (arg === '--invariants' && argv[i + 1]) opts.invariantsFile = resolve(argv[(i += 1)]);
@@ -1447,11 +1576,12 @@ function runCli(argv) {
       opts.bugLedgerFile = resolve(argv[(i += 1)]);
       opts.bugLedgerExplicit = true;
     } else if (arg === '--tla-dir' && argv[i + 1]) opts.tlaDir = resolve(argv[(i += 1)]);
+    else if (arg === '--tla-nightly-dir' && argv[i + 1]) opts.tlaNightlyDir = resolve(argv[(i += 1)]);
     else if (arg === '--versions-file' && argv[i + 1]) opts.versionsFile = resolve(argv[(i += 1)]);
     else if (arg === '--cache-dir' && argv[i + 1]) opts.cacheDir = resolve(argv[(i += 1)]);
     else {
       console.error(
-        `✗ 未知或不完整参数 ${arg}（用法：node scripts/check-verification.mjs [--self-test] [--strict-bugs] [--tla|--tla-only]）`,
+        `✗ 未知或不完整参数 ${arg}（用法：node scripts/check-verification.mjs [--self-test] [--strict-bugs] [--tla|--tla-nightly|--tla-only]）`,
       );
       return 2;
     }
@@ -1513,8 +1643,13 @@ function runCli(argv) {
 
   if (opts.tla) {
     const tlaDir = opts.tlaDir || join(opts.repoRoot, DEFAULT_TLA_DIR_REL);
+    const cfgDir = opts.tlaNightly
+      ? (opts.tlaNightlyDir || join(opts.repoRoot, DEFAULT_TLA_NIGHTLY_DIR_REL))
+      : null;
+    const modeLabel = opts.tlaNightly ? 'Nightly 扩界 TLA+' : '有界 TLA+';
     const tlaRes = runTlaChecks({
       tlaDir,
+      cfgDir,
       versionsFile: opts.versionsFile,
       cacheDir: opts.cacheDir,
     });
@@ -1524,14 +1659,14 @@ function runCli(argv) {
         ? `${st.generated} generated / ${st.distinct} distinct / depth ${st.depth ?? '?'}`
         : 'stats unavailable';
       if (r.ok) {
-        console.log(`✓ TLC ${r.spec}: 0 violations (${statStr}, ${(r.elapsedMs / 1000).toFixed(2)}s)`);
+        console.log(`✓ TLC${opts.tlaNightly ? ' [nightly]' : ''} ${r.spec}: 0 violations (${statStr}, ${(r.elapsedMs / 1000).toFixed(2)}s)`);
       } else {
-        console.error(`✗ TLC ${r.spec}: ${r.error} (${statStr}, ${(r.elapsedMs / 1000).toFixed(2)}s)`);
+        console.error(`✗ TLC${opts.tlaNightly ? ' [nightly]' : ''} ${r.spec}: ${r.error} (${statStr}, ${(r.elapsedMs / 1000).toFixed(2)}s)`);
       }
     }
     if (tlaRes.ok) {
       console.log(
-        `✓ 有界 TLA+ 检验全部通过（${tlaRes.results.length} 个模型，TLC ${tlaRes.version}，总耗时 ${(tlaRes.totalMs / 1000).toFixed(2)}s）`,
+        `✓ ${modeLabel} 检验全部通过（${tlaRes.results.length} 个模型，TLC ${tlaRes.version}，总耗时 ${(tlaRes.totalMs / 1000).toFixed(2)}s）`,
       );
     } else {
       if (tlaRes.reason) console.error(`[reason] ${tlaRes.reason}`);

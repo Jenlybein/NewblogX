@@ -121,68 +121,8 @@ type Item struct {
 // 失败策略：判定接口出错时**按不可展示处理**（fail closed），并返回错误让调用方
 // 决定是否记日志。宁可让图上不了，也不能让未过审的图漏出去。
 func (r *Resolver) Resolve(ctx context.Context, viewer Viewer, items []Item) ([]string, error) {
-	out := make([]string, len(items))
-	for i, item := range items {
-		out[i] = strings.TrimSpace(item.URL)
-	}
-	if r == nil || len(items) == 0 {
-		return out, nil
-	}
-	cfg := r.config()
-
-	// 先按配置把每条地址归一成 (object_key, 是否本站)。非本站的原样透传。
-	keys := make([]string, len(items))
-	for i := range items {
-		if out[i] == "" {
-			continue
-		}
-		key, ok := cfg.ObjectKey(out[i])
-		if !ok {
-			// 外链或本站其他路径：不是我们管的图片，原样返回。
-			continue
-		}
-		keys[i] = key
-	}
-
-	// 一次查库判定可见性。
-	visible := map[string]bool{}
-	gate := r.policy != nil && cfg.GateEnabled && !viewer.IsAdmin
-	if gate {
-		urls := make([]string, 0, len(items))
-		for i := range items {
-			if keys[i] != "" {
-				urls = append(urls, out[i])
-			}
-		}
-		if len(urls) > 0 {
-			got, err := r.policy.Visible(ctx, urls)
-			if err != nil {
-				// fail closed：本站图片一律不展示，但**外链原样保留** ——
-				// 判定接口挂了不该顺手把人家贴的第三方图片也弄没。
-				out = make([]string, len(items))
-				for i := range items {
-					if items[i].URL != "" && keys[i] == "" {
-						out[i] = strings.TrimSpace(items[i].URL)
-					}
-				}
-				return out, err
-			}
-			visible = got
-		}
-	}
-
-	for i := range items {
-		if out[i] == "" || keys[i] == "" {
-			// 空地址与非本站地址：保持原样（外链图既不套样式也不受本站审核约束）。
-			continue
-		}
-		if gate && !visible[items[i].URL] && !visible[out[i]] {
-			out[i] = ""
-			continue
-		}
-		out[i] = r.build(cfg, keys[i], items[i].Purpose)
-	}
-	return out, nil
+	res, err := r.resolve(ctx, viewer, items, false)
+	return res.URLs, err
 }
 
 // ImageMeta 是单张图片在一次批量查询中同时取回的展示元数据（可见性 + 图库 ID）。
@@ -209,6 +149,10 @@ type ResolveResult struct {
 
 // ResolveWithMeta 批量派生展示地址，并在底层策略支持 MetaPolicy 时顺带返回同批查询到的图库 ID。
 func (r *Resolver) ResolveWithMeta(ctx context.Context, viewer Viewer, items []Item) (ResolveResult, error) {
+	return r.resolve(ctx, viewer, items, true)
+}
+
+func (r *Resolver) resolve(ctx context.Context, viewer Viewer, items []Item, withMeta bool) (ResolveResult, error) {
 	out := make([]string, len(items))
 	for i, item := range items {
 		out[i] = strings.TrimSpace(item.URL)
@@ -219,6 +163,7 @@ func (r *Resolver) ResolveWithMeta(ctx context.Context, viewer Viewer, items []I
 	}
 	cfg := r.config()
 
+	// 先按配置把每条地址归一成 (object_key, 是否本站)。非本站的原样透传。
 	keys := make([]string, len(items))
 	for i := range items {
 		if out[i] == "" {
@@ -226,11 +171,13 @@ func (r *Resolver) ResolveWithMeta(ctx context.Context, viewer Viewer, items []I
 		}
 		key, ok := cfg.ObjectKey(out[i])
 		if !ok {
+			// 外链或本站其他路径：不是我们管的图片，原样返回。
 			continue
 		}
 		keys[i] = key
 	}
 
+	// 一次查库判定可见性（必要时顺带返回图库 ID）。
 	visible := map[string]bool{}
 	gate := r.policy != nil && cfg.GateEnabled && !viewer.IsAdmin
 	if gate {
@@ -241,23 +188,32 @@ func (r *Resolver) ResolveWithMeta(ctx context.Context, viewer Viewer, items []I
 			}
 		}
 		if len(urls) > 0 {
-			if mp, ok := r.policy.(MetaPolicy); ok {
-				meta, err := mp.MetaByURL(ctx, urls)
-				if err != nil {
-					res.URLs = failClosedURLs(items, keys)
-					return res, err
-				}
-				visible = make(map[string]bool, len(meta))
-				res.IDs = make(map[string]ctype.ID, len(meta))
-				res.Queried = make(map[string]bool, len(urls))
-				for _, u := range urls {
-					res.Queried[u] = true
-				}
-				for u, m := range meta {
-					visible[u] = m.Visible
-					if !m.ID.IsZero() {
-						res.IDs[u] = m.ID
+			if withMeta {
+				if mp, ok := r.policy.(MetaPolicy); ok {
+					meta, err := mp.MetaByURL(ctx, urls)
+					if err != nil {
+						res.URLs = failClosedURLs(items, keys)
+						return res, err
 					}
+					visible = make(map[string]bool, len(meta))
+					res.IDs = make(map[string]ctype.ID, len(meta))
+					res.Queried = make(map[string]bool, len(urls))
+					for _, u := range urls {
+						res.Queried[u] = true
+					}
+					for u, m := range meta {
+						visible[u] = m.Visible
+						if !m.ID.IsZero() {
+							res.IDs[u] = m.ID
+						}
+					}
+				} else {
+					got, err := r.policy.Visible(ctx, urls)
+					if err != nil {
+						res.URLs = failClosedURLs(items, keys)
+						return res, err
+					}
+					visible = got
 				}
 			} else {
 				got, err := r.policy.Visible(ctx, urls)
@@ -272,6 +228,7 @@ func (r *Resolver) ResolveWithMeta(ctx context.Context, viewer Viewer, items []I
 
 	for i := range items {
 		if out[i] == "" || keys[i] == "" {
+			// 空地址与非本站地址：保持原样（外链图既不套样式也不受本站审核约束）。
 			continue
 		}
 		if gate && !visible[items[i].URL] && !visible[out[i]] {

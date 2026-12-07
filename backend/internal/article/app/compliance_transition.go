@@ -94,6 +94,14 @@ func hasPendingReviewTask(ctx context.Context, r Repos, articleID domain.Article
 	return len(tasks) > 0, nil
 }
 
+func hasPendingReviewTaskForUpdate(ctx context.Context, r Repos, articleID domain.ArticleID) (bool, error) {
+	tasks, err := r.Reviews().ListPendingByArticleForUpdate(ctx, articleID)
+	if err != nil {
+		return false, err
+	}
+	return len(tasks) > 0, nil
+}
+
 // publishForCompliance 是模型判 clean（或无需 AI 合规判定）后的成功出口。
 //
 // clearance 必须由 publishJudge 的质量阶段真实产出（Passed 或 NotConfigured），
@@ -103,7 +111,7 @@ func (s *Service) publishForCompliance(ctx context.Context, articleID domain.Art
 		return domain.ErrArticleNotFound
 	}
 	return s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
-		a, err := r.Articles().Find(ctx, articleID)
+		a, err := r.Articles().FindForUpdate(ctx, articleID)
 		if err != nil {
 			return err
 		}
@@ -111,7 +119,7 @@ func (s *Service) publishForCompliance(ctx context.Context, articleID domain.Art
 			return nil
 		}
 		if a.Status() == domain.StatusExamining {
-			hasPending, err := hasPendingReviewTask(ctx, r, articleID)
+			hasPending, err := hasPendingReviewTaskForUpdate(ctx, r, articleID)
 			if err != nil {
 				return err
 			}
@@ -135,7 +143,7 @@ func (s *Service) deferForCompliance(ctx context.Context, articleID domain.Artic
 	}
 	var deferred bool
 	err := s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
-		a, err := r.Articles().Find(ctx, articleID)
+		a, err := r.Articles().FindForUpdate(ctx, articleID)
 		if err != nil {
 			return err
 		}
@@ -145,7 +153,7 @@ func (s *Service) deferForCompliance(ctx context.Context, articleID domain.Artic
 		if err := a.BackToReview(s.clock.Now()); err != nil {
 			if err == domain.ErrInvalidTransition {
 				if a.Status() == domain.StatusExamining {
-					hasPending, pErr := hasPendingReviewTask(ctx, r, articleID)
+					hasPending, pErr := hasPendingReviewTaskForUpdate(ctx, r, articleID)
 					if pErr != nil {
 						return pErr
 					}
@@ -175,7 +183,7 @@ func (s *Service) backToReviewForCompliance(ctx context.Context, articleID domai
 		return domain.ErrArticleNotFound
 	}
 	return s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
-		a, err := r.Articles().Find(ctx, articleID)
+		a, err := r.Articles().FindForUpdate(ctx, articleID)
 		if err != nil {
 			return err
 		}
@@ -184,7 +192,7 @@ func (s *Service) backToReviewForCompliance(ctx context.Context, articleID domai
 		}
 		now := s.clock.Now()
 		if a.Status() == domain.StatusExamining {
-			hasPending, err := hasPendingReviewTask(ctx, r, articleID)
+			hasPending, err := hasPendingReviewTaskForUpdate(ctx, r, articleID)
 			if err != nil {
 				return err
 			}
@@ -218,7 +226,7 @@ func (s *Service) demoteForComplianceFailure(ctx context.Context, articleID doma
 	}
 	var demoted bool
 	err := s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
-		a, err := r.Articles().Find(ctx, articleID)
+		a, err := r.Articles().FindForUpdate(ctx, articleID)
 		if err != nil {
 			return err
 		}
@@ -226,7 +234,7 @@ func (s *Service) demoteForComplianceFailure(ctx context.Context, articleID doma
 			return nil
 		}
 		if a.Status() == domain.StatusExamining {
-			hasPending, err := hasPendingReviewTask(ctx, r, articleID)
+			hasPending, err := hasPendingReviewTaskForUpdate(ctx, r, articleID)
 			if err != nil {
 				return err
 			}

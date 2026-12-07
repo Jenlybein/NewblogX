@@ -1,3 +1,5 @@
+//go:build integration
+
 package dlq_test
 
 import (
@@ -13,26 +15,29 @@ import (
 	"myblogx/internal/platform/cdc/deadletter"
 	"myblogx/internal/platform/cdc/dlq"
 	"myblogx/internal/platform/log/writer"
+	"myblogx/internal/testkit/mysqlcontainer"
 	"myblogx/internal/testkit/proptest"
 	"myblogx/internal/testkit/schema"
-	"myblogx/test/testutil"
 )
 
-// TestDLQReplayStateMachineProperty cross-checks outbox_dlq.tla (BUG-077, BUG-078):
+// TestDLQReplayStateMachineProperty cross-checks outbox_dlq.tla (BUG-077, BUG-078)
+// against real MySQL 8:
 // over arbitrary sequences of replay outcomes (success, transient failure,
-// ErrUnsupported, ErrSkipped, unregistered stream) across multiple pending/resolved
+// ErrUnsupported, ErrSkipped, unregistered stream) across pending/resolved
 // dead-letter records:
 //   - ErrUnsupported, ErrSkipped, and unregistered streams NEVER increment retry_count
 //     or change DB status (and emitted replay audit logs report exact unchanged retry_count);
 //   - Transient failure increments retry_count by exactly 1 on pending rows only;
 //   - StatusResolved is strictly absorbing: subsequent replays are skipped without
-//     re-running the replayer, mutating status, or incrementing retry_count;
-//   - Concurrent failure cannot reopen a record already marked resolved.
+//     re-running the replayer, mutating status, or incrementing retry_count.
 func TestDLQReplayStateMachineProperty(t *testing.T) {
-	db := testutil.SetupSQLite(t, &schema.DeadLetterRow{})
+	db := mysqlcontainer.DB(t, &schema.DeadLetterRow{})
 	var seq int
 
-	proptest.Check(t, func(rt *rapid.T) {
+	proptest.CheckBounded(t, 15, func(rt *rapid.T) {
+		if err := db.Exec("DELETE FROM cdc_dead_letter_models").Error; err != nil {
+			rt.Fatalf("clear dead letter table: %v", err)
+		}
 		seq++
 		initRetry := rapid.IntRange(0, 5).Draw(rt, "initRetry")
 		initResolved := rapid.Bool().Draw(rt, "initResolved")

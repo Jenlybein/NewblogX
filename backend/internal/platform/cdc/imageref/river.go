@@ -22,6 +22,8 @@ import (
 	"gorm.io/gorm"
 )
 
+const masterFileName = "image_ref_master.yaml"
+
 type posSaver struct {
 	pos   mysql.Position
 	force bool
@@ -41,7 +43,7 @@ type River struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	master        *masterInfo
+	master        *canalbase.MasterInfo
 	syncCh        chan posSaver
 	flushInterval time.Duration
 }
@@ -61,7 +63,7 @@ func NewRiver(config conf.ImageRefRiver, qiNiuConfig func() conf.QiNiu, logger *
 		syncCh: make(chan posSaver, 4096),
 	}
 
-	master, err := loadMasterInfo(resolvePositionDir(), logger)
+	master, err := canalbase.LoadMasterInfo(config.DataDir, masterFileName, logger)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -76,16 +78,6 @@ func NewRiver(config conf.ImageRefRiver, qiNiuConfig func() conf.QiNiu, logger *
 	// 设置 binlog 事件处理器
 	r.canal.SetEventHandler(&eventHandler{river: r})
 	return r, nil
-}
-
-// SetDataDir 覆盖位点文件目录（空串表示仅内存不落盘，便于测试隔离）。
-func (r *River) SetDataDir(dir string) error {
-	master, err := loadMasterInfo(dir, r.log)
-	if err != nil {
-		return err
-	}
-	r.master = master
-	return nil
 }
 
 func (r *River) SetLogOptions(deps writer.Options) {
@@ -170,18 +162,12 @@ func (r *River) syncLoop() {
 		hasPending    bool
 	)
 
-	save := func(pos mysql.Position, force bool) bool {
+	save := func(pos mysql.Position) bool {
 		if r.master == nil {
 			hasPending = false
 			return true
 		}
-		var err error
-		if force {
-			err = r.master.SaveForce(pos)
-		} else {
-			err = r.master.Save(pos)
-		}
-		if err != nil {
+		if err := r.master.SaveForce(pos); err != nil {
 			if r.log != nil {
 				r.log.Errorf("保存 ImageRef 位点失败，停止同步: 位点=%s 错误=%v", pos, err)
 			}
@@ -200,13 +186,13 @@ func (r *River) syncLoop() {
 		case v := <-r.syncCh:
 			pending, hasPending = v.pos, true
 			if v.force || time.Since(lastSavedTime) >= interval {
-				if !save(pending, true) {
+				if !save(pending) {
 					return
 				}
 			}
 		case <-ticker.C:
 			if hasPending {
-				if !save(pending, true) {
+				if !save(pending) {
 					return
 				}
 			}
@@ -491,6 +477,9 @@ func (h *eventHandler) enqueuePos(saver posSaver) error {
 	if h.river == nil || h.river.syncCh == nil {
 		return nil
 	}
+	if saver.pos.Name == "" && saver.pos.Pos == 0 {
+		return nil
+	}
 	if h.river.ctx == nil {
 		select {
 		case h.river.syncCh <- saver:
@@ -531,8 +520,9 @@ func (h *eventHandler) OnXID(_ *replication.EventHeader, nextPos mysql.Position)
 func (h *eventHandler) OnGTID(_ *replication.EventHeader, _ mysql.BinlogGTIDEvent) error {
 	return nil
 }
-func (h *eventHandler) OnPosSynced(_ *replication.EventHeader, _ mysql.Position, _ mysql.GTIDSet, _ bool) error {
-	return nil
+// OnPosSynced 处理位置同步事件（含冷启动 mysqldump 完成后的初始位点），避免无写入重启时重复全量转储。
+func (h *eventHandler) OnPosSynced(_ *replication.EventHeader, pos mysql.Position, _ mysql.GTIDSet, force bool) error {
+	return h.enqueuePos(posSaver{pos: pos, force: force})
 }
 func (h *eventHandler) OnRowsQueryEvent(_ *replication.RowsQueryEvent) error { return nil }
 

@@ -10,8 +10,6 @@ import (
 	platformlog "myblogx/internal/platform/log"
 )
 
-const maxRetainedDailyBufBytes = 512 << 10
-
 // 编译期确认满足平台日志的 Sink 契约。
 var _ platformlog.Sink = (*dailyFileSink)(nil)
 
@@ -59,26 +57,9 @@ func (s *dailyFileSink) WriteBatch(_ context.Context, lines [][]byte) error {
 		return err
 	}
 
-	total := 0
-	for _, line := range lines {
-		total += len(line) + 1
-	}
-
-	buf := s.buf[:0]
-	if cap(buf) < total {
-		buf = make([]byte, 0, total)
-	}
-	for _, line := range lines {
-		buf = append(buf, line...)
-		buf = append(buf, '\n')
-	}
-
+	buf := platformlog.AppendJSONLines(s.buf, lines)
 	_, err = file.Write(buf)
-	if cap(buf) > maxRetainedDailyBufBytes {
-		s.buf = nil
-	} else {
-		s.buf = buf[:0]
-	}
+	s.buf = platformlog.RetainLineBuf(buf)
 	return err
 }
 

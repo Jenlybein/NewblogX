@@ -117,3 +117,14 @@ func TestCheckRunsDeterministicSequence(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckBoundedLimitsDefaultPRRuns(t *testing.T) {
+	runs := 0
+	proptest.CheckBounded(t, 7, func(rt *rapid.T) {
+		_ = rapid.IntRange(0, 10).Draw(rt, "v")
+		runs++
+	})
+	if f := flag.Lookup("rapid.checks"); f != nil && f.Value.String() == "100" && runs != 7 {
+		t.Fatalf("CheckBounded(7) executed %d runs, want 7", runs)
+	}
+}

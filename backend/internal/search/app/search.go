@@ -533,67 +533,6 @@ func execute(counters domain.CounterReader, esClient *elasticsearch.Client, req 
 	return domain.Response{List: list, Pagination: pagination}, nil
 }
 
-func extract(counters domain.CounterReader, data map[string]any) []domain.Item {
-	hits, _ := data["hits"].([]any)
-	list := make([]domain.Item, 0, len(hits))
-	for _, raw := range hits {
-		hit, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		source, ok := hit["_source"].(map[string]any)
-		if !ok {
-			continue
-		}
-		highlightMap, _ := hit["highlight"].(map[string]any)
-		articleID := sourceID(source, "id")
-		categoryMap, _ := source["category"].(map[string]any)
-		authorMap, _ := source["author"].(map[string]any)
-		highlight := buildHighlight(highlightMap)
-		contentHead := sourceString(source, "content_head")
-		if values := highlightValues(highlightMap, "content_head"); len(values) > 0 {
-			contentHead = values[0]
-		} else if values := highlightValues(highlightMap, "content_parts.content"); len(values) > 0 {
-			contentHead = values[0]
-		}
-
-		list = append(list, domain.Item{
-			ID:               articleID,
-			CreatedAt:        sourceTime(source, "created_at"),
-			UpdatedAt:        sourceTime(source, "updated_at"),
-			Title:            sourceString(source, "title"),
-			Abstract:         sourceString(source, "abstract"),
-			Content:          contentHead,
-			Part:             sourceContentParts(source, "content_parts"),
-			Cover:            sourceString(source, "cover"),
-			ViewCount:        sourceInt(source, "view_count"),
-			DiggCount:        sourceInt(source, "digg_count"),
-			CommentCount:     sourceInt(source, "comment_count"),
-			FavorCount:       sourceInt(source, "favor_count"),
-			CommentsToggle:   sourceBool(source, "comments_toggle"),
-			PublishStatus:    domain.ArticleStatus(sourceInt(source, "publish_status")),
-			VisibilityStatus: domain.VisibilityStatus(sourceString(source, "visibility_status")),
-			Tags:             sourceTags(source, "tags"),
-			AuthorIsAdmin:    sourceBool(source, "author_is_admin"),
-			Category: &domain.Category{
-				ID:    sourceID(source, "category_id"),
-				Title: sourceString(categoryMap, "title"),
-			},
-			Author: domain.Author{
-				ID:       sourceID(source, "author_id"),
-				Nickname: sourceString(authorMap, "nickname"),
-				Avatar:   sourceString(authorMap, "avatar"),
-			},
-			CategoryTitle: sourceString(categoryMap, "title"),
-			UserNickname:  sourceString(authorMap, "nickname"),
-			UserAvatar:    sourceString(authorMap, "avatar"),
-			Highlight:     highlight,
-			Score:         sourceFloat(hit, "_score"),
-		})
-	}
-	return normalizeMeta(counters, list)
-}
-
 func normalizeMeta(counters domain.CounterReader, list []domain.Item) []domain.Item {
 	ids := make([]ctype.ID, 0, len(list))
 	for _, item := range list {
@@ -630,41 +569,6 @@ func normalizeMeta(counters domain.CounterReader, list []domain.Item) []domain.I
 		}
 	}
 	return list
-}
-
-func buildHighlight(highlightMap map[string]any) *domain.Highlight {
-	if len(highlightMap) == 0 {
-		return nil
-	}
-	highlight := &domain.Highlight{}
-	if values := highlightValues(highlightMap, "title"); len(values) > 0 {
-		highlight.Title = values[0]
-	}
-	if values := highlightValues(highlightMap, "abstract"); len(values) > 0 {
-		highlight.Abstract = values[0]
-	} else if values := highlightValues(highlightMap, "content_head"); len(values) > 0 {
-		highlight.Abstract = values[0]
-	} else if values := highlightValues(highlightMap, "content_parts.content"); len(values) > 0 {
-		highlight.Abstract = values[0]
-	}
-	if highlight.Title == "" && highlight.Abstract == "" {
-		return nil
-	}
-	return highlight
-}
-
-func highlightValues(highlightMap map[string]any, field string) []string {
-	rawList, ok := highlightMap[field].([]any)
-	if !ok {
-		return nil
-	}
-	out := make([]string, 0, len(rawList))
-	for _, raw := range rawList {
-		if value, ok := raw.(string); ok {
-			out = append(out, value)
-		}
-	}
-	return out
 }
 
 func idValues(ids []ctype.ID) []string {

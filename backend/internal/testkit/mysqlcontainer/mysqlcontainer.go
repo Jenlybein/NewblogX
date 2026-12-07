@@ -60,7 +60,7 @@ var (
 //
 // 每个调用创建一个新库（test_<序号>_<测试名>），因此 t.Parallel() 的子测试
 // 互不可见，不会像共享库那样相互污染。
-func DSN(t *testing.T) string {
+func DSN(t testing.TB) string {
 	t.Helper()
 
 	if custom := os.Getenv("BLOGX_MYSQL_DSN"); custom != "" {
@@ -78,7 +78,7 @@ func DSN(t *testing.T) string {
 // DB 返回一个已连接、已建表（传入 models 时）的 gorm 实例。
 //
 // 连接在 t.Cleanup 时关闭。
-func DB(t *testing.T, models ...any) *gorm.DB {
+func DB(t testing.TB, models ...any) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(mysql.Open(DSN(t)), &gorm.Config{
@@ -123,7 +123,7 @@ func DB(t *testing.T, models ...any) *gorm.DB {
 // 并且 Store 的内容可以直接读出来检查（真 Redis 做不到这点）。
 //
 // 返回的 Cacher 可用于断言缓存里到底存了什么。
-func WithQueryCache(t *testing.T, db *gorm.DB) *MemCacher {
+func WithQueryCache(t testing.TB, db *gorm.DB) *MemCacher {
 	t.Helper()
 	cacher := NewMemCacher()
 	plugin := &caches.Caches{Conf: &caches.Config{Easer: true, Cacher: cacher}}
@@ -206,7 +206,7 @@ func Terminate(_ context.Context) {
 }
 
 // ensureAddr 保证容器已启动，返回 host:port。
-func ensureAddr(t *testing.T) string {
+func ensureAddr(t testing.TB) string {
 	t.Helper()
 
 	// 外部共享实例优先。
@@ -303,7 +303,7 @@ func buildDSN(host, schema string) string {
 // token 必须跨进程唯一。sync.Once 与 seq 都是**包级**的，而每个测试包是独立进程，
 // 共享实例（BLOGX_MYSQL_ADDR）下多个包会并行建库 —— 只用 seq 的话各包都从
 // test_1_ 开始，撞名后表现为"表已存在"或数据串台。
-func schemaName(t *testing.T) string {
+func schemaName(t testing.TB) string {
 	base := sanitize(t.Name())
 	name := fmt.Sprintf("test_%s_%d_%s", schemaToken(), seq.Add(1), base)
 	if len(name) > 60 {

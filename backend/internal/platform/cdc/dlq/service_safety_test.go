@@ -1,3 +1,5 @@
+//go:build integration
+
 package dlq_test
 
 import (
@@ -9,8 +11,8 @@ import (
 	"myblogx/internal/platform/cdc/deadletter"
 	"myblogx/internal/platform/cdc/dlq"
 	"myblogx/internal/platform/log/writer"
+	"myblogx/internal/testkit/mysqlcontainer"
 	"myblogx/internal/testkit/schema"
-	"myblogx/test/testutil"
 )
 
 type funcReplayer struct {
@@ -23,11 +25,11 @@ func (r funcReplayer) Replay(ctx context.Context, rec deadletter.Record) error {
 	return r.fn(ctx, rec)
 }
 
-// TestReplay_ConcurrentFailureCannotReopenResolved 对应 INV-OUTBOX-005：
+// TestReplay_ConcurrentFailureCannotReopenResolved 对应 INV-OUTBOX-005（真 MySQL）：
 // 两名操作员并发重投同一条 pending 死信，A 先成功 MarkResolved 后，
 // B 失败调用 BumpRetry 绝不得把 resolved 翻回 pending 或抹掉原始错误码。
 func TestReplay_ConcurrentFailureCannotReopenResolved(t *testing.T) {
-	db := testutil.SetupSQLite(t, &schema.DeadLetterRow{})
+	db := mysqlcontainer.DB(t, &schema.DeadLetterRow{})
 	id := seed(t, db, "outbox_relay", "outbox:100", deadletter.StatusPending)
 
 	var svcA, svcB *dlq.Service
@@ -62,10 +64,10 @@ func TestReplay_ConcurrentFailureCannotReopenResolved(t *testing.T) {
 	}
 }
 
-// TestReplay_SkippedAndUnsupportedDoNotInflateEmittedRetryCount 对应 INV-OUTBOX-002：
+// TestReplay_SkippedAndUnsupportedDoNotInflateEmittedRetryCount 对应 INV-OUTBOX-002（真 MySQL）：
 // skipped 与 unsupported 既不改库，回放审计日志也不应虚增 retry_count。
 func TestReplay_SkippedAndUnsupportedDoNotInflateEmittedRetryCount(t *testing.T) {
-	db := testutil.SetupSQLite(t, &schema.DeadLetterRow{})
+	db := mysqlcontainer.DB(t, &schema.DeadLetterRow{})
 	row := &schema.DeadLetterRow{
 		Stream:      "image_ref_river",
 		CdcJobID:    "img:retry-3",

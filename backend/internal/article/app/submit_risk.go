@@ -41,7 +41,7 @@ type riskVerdict struct {
 // 端口为 nil 时按"没有评分数据"处理，与审核列表的退化行为一致：
 // 不能因为没接模型就让整站投稿失败。扫描本身不调用 AI，只做一次评分记录读取，
 // 因此不违反"评分调用在事务之外"这条纪律。
-func (s *Service) scanSubmitRisk(ctx context.Context, articleID domain.ArticleID) (riskVerdict, error) {
+func (s *Service) scanSubmitRisk(ctx context.Context, articleID domain.ArticleID, content string) (riskVerdict, error) {
 	var facts *moderation.ScoreFacts
 	if !articleID.IsZero() && s.scores != nil {
 		got, err := s.scores.LatestScores(ctx, []domain.ArticleID{articleID})
@@ -50,7 +50,7 @@ func (s *Service) scanSubmitRisk(ctx context.Context, articleID domain.ArticleID
 			// 失败关闭，由调用方拒绝提交并归还配额。
 			return riskVerdict{}, apperr.Wrap(apperr.CodeArticleScoreUnavailable, err)
 		}
-		if score, ok := got[articleID]; ok {
+		if score, ok := got[articleID]; ok && score.MatchesContent(content) {
 			facts = &score
 		}
 	}

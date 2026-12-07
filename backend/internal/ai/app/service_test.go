@@ -148,6 +148,68 @@ func TestEnsureScoreIfMissingSkips(t *testing.T) {
 	})
 }
 
+// TestEnsureScoreIfMissingRescoresWhenContentHashChanged 验证 INV-PUB-009：
+// 同一版本正文重复触发时跳过模型调用；作者修改正文导致 content_hash 变化后必须重新评分并覆盖旧记录。
+func TestEnsureScoreIfMissingRescoresWhenContentHashChanged(t *testing.T) {
+	env := newEnv()
+	ctx := context.Background()
+
+	var calls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		score := 88
+		if n > 1 {
+			score = 32
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(scoreReply(score)))
+	}))
+	defer server.Close()
+	env.AI.Active.Fields["base_url"] = server.URL
+
+	art := env.Scores.Articles[100]
+	art.Published = true
+	art.Content = "高质量初版正文 v1：系统讲解了事务隔离级别、锁竞争与索引设计的工程实践与反例分析。"
+	env.Scores.Articles[100] = art
+
+	// 1. 首次评分：无记录，触发模型调用。
+	if err := env.Service.EnsureScoreIfMissing(ctx, 100); err != nil {
+		t.Fatalf("首次补评分失败: %v", err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("首次应调模型 1 次，实际 %d", got)
+	}
+	firstRec, err := env.Scores.Latest(ctx, 100)
+	if err != nil || firstRec == nil || firstRec.AITotalScore != 88 {
+		t.Fatalf("首次评分记录异常: rec=%+v err=%v", firstRec, err)
+	}
+
+	// 2. 正文未改再次触发：content_hash 一致，必须跳过模型调用。
+	if err := env.Service.EnsureScoreIfMissing(ctx, 100); err != nil {
+		t.Fatalf("同版本幂等补评分失败: %v", err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("正文未改时不应重评，实际调用 %d 次", got)
+	}
+
+	// 3. 作者把已发布高分文章改为低质灌水 v2：content_hash 不一致，必须触发重评并覆盖旧高分。
+	art.Content = "灌水改稿 v2：这里全部换成重复无意义的低质凑字数灌水内容，已彻底偏离原来的技术内容。"
+	env.Scores.Articles[100] = art
+	if err := env.Service.EnsureScoreIfMissing(ctx, 100); err != nil {
+		t.Fatalf("改稿后补评分失败: %v", err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 2 {
+		t.Fatalf("正文已修改必须触发重评（calls=2），实际 %d", got)
+	}
+	secondRec, err := env.Scores.Latest(ctx, 100)
+	if err != nil || secondRec == nil || secondRec.AITotalScore != 32 {
+		t.Fatalf("改稿后应写入新评分 32，实际 rec=%+v err=%v", secondRec, err)
+	}
+	if secondRec.ContentHash == firstRec.ContentHash {
+		t.Fatalf("改稿后 content_hash 应已更新，仍为 %q", secondRec.ContentHash)
+	}
+}
+
 // TestRescoreOverwritesStoredScore 钉住 #305：已评分的文章再评分时存储被覆盖，
 // 读者页与作者页读到的都是最新一次结果，而且库里仍然只有一行。
 func TestRescoreOverwritesStoredScore(t *testing.T) {

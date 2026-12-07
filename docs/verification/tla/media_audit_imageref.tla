@@ -50,11 +50,17 @@
 EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANTS
+    CbIds,                   \* Set of concurrent Qiniu callback IDs (PR: {1, 2}; nightly: {1, 2, 3})
+    CensorVerdicts,          \* Sync CensorNow verdicts (PR: {"pass", "block"}; nightly: {"pass", "review", "block"})
     UseStatusCAS,            \* BOOLEAN
     UseStrictestEarlyCache,  \* BOOLEAN
     UseDekkerRecheck         \* BOOLEAN
 
 ASSUME
+    /\ CbIds # {}
+    /\ 1 \in CbIds
+    /\ CensorVerdicts # {}
+    /\ CensorVerdicts \subseteq {"pass", "review", "block"}
     /\ UseStatusCAS \in BOOLEAN
     /\ UseStrictestEarlyCache \in BOOLEAN
     /\ UseDekkerRecheck \in BOOLEAN
@@ -118,8 +124,8 @@ ASSUME
         /\ ((ae /\ ge) => (ResolveUploadURLNonEmpty(ae, ge, s) <=> (s = "pass")))
         /\ (s \in {"block", "deleted", "orphaned", "unknown"} => ~ResolveUploadURLNonEmpty(ae, ge, s))
 
-\* Representative concurrent Qiniu callbacks (id 1 sends "block", id 2 sends "pass" or "review").
-CbIds == {1, 2}
+\* Concurrent Qiniu callback IDs are supplied via CONSTANT CbIds
+\* (PR: {1, 2}; nightly: {1, 2, 3}).
 
 VARIABLES
     \* ---- Upload & 7-state audit phase ----
@@ -311,7 +317,7 @@ PersistConsumePending ==
 PersistCensorStart(v) ==
     /\ persistPc = "consumed"
     /\ persistLocal = "pending"
-    /\ v \in {"pass", "block"}
+    /\ v \in CensorVerdicts
     /\ persistPc' = "censoring"
     /\ censorVerdict' = v
     /\ UNCHANGED <<imgExists, imgStatus, everBlocked, maxAutoRank, manualApproved, autoDowngraded,
@@ -358,9 +364,12 @@ PersistFinalizeWithoutCensor ==
 \* ---- 2. Async Qiniu Audit Callbacks (2 concurrent arrivals) ----
 
 \* Canonical verdict assignment keeps state space minimal while covering all strictness pairs:
-\*   callback 1 carries "block" (strictest), callback 2 carries "pass" or "review".
+\*   callback 1 carries "block" (strictest), callback 2 carries "pass" or "review",
+\*   and any extra nightly callback IDs (e.g. 3) cover the full verdict lattice.
 AllowedCbVerdicts(c) ==
-    IF c = 1 THEN {"block"} ELSE {"pass", "review"}
+    IF c = 1 THEN {"block"}
+    ELSE IF c = 2 THEN {"pass", "review"}
+    ELSE Verdicts
 
 \* Step 1: FindByObjectKey in HandleAuditCallback (service.go:533).
 CbLookup(c, v) ==
@@ -651,7 +660,7 @@ Terminating ==
 Next ==
     \/ PersistCreate
     \/ PersistConsumePending
-    \/ \E v \in {"pass", "block"} : PersistCensorStart(v)
+    \/ \E v \in CensorVerdicts : PersistCensorStart(v)
     \/ PersistCensorApply
     \/ PersistFinalizeWithoutCensor
     \/ \E c \in CbIds : \E v \in AllowedCbVerdicts(c) : CbLookup(c, v)

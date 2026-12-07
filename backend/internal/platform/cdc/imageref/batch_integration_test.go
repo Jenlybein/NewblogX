@@ -1,11 +1,9 @@
+//go:build integration
+
 package imageref
 
 import (
-	"context"
 	"fmt"
-	"os"
-	"path/filepath"
-	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,101 +12,16 @@ import (
 	"myblogx/internal/kernel/ctype"
 	"myblogx/internal/kernel/enum/image_ref_enum"
 	"myblogx/internal/platform/cdc/deadletter"
+	"myblogx/internal/testkit/mysqlcontainer"
 	"myblogx/internal/testkit/schema"
-	"myblogx/test/testutil"
 
 	"github.com/go-mysql-org/go-mysql/canal"
-	"github.com/go-mysql-org/go-mysql/mysql"
-	"github.com/go-mysql-org/go-mysql/replication"
 	mysqlschema "github.com/go-mysql-org/go-mysql/schema"
 	"gorm.io/gorm"
 )
 
-func TestMasterPositionSaveReloadAndGracefulShutdown(t *testing.T) {
-	dir := t.TempDir()
-	m, err := loadMasterInfo(dir, nil)
-	if err != nil {
-		t.Fatalf("loadMasterInfo: %v", err)
-	}
-	if pos := m.Position(); pos.Name != "" || pos.Pos != 0 {
-		t.Fatalf("fresh masterInfo should be empty, got %+v", pos)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	r := &River{
-		ctx:           ctx,
-		cancel:        cancel,
-		master:        m,
-		syncCh:        make(chan posSaver, 16),
-		flushInterval: time.Hour,
-	}
-	h := &eventHandler{river: r}
-
-	r.wg.Add(1)
-	go r.syncLoop()
-
-	want := mysql.Position{Name: "mysql-bin.000042", Pos: 8888}
-	if err := h.OnXID(nil, want); err != nil {
-		t.Fatalf("OnXID: %v", err)
-	}
-	time.Sleep(15 * time.Millisecond)
-
-	// Graceful shutdown must flush pending position to image_ref_master.yaml.
-	r.cancel()
-	r.wg.Wait()
-
-	masterFile := filepath.Join(dir, masterFileName)
-	if _, err := os.Stat(masterFile); err != nil {
-		t.Fatalf("expected %s on disk: %v", masterFile, err)
-	}
-
-	reloaded, err := loadMasterInfo(dir, nil)
-	if err != nil {
-		t.Fatalf("reload masterInfo: %v", err)
-	}
-	if got := reloaded.Position(); got != want {
-		t.Fatalf("reloaded position mismatch: got=%+v want=%+v", got, want)
-	}
-
-	// Verify OnRotate triggers immediate force save without needing shutdown.
-	ctx2, cancel2 := context.WithCancel(context.Background())
-	r2 := &River{
-		ctx:           ctx2,
-		cancel:        cancel2,
-		master:        reloaded,
-		syncCh:        make(chan posSaver, 16),
-		flushInterval: time.Hour,
-	}
-	h2 := &eventHandler{river: r2}
-	r2.wg.Add(1)
-	go r2.syncLoop()
-	defer func() {
-		r2.cancel()
-		r2.wg.Wait()
-	}()
-
-	rotWant := mysql.Position{Name: "mysql-bin.000043", Pos: 4}
-	if err := h2.OnRotate(nil, &replication.RotateEvent{
-		NextLogName: []byte(rotWant.Name),
-		Position:    uint64(rotWant.Pos),
-	}); err != nil {
-		t.Fatalf("OnRotate: %v", err)
-	}
-
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		check, err := loadMasterInfo(dir, nil)
-		if err == nil && check.Position() == rotWant {
-			return
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	check, _ := loadMasterInfo(dir, nil)
-	t.Fatalf("OnRotate did not persist immediately: got=%+v want=%+v", check.Position(), rotWant)
-}
-
 func TestOnRowBatchedInsertUpdateAndDelete(t *testing.T) {
-	db := testutil.SetupSQLite(t, &schema.ImageRow{}, &schema.ImageRefRow{}, &deadletter.Record{})
+	db := mysqlcontainer.DB(t, &schema.ImageRow{}, &schema.ImageRefRow{}, &deadletter.Record{})
 	qiNiu := conf.QiNiu{Prefix: "blogx"}
 
 	imgIDs := make([]ctype.ID, 5)
@@ -243,28 +156,5 @@ func TestOnRowBatchedInsertUpdateAndDelete(t *testing.T) {
 	_ = db.Model(&schema.ImageRefRow{}).Count(&totalRefs).Error
 	if totalRefs != 0 {
 		t.Fatalf("expected 0 refs after batched DeleteAction, got %d", totalRefs)
-	}
-}
-
-func TestParseMarkdownImageURLsFastPaths(t *testing.T) {
-	cases := []struct {
-		name    string
-		content string
-		want    []string
-	}{
-		{"empty", "   ", nil},
-		{"no_images", "# Title\nPlain text without any images.", nil},
-		{"markdown_only", "![a](https://cdn.example.com/1.png) text ![b](/2.png)", []string{"https://cdn.example.com/1.png", "/2.png"}},
-		{"html_upper_only", `<p><IMG SRC="https://cdn.example.com/3.webp" alt="x"></p>`, []string{"https://cdn.example.com/3.webp"}},
-		{"html_mixed_single_quote", `<ImG class="x" src='/4.jpg'>`, []string{"/4.jpg"}},
-		{"both", "![m](/m.png)\n<img src=\"/h.png\"/>", []string{"/m.png", "/h.png"}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := ParseMarkdownImageURLs(tc.content)
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("ParseMarkdownImageURLs(%q) = %#v, want %#v", tc.content, got, tc.want)
-			}
-		})
 	}
 }

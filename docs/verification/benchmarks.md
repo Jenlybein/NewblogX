@@ -150,7 +150,17 @@
 
 ## 赛道 2：生产镜像构建与部署（T17 / #577）
 
-_待 T17 落地后补充构建耗时、镜像体积与 3.6G 主机内存峰值对比。_
+- **已交付方案（[ADR-0041](../adr/0041-ci-prebuilt-production-images-via-oci-registry.md)）**：
+  - 新增 [`.github/workflows/publish-images.yml`](../../.github/workflows/publish-images.yml)，在 `main` 合并时按服务路径过滤（`blogx-server` 监听 `backend/**`、`skills/**`、`deploy/docker/api/**`；`blogx-web` 与 `blogx-admin` 各自目录叠加 `backend/docs/swagger.json`）或经 `workflow_dispatch` 手动勾选构建 `linux/amd64` 生产镜像（启用 Buildx GHA 层缓存、关闭 `provenance` attestation、固定 `concurrency.cancel-in-progress: false`），同时推送不可变回滚标签 `sha-<7位>` 与滚动标签 `production`。
+  - 镜像仓库完全参数化（零硬编码云厂商域名），通过 4 个必填 GitHub Repository Secrets（`BLOGX_REGISTRY_HOST` / `BLOGX_REGISTRY_NAMESPACE` / `BLOGX_REGISTRY_USERNAME` / `BLOGX_REGISTRY_PASSWORD`）接入腾讯云 TCR / 阿里云 ACR 等标准 OCI 仓库，缺任一项或 host 含非法前缀时 fail-closed 非零退出。
+  - 保留三份 `deploy/docker/{api,web,admin}/Dockerfile` 与生产 compose `build:` 块作为离线兜底，并同步更新 `AGENTS.md`、`README.md` 与 `deploy/compose/production/env.example` 的 pull-only 上线/回滚流程。
+- **离线自动化验收**：`node --test scripts/deploy-config/publish-images.test.mjs`（11/11 全绿，覆盖 Secret 校验失败关闭、服务路径探测、双标签与平台/attestation/并发契约）。
+- **远端构建实测（合入 `main` 且配置 4 项 OCI Secrets 后自动触发回填）**：
+
+| 指标 | 优化前（3.6G 生产机本机构建） | 优化后（CI 预构建 + 生产机 `pull`） | 状态 |
+| --- | --- | --- | --- |
+| 生产机编译内存峰值与 OOM 风险 | 并行触发换页失联 ~40min（`#302`）；单独编 `blogx_web` 仍触发整机 OOM 重启（2026-11-27），被迫停 ES/ClickHouse | 生产机仅执行 `docker compose pull` + `down` + `up -d` + `-db`，**零 Go/Nuxt 本机编译内存峰值** | workflow 与运维契约已交付；live 推送耗时与镜像体积待合入 `main` 并配置 4 项 OCI Secrets 后回填 |
+| CI 镜像构建耗时 / 推送体积（`blogx-server` / `blogx-web` / `blogx-admin`） | — | _TBD（合入 `main` 且配置 OCI Secrets 后首次 run 回填）_ | 复现命令：`gh run view <run-id> --repo Jenlybein/NewblogX` |
 
 ## 赛道 3：后端核心 HTTP 读路径与纯计算热点（T18 / #578）
 
@@ -211,22 +221,22 @@ _待 T17 落地后补充构建耗时、镜像体积与 3.6G 主机内存峰值�
 
 | 表名 | 索引名 | 列定义 | 服务的读/扫描热点 |
 | --- | --- | --- | --- |
-| `article_models` | `idx_article_public_created` | `(publish_status, visibility_status, deleted_at, created_at DESC, id DESC)` | 公开列表/归档与 Sitemap 排序扫描 |
-| `article_models` | `idx_article_author_created` | `(author_id, deleted_at, created_at DESC, id DESC)` | 作者文章列表与主页按时间排序 |
-| `article_models` | `idx_article_author_views` | `(author_id, deleted_at, view_count DESC, id DESC)` | 作者热门文章排行 |
-| `article_models` | `idx_article_status_updated` | `(publish_status, deleted_at, updated_at)` | 已发布文章增量同步与状态巡检 |
-| `outbox_event_models` | `idx_outbox_status_available` | `(status, available_at, id)` | Outbox Relay 轮询待投递事件 |
-| `outbox_event_models` | `idx_outbox_status_updated` | `(status, updated_at, id)` | Outbox 过期/完成事件清理 |
-| `comment_models` | `idx_comment_article_root_del_status_created` | `(article_id, root_id, deleted_at, status, created_at, id)` | 一级评论与二级回复分页（消除 filesort） |
-| `article_ai_score_record_models` | `idx_ai_score_article_created` | `(article_id, created_at DESC, id DESC)` | 按文章查最新 AI 质量评分记录 |
-| `article_review_task_models` | `idx_review_task_status_created` | `(status, deleted_at, created_at DESC, id DESC)` | 后台待审队列分页排序 |
-| `article_review_task_models` | `idx_review_task_article_status` | `(article_id, status, deleted_at, id)` | 按文章定位活跃人工审核任务 |
-| `article_message_models` | `idx_msg_receiver_read_ts` | `(receiver_id, is_read, deleted_at, created_at DESC, id DESC)` | 站内未读/已读通知分页 |
-| `user_article_favor_models` | `idx_favor_user_folder_created` | `(user_id, favor_id, deleted_at, created_at DESC, id DESC)` | 用户收藏夹内文章分页 |
-| `user_article_view_history_models` | `idx_view_history_user_updated` | `(user_id, deleted_at, updated_at DESC, id DESC)` | 用户浏览历史按最近访问分页 |
-| `user_global_notif_models` | `idx_user_global_notif_user_flags` | `(user_id, deleted_at, is_delete, is_read, notif_id)` | 用户全局公告未读计数与列表 |
-| `image_models` | `idx_image_models_url` | `(url(255))` | `imagedisplay` / `media` 按 URL 批量查可见性与 ID（消除全表扫） |
-| `image_models` | `idx_image_models_status_created` | `(status, deleted_at, created_at DESC, id DESC)` | 后台图片审核与状态筛选列表 |
+| `article_models` | `idx_article_public_created` | ``(`publish_status`,`visibility_status`,`deleted_at`,`created_at` DESC,`id` DESC)`` | 公开列表/归档与 Sitemap 排序扫描 |
+| `article_models` | `idx_article_author_created` | ``(`author_id`,`deleted_at`,`created_at` DESC,`id` DESC)`` | 作者文章列表与主页按时间排序 |
+| `article_models` | `idx_article_author_views` | ``(`author_id`,`deleted_at`,`view_count` DESC,`id` DESC)`` | 作者热门文章排行 |
+| `article_models` | `idx_article_status_updated` | ``(`publish_status`,`deleted_at`,`updated_at`)`` | 已发布文章增量同步与状态巡检 |
+| `outbox_event_models` | `idx_outbox_status_available_id` | ``(`status`,`available_at`,`id`)`` | Outbox Relay 轮询待投递事件 |
+| `outbox_event_models` | `idx_outbox_status_updated_id` | ``(`status`,`updated_at`,`id`)`` | Outbox 过期/完成事件清理 |
+| `comment_models` | `idx_comment_article_root_del_status_created` | ``(`article_id`,`root_id`,`deleted_at`,`status`,`created_at`,`id`)`` | 一级评论与二级回复分页（消除 filesort） |
+| `article_ai_score_record_models` | `idx_ai_score_article_created` | ``(`article_id`,`created_at` DESC,`id` DESC)`` | 按文章查最新 AI 质量评分记录 |
+| `article_review_task_models` | `idx_review_task_status_del_created` | ``(`status`,`deleted_at`,`created_at`,`id`)`` | 后台待审队列分页排序 |
+| `article_review_task_models` | `idx_review_task_article_status_del` | ``(`article_id`,`status`,`deleted_at`)`` | 按文章定位活跃人工审核任务 |
+| `article_message_models` | `idx_msg_receiver_read_ts` | ``(`receiver_id`,`is_read`,`deleted_at`,`created_at` DESC,`id` DESC)`` | 站内未读/已读通知分页 |
+| `user_article_favor_models` | `idx_favor_folder_del_created` | ``(`favor_id`,`deleted_at`,`created_at` DESC,`id` DESC)`` | 用户收藏夹内文章分页 |
+| `user_article_view_history_models` | `idx_history_user_del_updated` | ``(`user_id`,`deleted_at`,`updated_at` DESC,`id` DESC)`` | 用户浏览历史按最近访问分页 |
+| `user_global_notif_models` | `idx_user_global_notif_user` | ``(`user_id`,`msg_id`)`` | 用户全局公告未读计数与列表 |
+| `image_models` | `idx_image_status_del_created` | ``(`status`,`deleted_at`,`created_at` DESC)`` | 后台图片审核与状态筛选列表 |
+| `image_models` | `idx_image_models_url` | ``(`url`(255))`` | `imagedisplay` / `media` 按 URL 批量查可见性与 ID（消除全表扫） |
 
 ### 3.5 本地 Docker 真依赖固定种子压测复现指引
 
@@ -342,7 +352,7 @@ node scripts/perf/backend-load.mjs --base http://127.0.0.1 --seed 560 --concurre
   - [x] SSR 白名单维持 `/` 与 `/article/**`（`/articles` 服务端 301 → `/search`，其余 SPA，`rendering-boundary.test.ts` 全绿）；
   - [x] 匿名 SSR 输出零用户私有态（注入 `is_digg / is_favor / relation` 后 HTML 与 `__NUXT_DATA__` 检出均为 **0**，`ssr-anonymity.test.ts` 与 `reader-private-state.test.ts` 全绿）；
   - [x] 分享卡片 `og:title` / `og:description` / `og:type=article` / `canonical` / JSON-LD 完整服务端输出；
-  - [x] 预加载 4 份 woff2 与文章页首屏字体 **93,108 B < 100 KB**，零 CJK Webfont（`fonts.test.ts` 29/29 全绿）；
+  - [ ] 首页冷态字体总量 `< 100 KB` 预算（未完全达标）：预加载 4 份 woff2 与 `/article/**` 文章页为 **93,108 B < 100 KB**（PASS，零 CJK Webfont，`fonts.test.ts` 29/29 全绿），但首页 `/` 叠加存量品牌字标 `playfair-display-latin-700-italic.woff2`（23,196 B）后为 **116,304 B**；为不弱化 `fonts.test.ts` 与 ADR-0016 现行约束，计入下表「提议 A」待独立决策；
   - [x] 手工 `refresh()` / `refreshCurrentPage()` 仍真发请求，`reportArticleWrite` 权威回填与 30s SWR 主动失效不变；
   - [x] Nitro 钩子匿名 SSR 缓存保持 30s TTL、500 上限、`pathname + search` 键与 `x-ssr-cache: HIT/MISS`（`ssr-anonymous-cache.test.ts` 18/18 全绿），无 CDN / ISR / per-user 键。
 - **需修订 ADR-0016 边界的高收益候选提案（本票不擅自突破）**：
@@ -373,7 +383,8 @@ node scripts/perf/backend-load.mjs --base http://127.0.0.1 --seed 560 --concurre
   - **日志硬约束（`docs/architecture/overview.md` §六 C1–C4 / D8）**：字段保持封闭、禁 `any`（`archcheck R9` = 0 违规）；请求路径零 `json.Marshal` / 零落盘 / 零雪花 ID；`AICallEvent` 在 `MarshalJSON` 与 `AppendJSON` 双路径均严格省略 `ip` 键；断库时不可丢类别仍原子落 WAL（`.tmp` → `fsync` → `rename`），仅在整组 `WriteBatch` 成功后按序删除；`internal/platform/log` 单测覆盖率提升至 **94.9%**（满足 D8 ≥ 90%）。
   - **CDC 与 Outbox 不变量（Stage 1 T4：`outbox_dlq.tla` / `media_audit_imageref.tla`）**：完整保留 `outboxrelay` 的 `(attempts, status, available_at/updated_at)` CAS 领取、`markDone/markFailed/markScheduled` 租约围栏、原子 `reapExhausted`（`dead` + `cdc_dead_letter` 同事务）、`*RescheduleError` 短路后续订阅者与 `SkipEventNames` 隔离；完整保留 `imageref` 对软删文章立即硬删账本行与批量失败逐行回退重试 + DLQ 的语义。
 - **物理下限与本机 Docker 状态说明**：
-  - **本会话中本机 Docker Desktop 守护进程未启动**，因此本节实测数据由 Go `testing.B` 微基准（含真实本地磁盘 `fsync` WAL 读写、SQLite 内存库 SQL 次数计数及 `httptest` mock ES 请求计数）现场采集；在真实 MySQL/ES/ClickHouse 容器链路中，WAL `fsync`（单批 ~1.5ms）与外部网络往返仍为不可压缩的物理下限，而减少 98%–100% 冗余 SQL/ES/ClickHouse 批次往返在真实网络 RTT 下收益将更显著。
+  - **本会话中本机 Docker Desktop 守护进程未启动**；遵守硬约束 **D6（不以 SQLite 冒充 MySQL）**，所有新增 CDC 数据库契约/状态机/并发测试与 DB 基准（`imageref_bench_integration_test.go`、`relay_bench_test.go`、`river_bench_integration_test.go`、`dlq_state_machine_prop_test.go`、`relay_safety_test.go`、`batch_integration_test.go`、`river_sync_integration_test.go`）均以 `//go:build integration` + `mysqlcontainer.DB` 在 CI 真 MySQL 分片执行。下表 §5.2 与 §5.3 纯计算/无 DB 项可本机直接复现；§5.3 含 SQL 往返计数的历史对比行采自 D6 迁移前的内存库计数，启动本地 Docker 或在 CI `integration` 环境可通过 `go test -tags integration -run='^$' -bench='.' -benchmem -count=5 ./internal/platform/cdc/...` 在真 MySQL 上复现采集。
+  - 在真实 MySQL/ES/ClickHouse 容器链路中，WAL `fsync`（单批 ~1.5ms）与外部网络往返仍为不可压缩的物理下限，而减少 98%–100% 冗余 SQL/ES/ClickHouse 批次往返在真实网络 RTT 下收益将更显著。
   - 待本地 Docker 启动 `deploy/compose/local` 后，可直接执行 `go test -tags integration -race -count=1 ./internal/platform/log/... ./internal/platform/cdc/...` 验收真 MySQL/ClickHouse 集成链路。
 
 ### 5.2 有界异步日志管道优化前后实测（`-count=5` 中位数）
@@ -409,7 +420,7 @@ node scripts/perf/backend-load.mjs --base http://127.0.0.1 --seed 560 --concurre
 | `cdc/outboxrelay` / `BenchmarkRelayDispatch_SingleEvent` | 145,755 | 146,078 | 1.00× *(持平)* | SQL：3 → 3/op | 28,821 → 28,774<br>397 → 395 | CDC 单条直投保留完整 `Take` → CAS `claim` → 租约围栏 `markDone`；订阅者读路径写时复制零分配 |
 | `cdc/outboxrelay` / `BenchmarkRelayDispatch_AlreadyDone` | 79,098 | **26,378** | **3.00×** | SQL：**2 → 1/op (-50.0%)** | 18,484 → **6,938** (-62.5%)<br>275 → **127** (-53.8%) | `done`/`dead` 终态行短路跳过无效条件 `UPDATE` |
 | `cdc/outboxrelay` / `BenchmarkRelayDispatch_SkippedEvent` | 84,139 | **23,009** | **3.66×** | SQL：**2 → 1/op (-50.0%)** | 19,093 → **6,939** (-63.7%)<br>290 → **127** (-56.2%) | `SkipEventNames` O(1) 集合命中后短路跳过无效条件 `UPDATE` |
-| `cdc/outboxrelay` / `BenchmarkRelaySweepAndDispatch_50Events` | 8,583,782 | **6,413,779** | **1.34×** | SQL：**151 → 104/op (-31.1%)** | 1,524,992 → **1,292,232** (-15.3%)<br>21,102 → **15,939** (-24.5%) | `Sweep`/`reapExhausted` 拆分 `OR` 命中 T18 复合索引 `idx_outbox_status_available`/`idx_outbox_status_updated`；`Sweep` 预取小载荷行（≤8KiB）入队使 worker 跳过 `Take`（3→2 RTT），`purge` 复用 ID 切片 |
+| `cdc/outboxrelay` / `BenchmarkRelaySweepAndDispatch_50Events` | 8,583,782 | **6,413,779** | **1.34×** | SQL：**151 → 104/op (-31.1%)** | 1,524,992 → **1,292,232** (-15.3%)<br>21,102 → **15,939** (-24.5%) | `Sweep`/`reapExhausted` 拆分 `OR` 命中 T18 复合索引 `idx_outbox_status_available_id`/`idx_outbox_status_updated_id`；`Sweep` 预取小载荷行（≤8KiB）入队使 worker 跳过 `Take`（3→2 RTT），`purge` 复用 ID 切片 |
 
 ### 5.4 3.6G 单机内存预算与并发边界核查
 

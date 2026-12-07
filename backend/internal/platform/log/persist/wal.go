@@ -22,9 +22,6 @@ const (
 	// 又把单批常驻内存严格控制在 4MiB 内（适配 3.6G 单机预算）。
 	maxReplayLines = 2000
 	maxReplayBytes = 4 << 20
-
-	// maxRetainedWALBufBytes 限制 WALSink 复用拼接缓冲的常驻容量上限。
-	maxRetainedWALBufBytes = 512 << 10
 )
 
 // WALSink 给一个主出口加"本地 WAL 兜底"。
@@ -100,36 +97,24 @@ func (s *WALSink) appendBatch(lines [][]byte) error {
 	finalPath := filepath.Join(s.dir, finalName)
 	tmpPath := finalPath + ".tmp"
 
-	total := 0
-	for _, line := range lines {
-		total += len(line) + 1
-	}
-
-	buf := s.buf[:0]
-	if cap(buf) < total {
-		buf = make([]byte, 0, total)
-	}
-	for _, line := range lines {
-		buf = append(buf, line...)
-		buf = append(buf, '\n')
-	}
+	buf := platformlog.AppendJSONLines(s.buf, lines)
 
 	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
 	if err != nil && os.IsNotExist(err) {
 		// 目录在进程运行期间被外部清理时自动重建并重试一次。
 		if mkErr := os.MkdirAll(s.dir, 0o755); mkErr != nil {
-			s.retainBuf(buf)
+			s.buf = platformlog.RetainLineBuf(buf)
 			return fmt.Errorf("log/persist: 创建 WAL 目录失败: %w", mkErr)
 		}
 		f, err = os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
 	}
 	if err != nil {
-		s.retainBuf(buf)
+		s.buf = platformlog.RetainLineBuf(buf)
 		return fmt.Errorf("log/persist: 创建 WAL 临时文件失败: %w", err)
 	}
 
 	_, writeErr := f.Write(buf)
-	s.retainBuf(buf)
+	s.buf = platformlog.RetainLineBuf(buf)
 	if writeErr != nil {
 		_ = f.Close()
 		_ = os.Remove(tmpPath)
@@ -151,14 +136,6 @@ func (s *WALSink) appendBatch(lines [][]byte) error {
 		return fmt.Errorf("log/persist: 发布 WAL 失败: %w", err)
 	}
 	return nil
-}
-
-func (s *WALSink) retainBuf(buf []byte) {
-	if cap(buf) > maxRetainedWALBufBytes {
-		s.buf = nil
-		return
-	}
-	s.buf = buf[:0]
 }
 
 // Close 标记关闭（不再接收新批次）。未重放完的 WAL 文件保留在磁盘上，

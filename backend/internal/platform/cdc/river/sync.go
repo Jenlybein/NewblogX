@@ -46,6 +46,9 @@ type eventHandler struct {
 }
 
 func (h *eventHandler) enqueuePos(saver posSaver) error {
+	if saver.pos.Name == "" && saver.pos.Pos == 0 {
+		return nil
+	}
 	select {
 	case h.r.syncCh <- saver:
 	case <-h.r.ctx.Done():
@@ -123,9 +126,9 @@ func (h *eventHandler) OnGTID(header *replication.EventHeader, gtidEvent mysql.B
 	return nil
 }
 
-// OnPosSynced 处理位置同步事件（位点由 OnXID/OnDDL 负责，这里不需要）
+// OnPosSynced 处理位置同步事件（含冷启动 mysqldump 完成后的初始位点）
 func (h *eventHandler) OnPosSynced(header *replication.EventHeader, pos mysql.Position, set mysql.GTIDSet, force bool) error {
-	return nil
+	return h.enqueuePos(posSaver{pos: pos, force: force})
 }
 
 // OnRowsQueryEvent 处理行查询事件（当前未使用）
@@ -164,18 +167,12 @@ func (r *River) syncLoop() {
 		hasPending    bool
 	)
 
-	save := func(pos mysql.Position, force bool) bool {
+	save := func(pos mysql.Position) bool {
 		if r.master == nil {
 			hasPending = false
 			return true
 		}
-		var err error
-		if force {
-			err = r.master.SaveForce(pos)
-		} else {
-			err = r.master.Save(pos)
-		}
-		if err != nil {
+		if err := r.master.SaveForce(pos); err != nil {
 			if r.log != nil {
 				r.log.Errorf("保存同步位点失败，停止同步: 位点=%s 错误=%v", pos, err)
 			}
@@ -193,18 +190,14 @@ func (r *River) syncLoop() {
 		select {
 		case v := <-r.syncCh:
 			pending, hasPending = v.pos, true
-			if v.force {
-				if !save(pending, true) {
-					return
-				}
-			} else if time.Since(lastSavedTime) >= interval {
-				if !save(pending, true) {
+			if v.force || time.Since(lastSavedTime) >= interval {
+				if !save(pending) {
 					return
 				}
 			}
 		case <-ticker.C:
 			if hasPending {
-				if !save(pending, true) {
+				if !save(pending) {
 					return
 				}
 			}

@@ -57,6 +57,7 @@ func (s articleModerationScores) LatestScores(ctx context.Context, articleIDs []
 			TotalScore:     record.TotalScore,
 			DimensionsJSON: record.DimensionsJSON,
 			ContentLength:  record.ContentLength,
+			ContentHash:    record.ContentHash,
 		}
 	}
 	return out, nil

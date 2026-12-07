@@ -619,6 +619,15 @@ func (r *ReviewRepo) ListPendingByArticle(_ context.Context, articleID domain.Ar
 	return out, nil
 }
 
+// ListPendingByArticleForUpdate 内存替身中委托给 ListPendingByArticle，同时记录加锁读调用计数。
+func (r *ReviewRepo) ListPendingByArticleForUpdate(ctx context.Context, articleID domain.ArticleID) ([]*review.Task, error) {
+	r.count.inc("ListPendingByArticleForUpdate")
+	if err := r.fault.take("ListPendingByArticleForUpdate"); err != nil {
+		return nil, err
+	}
+	return r.ListPendingByArticle(ctx, articleID)
+}
+
 // LatestRejectedByArticle 取某文章最近一条已拒绝的审核任务；不存在返回 (nil, nil)。
 func (r *ReviewRepo) LatestRejectedByArticle(_ context.Context, articleID domain.ArticleID) (*review.Task, error) {
 	r.count.inc("LatestRejectedByArticle")

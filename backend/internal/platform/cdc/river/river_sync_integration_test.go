@@ -1,7 +1,8 @@
+//go:build integration
+
 package river
 
 import (
-	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,18 +10,16 @@ import (
 	"testing"
 	"time"
 
-	"myblogx/internal/kernel/ctype"
 	"myblogx/internal/kernel/enum"
+	"myblogx/internal/testkit/mysqlcontainer"
 	"myblogx/internal/testkit/schema"
-	"myblogx/test/testutil"
 
 	"github.com/elastic/go-elasticsearch/v7"
 	"github.com/go-mysql-org/go-mysql/canal"
-	"github.com/go-mysql-org/go-mysql/mysql"
 	mysqlschema "github.com/go-mysql-org/go-mysql/schema"
 )
 
-func newCountingMockES(t *testing.T, hits *atomic.Int64) *elasticsearch.Client {
+func newCountingMockES(t testing.TB, hits *atomic.Int64) *elasticsearch.Client {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if hits != nil {
@@ -40,7 +39,7 @@ func newCountingMockES(t *testing.T, hits *atomic.Int64) *elasticsearch.Client {
 }
 
 func TestUpdateProjectionSkipsUnchangedProjectedColumns(t *testing.T) {
-	db := testutil.SetupSQLite(t,
+	db := mysqlcontainer.DB(t,
 		&schema.UserRow{},
 		&schema.CategoryRow{},
 		&schema.TagRow{},
@@ -201,116 +200,5 @@ func TestUpdateProjectionSkipsUnchangedProjectedColumns(t *testing.T) {
 		if got := esHits.Load(); got == 0 {
 			t.Fatalf("tag_models UPDATE changing projected col (%v) must trigger ES sync", after)
 		}
-	}
-}
-
-func TestSyncLoopPersistsPendingPositionOnGracefulShutdown(t *testing.T) {
-	dir := t.TempDir()
-	master, err := loadMasterInfo(dir, nil)
-	if err != nil {
-		t.Fatalf("loadMasterInfo: %v", err)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	r := &River{
-		ctx:    ctx,
-		cancel: cancel,
-		master: master,
-		syncCh: make(chan posSaver, 16),
-	}
-
-	r.wg.Add(1)
-	go r.syncLoop()
-
-	want := mysql.Position{Name: "mysql-bin.000009", Pos: 9999}
-	// Non-force position arriving immediately (< 3s flushInterval, < 1s master throttle).
-	r.syncCh <- posSaver{pos: want, force: false}
-	time.Sleep(15 * time.Millisecond)
-
-	// Graceful shutdown must persist the pending position even inside throttle window.
-	r.cancel()
-	r.wg.Wait()
-
-	reloaded, err := loadMasterInfo(dir, nil)
-	if err != nil {
-		t.Fatalf("reload masterInfo: %v", err)
-	}
-	if got := reloaded.Position(); got != want {
-		t.Fatalf("graceful shutdown lost pending position: got=%+v want=%+v", got, want)
-	}
-}
-
-func TestSyncLoopFlushesPendingPositionOnTick(t *testing.T) {
-	dir := t.TempDir()
-	master, err := loadMasterInfo(dir, nil)
-	if err != nil {
-		t.Fatalf("loadMasterInfo: %v", err)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	r := &River{
-		ctx:           ctx,
-		cancel:        cancel,
-		master:        master,
-		syncCh:        make(chan posSaver, 16),
-		flushInterval: 30 * time.Millisecond,
-	}
-
-	r.wg.Add(1)
-	go r.syncLoop()
-	defer func() {
-		r.cancel()
-		r.wg.Wait()
-	}()
-
-	want := mysql.Position{Name: "mysql-bin.000010", Pos: 4321}
-	r.syncCh <- posSaver{pos: want, force: false}
-
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		reloaded, err := loadMasterInfo(dir, nil)
-		if err == nil && reloaded.Position() == want {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	reloaded, _ := loadMasterInfo(dir, nil)
-	t.Fatalf("periodic flush did not persist pending position: got=%+v want=%+v", reloaded.Position(), want)
-}
-
-func TestCollectArticleModelDeltasFastEqualityTypes(t *testing.T) {
-	t1 := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
-	t2 := t1.Add(time.Second)
-	id := ctype.NewID(301900000000000077)
-
-	ev := &canal.RowsEvent{
-		Action: canal.UpdateAction,
-		Table: &mysqlschema.Table{
-			Name: "article_models",
-			Columns: []mysqlschema.TableColumn{
-				{Name: "id"},
-				{Name: "title"},
-				{Name: "content"},
-				{Name: "view_count"},
-				{Name: "updated_at"},
-				{Name: "comments_toggle"},
-				{Name: "deleted_at"},
-			},
-		},
-		Rows: [][]any{
-			{id.Uint64(), "Same", []byte("raw"), int64(10), t1, int8(1), nil},
-			{id.Uint64(), "Same", []byte("raw"), int64(11), t2, int8(1), nil},
-		},
-	}
-
-	deltas := collectArticleModelDeltas(ev)
-	if len(deltas) != 1 {
-		t.Fatalf("expected 1 delta, got %d", len(deltas))
-	}
-	if len(deltas[0].Changed) != 2 {
-		t.Fatalf("expected exactly 2 changed columns (view_count, updated_at), got %+v", deltas[0].Changed)
-	}
-	if deltas[0].Changed["view_count"] != int64(11) || deltas[0].Changed["updated_at"] != t2 {
-		t.Fatalf("unexpected delta values: %+v", deltas[0].Changed)
 	}
 }

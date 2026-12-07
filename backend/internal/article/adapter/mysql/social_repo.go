@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"myblogx/internal/article/domain"
 	"myblogx/internal/article/domain/favorite"
@@ -797,8 +798,21 @@ func (r *ReviewRepo) Find(ctx context.Context, id uint64) (*review.Task, error) 
 
 // ListPendingByArticle 取某文章的待处理任务。
 func (r *ReviewRepo) ListPendingByArticle(ctx context.Context, articleID domain.ArticleID) ([]*review.Task, error) {
+	return r.listPendingByArticle(ctx, articleID, false)
+}
+
+// ListPendingByArticleForUpdate 在写事务内以加锁当前读（SELECT ... FOR UPDATE）取待处理任务（INV-PUB-007）。
+func (r *ReviewRepo) ListPendingByArticleForUpdate(ctx context.Context, articleID domain.ArticleID) ([]*review.Task, error) {
+	return r.listPendingByArticle(ctx, articleID, true)
+}
+
+func (r *ReviewRepo) listPendingByArticle(ctx context.Context, articleID domain.ArticleID, forUpdate bool) ([]*review.Task, error) {
 	var rows []reviewTaskRow
-	if err := r.db.WithContext(ctx).
+	q := r.db.WithContext(ctx)
+	if forUpdate {
+		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	if err := q.
 		Where("article_id = ? AND status = ?", fromArticleID(articleID), reviewTaskPending).
 		Order("id asc").
 		Find(&rows).Error; err != nil {

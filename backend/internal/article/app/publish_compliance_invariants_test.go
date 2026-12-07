@@ -330,39 +330,217 @@ func TestDeferredCompliance_ConsecutiveDayDeferralLeavesUpdatedAtStaleBoundary(t
 	}
 }
 
-// INV-PUB-009 边界记录：ModerationScorePort 仅暴露 ScoreFacts（未透传 content_hash），
-// 作者把低分退稿重写为高质量草稿后重投，scanSubmitRisk 仍读取陈旧低分并直接落 StatusRejected。
-func TestScanSubmitRisk_StaleLowScoreRejectsRewrittenDraftBoundary(t *testing.T) {
+// INV-PUB-009 回归：ModerationScorePort 透传 content_hash，
+// 作者把低分退稿重写为高质量草稿 v2 后重投，scanSubmitRisk 忽略 v1 的陈旧低分并放行进入 pending_review；
+// 若作者原封不动提交 v1，则匹配的陈旧低分仍被同步拒绝。
+func TestScanSubmitRisk_FreshnessByContentHash(t *testing.T) {
 	t.Parallel()
 
-	articleID := ctype.NewID(309)
-	scores := newFakeScores().Seed(articleID, moderation.ScoreFacts{
-		TotalScore:    35,
-		ContentLength: 800,
-	})
-	svc, repos := newModerationService(t, scores)
-	ctx := context.Background()
-	a := apptest.NewArticle().
-		ID(articleID).Author(author).
-		Status(domain.StatusDraft).
-		Title("旧草稿 v1").Content("旧低质正文").
-		Build()
-	repos.FakeArticles().Seed(a)
+	t.Run("rewritten_draft_ignores_stale_low_score", func(t *testing.T) {
+		t.Parallel()
+		articleID := ctype.NewID(309)
+		scores := newFakeScores().Seed(articleID, moderation.ScoreFacts{
+			TotalScore:    35,
+			ContentLength: 800,
+			ContentHash:   moderation.ContentHash("旧低质正文"),
+		})
+		svc, repos := newModerationService(t, scores)
+		ctx := context.Background()
+		a := apptest.NewArticle().
+			ID(articleID).Author(author).
+			Status(domain.StatusDraft).
+			Title("旧草稿 v1").Content("旧低质正文").
+			Build()
+		repos.FakeArticles().Seed(a)
 
-	rewrittenTitle := "重写后的高质量技术长文 v2"
-	rewrittenBody := "完整、清晰、结构严谨的重写正文 v2"
-	submit := domain.StatusExamining
-	_, err := svc.Update(ctx, app.UpdateArticleCmd{
+		rewrittenTitle := "重写后的高质量技术长文 v2"
+		rewrittenBody := "完整、清晰、结构严谨的重写正文 v2"
+		submit := domain.StatusExamining
+		res, err := svc.Update(ctx, app.UpdateArticleCmd{
+			ScoreEnabled:        true,
+			AIComplianceEnabled: true,
+			Actor:               authorViewer(),
+			Policy:              domain.OpenWritePolicy(),
+			ArticleID:           articleID,
+			Title:               &rewrittenTitle,
+			Content:             &rewrittenBody,
+			TargetStatus:        &submit,
+		})
+		if err != nil {
+			t.Fatalf("重写后的 v2 不应被 v1 的陈旧低分拒稿: %v", err)
+		}
+		if res.Article.Status() != domain.StatusPublished || res.Article.Visibility() != domain.VisibilityPendingReview {
+			t.Fatalf("v2 应进入 Published + pending_review 等待新鲜重评，实际 %s / %s",
+				res.Article.Status(), res.Article.Visibility())
+		}
+	})
+
+	t.Run("unchanged_low_score_still_rejected", func(t *testing.T) {
+		t.Parallel()
+		articleID := ctype.NewID(310)
+		scores := newFakeScores().Seed(articleID, moderation.ScoreFacts{
+			TotalScore:    35,
+			ContentLength: 800,
+			ContentHash:   moderation.ContentHash("旧低质正文"),
+		})
+		svc, repos := newModerationService(t, scores)
+		ctx := context.Background()
+		a := apptest.NewArticle().
+			ID(articleID).Author(author).
+			Status(domain.StatusDraft).
+			Title("旧草稿 v1").Content("旧低质正文").
+			Build()
+		repos.FakeArticles().Seed(a)
+
+		submit := domain.StatusExamining
+		_, err := svc.Update(ctx, app.UpdateArticleCmd{
+			ScoreEnabled:        true,
+			AIComplianceEnabled: true,
+			Actor:               authorViewer(),
+			Policy:              domain.OpenWritePolicy(),
+			ArticleID:           articleID,
+			TargetStatus:        &submit,
+		})
+		if !apperr.IsCode(err, apperr.CodeArticleRiskRejected) {
+			t.Fatalf("未改写正文的同版本低分仍应被拒绝，实际 %v", err)
+		}
+	})
+}
+
+// TestPublishJudge_StaleHighScoreAfterEditDoesNotPassDeferredQualityGate 对应 INV-PUB-009 对偶迹：
+// 文章正文已改版为 v2 但评分表里仍是 v1 的高分记录（content_hash 不匹配）时，
+// assessDeferredQuality 绝不可用陈旧高分放行可见。
+func TestPublishJudge_StaleHighScoreAfterEditDoesNotPassDeferredQualityGate(t *testing.T) {
+	t.Parallel()
+
+	env := newJudgeEnv(t, app.PublishPolicy{
+		WritePolicy:         domain.OpenWritePolicy(),
 		ScoreEnabled:        true,
 		AIComplianceEnabled: true,
-		Actor:               authorViewer(),
-		Policy:              domain.OpenWritePolicy(),
-		ArticleID:           articleID,
-		Title:               &rewrittenTitle,
-		Content:             &rewrittenBody,
-		TargetStatus:        &submit,
+		QualityGate: app.QualityGatePolicy{
+			Enabled:   true,
+			Deferred:  true,
+			PassScore: 60,
+		},
 	})
-	if !apperr.IsCode(err, apperr.CodeArticleRiskRejected) {
-		t.Fatalf("边界记录：陈旧低分当前会直接拒稿（INV-PUB-009，若已透传 content_hash 请同步更新台账），实际 %v", err)
+	// 模拟评分表里仅存 v1 的高分记录，而文章实际正文已是 v2（content_hash 失配）。
+	res, err := env.svc.Create(context.Background(), app.CreateArticleCmd{
+		Actor:               authorViewer(),
+		Policy:              env.policy.WritePolicy,
+		Title:               "改版灌水文 v2",
+		Content:             "低质灌水内容 v2",
+		TargetStatus:        domain.StatusExamining,
+		ScoreEnabled:        true,
+		AIComplianceEnabled: true,
+		QualityGate:         env.policy.QualityGate,
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	env.scores.byID[res.Article.ID()] = moderation.ScoreFacts{
+		TotalScore:  92,
+		ContentHash: moderation.ContentHash("高质量旧正文 v1"),
+	}
+
+	_, err = env.svc.JudgePendingPublish(context.Background(), res.Article.ID())
+	if !apperr.IsCode(err, apperr.CodeArticleScoreUnavailable) {
+		t.Fatalf("陈旧高分不得放行 v2，应返回 article.score_unavailable，实际 %v", err)
+	}
+	stored, _ := env.repos.FakeArticles().Find(context.Background(), res.Article.ID())
+	if stored.IsPubliclyVisible() {
+		t.Fatal("v2 不得凭 v1 的陈旧高分对读者公开可见")
+	}
+}
+
+type failingQualityCounter struct {
+	err error
+}
+
+func (f failingQualityCounter) Increment(_ context.Context, _ domain.ArticleID) (int, error) {
+	return 0, f.err
+}
+
+func (f failingQualityCounter) Clear(_ context.Context, _ domain.ArticleID) error {
+	return nil
+}
+
+// TestPublishJudge_QualityFailureCounterDegradedEscalatesToManual 对应 INV-PUB-011：
+// 质量评分不可用且 Redis 失败计数端口缺失或报错时，必须立即转人工审核（StatusExamining + pending task），
+// 绝不可误当失败次数为 0 反复报错进 DLQ 导致文章永久滞留 pending_review。
+func TestPublishJudge_QualityFailureCounterDegradedEscalatesToManual(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		counter app.QualityFailureCounter
+	}{
+		{name: "nil_counter", counter: nil},
+		{name: "redis_error", counter: failingQualityCounter{err: errors.New("redis connection refused")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newJudgeEnv(t, app.PublishPolicy{
+				WritePolicy:         domain.OpenWritePolicy(),
+				ScoreEnabled:        true,
+				AIComplianceEnabled: true,
+				QualityGate: app.QualityGatePolicy{
+					Enabled:   true,
+					Deferred:  true,
+					PassScore: 60,
+				},
+			})
+			env.svc.WithQualityFailureCounter(tc.counter)
+			env.ensurer.err = apperr.New(apperr.CodeArticleScoreUnavailable)
+
+			stored, outcome, err := env.submitAndDeliver(t)
+			if err != nil {
+				t.Fatalf("计数端口降级时应直接转人工成功收尾，不应返回重试错误: %v", err)
+			}
+			if outcome.RescheduleAt != nil {
+				t.Fatalf("计数端口降级时不应返回重调度: %+v", outcome)
+			}
+			if stored.Status() != domain.StatusExamining {
+				t.Fatalf("应转入 StatusExamining，实际 %s / %s", stored.Status(), stored.Visibility())
+			}
+			tasks, _ := env.repos.FakeReviews().ListPendingByArticle(context.Background(), stored.ID())
+			if len(tasks) != 1 || tasks[0].Source() != review.Source(article_review_enum.SourceModelFailure) {
+				t.Fatalf("应创建 1 条 model_failure 人工审核任务，实际 %d 条", len(tasks))
+			}
+		})
+	}
+}
+
+// TestComplianceTransitionsAndSweepUseLockingReads 验证 INV-PUB-007 端口契约：
+// 延迟重审转人工（backToReviewForCompliance / deferForCompliance）与 05:10 兜底扫描（EscalateForReview）
+// 都通过 FindForUpdate + ListPendingByArticleForUpdate 执行加锁读取。
+func TestComplianceTransitionsAndSweepUseLockingReads(t *testing.T) {
+	t.Parallel()
+
+	env := newJudgeEnv(t, app.PublishPolicy{
+		WritePolicy:         domain.OpenWritePolicy(),
+		ScoreEnabled:        false,
+		AIComplianceEnabled: true,
+		AIFailureAction:     siteconf.AIFailureManual,
+	})
+	env.compliance.errs = []error{apperr.New(apperr.CodeAIDailyLimitExceeded)}
+
+	deferred, outcome, err := env.submitAndDeliver(t)
+	if err != nil || outcome.RescheduleAt == nil {
+		t.Fatalf("defer failed: outcome=%+v err=%v", outcome, err)
+	}
+	if got := env.repos.FakeArticles().Calls("FindForUpdate"); got == 0 {
+		t.Fatalf("deferForCompliance 必须调用 FindForUpdate，实际 %d 次", got)
+	}
+
+	beforeArticleLocks := env.repos.FakeArticles().Calls("FindForUpdate")
+	beforeReviewLocks := env.repos.FakeReviews().Calls("ListPendingByArticleForUpdate")
+	if err := env.svc.EscalateForReview(context.Background(), deferred.ID(), article_review_enum.SourceQuotaDeferred); err != nil {
+		t.Fatalf("EscalateForReview failed: %v", err)
+	}
+	if env.repos.FakeArticles().Calls("FindForUpdate") <= beforeArticleLocks {
+		t.Fatal("EscalateForReview 必须调用 FindForUpdate 锁文章行")
+	}
+	if env.repos.FakeReviews().Calls("ListPendingByArticleForUpdate") <= beforeReviewLocks {
+		t.Fatal("EscalateForReview 必须调用 ListPendingByArticleForUpdate 加锁读待审任务")
 	}
 }

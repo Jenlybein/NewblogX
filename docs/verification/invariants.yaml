@@ -378,23 +378,26 @@ invariants:
 
   - id: INV-CFG-005
     module: site/app
-    statement: "【过强隐式假设】词表段保存后触发的 contentFilterChanged 回调总按数据库提交顺序重建线上 AC 过滤引擎，并发保存结束后引擎词表必与最新缓存一致。"
+    statement: "词表段保存后触发的 contentFilterChanged 回调通过 contentFilterMu 串行化并重读 runtime.Snapshot().ContentFilter，所有并发保存的提交后钩子执行完毕后，线上 AC 过滤引擎词表必与最新已提交缓存一致。"
     tier: tla
-    status: 已证伪
+    status: 已证明
     assumptions:
-      - "两名管理员并发触发 UpdateArticleReview / UpdateContentFilter，且 contentFilterChanged 钩子位于 Mutate（writeMu）返回之后执行。"
-      - "contentfilter.Engine.Rebuild 通过 atomic.Value.Store 无版本号覆写当前匹配器。"
+      - "UpdateArticleReview / UpdateContentFilter / PatchContentFilter 统一通过 notifyContentFilterChanged 在 contentFilterMu 锁内读取最新 runtime.Snapshot().ContentFilter 后重建过滤引擎。"
+      - "contentfilter.Engine.Rebuild 原子切换匹配器，且单次调用结束后释放 contentFilterMu。"
     bounds:
       Writers: "{w1, w2}"
       MaxOps: 2
-      CounterexampleDepth: 9
+      FixContentFilterHookOrder: true
     evidence_ref:
       - docs/verification/tla/runtime_config_secrets.tla#PostCommitHookMatchesCache
-      - backend/internal/site/app/service.go:613-616
-      - backend/internal/site/app/service.go:649-689
+      - docs/verification/tla/runtime_config_secrets.cfg
+      - docs/verification/counterexamples/INV-CFG-005-content-filter-hook-order.md
+      - backend/internal/site/app/service.go:472-490
+      - backend/internal/site/app/service.go:575-625
+      - backend/internal/site/app/content_filter_hook_order_test.go
       - backend/internal/platform/contentfilter/contentfilter.go:133-143
-    counterexample_ref: docs/verification/counterexamples/INV-CFG-005-content-filter-hook-order.md
-    resolution: "TLC 在深度 9（23,472 generated / 5,135 distinct，exit=12，1s）证伪：w1 提交 v1 释放 writeMu、w2 提交 v2 并先完成 Rebuild(v2)，随后 w1 执行 Rebuild(v1) 覆写线上引擎，导致 liveTrieVer=1 != epoch=2。因 backend/internal/site/app 不在 T6 独占改动域内，保留现状并建议后续把 contentFilterChanged 收进 writeMu 内或改为持锁重读最新快照。"
+    counterexample_ref: null
+    resolution: "修复前 TLC（FixContentFilterHookOrder=FALSE）在深度 9（23,472 generated / 5,135 distinct，exit=12）证伪（归档于 evidence_ref 反例文档）。已在 site/app/service.go 引入 contentFilterMu + notifyContentFilterChanged 重读最新快照（零 DDL），补齐确定性与 12 并发 -race 回归用例；修复后 TLC（FixContentFilterHookOrder=TRUE，21,902 generated / 4,236 distinct）0 违例通过。"
 
   # ── 纯领域逻辑演绎 / 结构归纳证明（#566） ─────────────────────────────
 
@@ -727,7 +730,7 @@ invariants:
     tier: tla
     status: 已证明
     assumptions:
-      - "qualityFailures 计数端口（Redis）健康可用，连续失败 3 次单调递增至 scoreEscalateFailures=3（Redis 异常吞错退化见已证伪条目 INV-PUB-011）。"
+      - "qualityFailures 计数端口健康时连续失败 3 次单调递增至 scoreEscalateFailures=3；当计数端口缺失或 Redis 报错时按保守策略立即转人工（见已证明条目 INV-PUB-011）。"
       - "常规 outbox 事件投递、判定提交、日历推进与每日 05:10 兜底扫描满足弱公平性（WF）。"
       - "每日 05:10 兜底扫描在装配了 aiService 的 api/all 进程角色上按期执行（grace=24h）。"
     bounds:
@@ -735,15 +738,16 @@ invariants:
       MaxDay: 2
       MaxOutboxAttempts: 3
       ScoreEscalateThreshold: 3
-      FailureCounterDown: false
+      FailureCounterDown: true
+      FixFailureCounterDegraded: true
     evidence_ref:
       - docs/verification/tla/publish_compliance.tla#PendingReviewEventuallyTerminal
       - docs/verification/tla/publish_compliance.cfg
-      - backend/internal/article/app/publish_judge.go:69-260
+      - backend/internal/article/app/publish_judge.go:69-296
       - backend/internal/article/app/compliance_sweep.go:21-77
       - backend/internal/article/app/publish_judge_test.go:606-834
     counterexample_ref: null
-    resolution: "PR 档 TLC 时序活性检验（IsPendingOrDeferred ~> IsTerminal）0 违例通过；已将 Redis 计数健康前提显式收口（关联 INV-PUB-011）。"
+    resolution: "PR 档 TLC 时序活性检验（IsPendingOrDeferred ~> IsTerminal，同时覆盖 Redis 正常与降级双分支）0 违例通过。"
 
   - id: INV-PUB-004
     module: article/app
@@ -796,43 +800,47 @@ invariants:
     tier: tla
     status: 已证明
     assumptions:
-      - "backToReviewForCompliance 与 EscalateForReview 各自的 Find + ListPendingByArticle + Save 事务对同一 article_id 串行执行（并发 MySQL REPEATABLE READ 快照读无 FOR UPDATE 情形见已证伪条目 INV-PUB-007）。"
+      - "backToReviewForCompliance 与 EscalateForReview 均通过 FindForUpdate + ListPendingByArticleForUpdate 在 InnoDB REPEATABLE READ 下按文章主键串行化（并发拆分事务验证见已证明条目 INV-PUB-007）。"
       - "cron 兜底任务持有分布式锁 cron:sweep_deferred_compliance:lock，不出现两个 sweep 实例并发扫同一批。"
     bounds:
       MaxRev: 2
       MaxDay: 2
-      AllowSnapshotSkew: false
+      AllowSnapshotSkew: true
+      FixSnapshotSkewLock: true
     evidence_ref:
       - docs/verification/tla/publish_compliance.tla#DeferredSweepIdempotentWhenSerialized
       - docs/verification/tla/publish_compliance.cfg
-      - backend/internal/article/app/compliance_transition.go:118-162
+      - backend/internal/article/app/compliance_transition.go:100-250
       - backend/internal/article/app/compliance_sweep.go:21-77
       - backend/internal/article/app/publish_judge_test.go:662-713
     counterexample_ref: null
-    resolution: "PR 档有界 TLC（AllowSnapshotSkew=FALSE）0 违例通过；并发快照读未加锁缺口已单独登记为 INV-PUB-007。"
+    resolution: "PR 档有界 TLC（AllowSnapshotSkew=TRUE, FixSnapshotSkewLock=TRUE）0 违例通过。"
 
   - id: INV-PUB-007
     module: article/adapter/mysql
-    statement: "【并发写偏斜】在 MySQL InnoDB REPEATABLE READ 下，零点延迟重审（backToReviewForCompliance）与每日 05:10 兜底扫描（EscalateForReview）并发执行时，绝不会为同一文章同时插入 2 条待处理人工审核任务。"
+    statement: "在 MySQL InnoDB REPEATABLE READ 下，零点延迟重审（backToReviewForCompliance / deferForCompliance）与每日 05:10 兜底扫描（EscalateForReview）通过 ArticleRepository.FindForUpdate 与 ReviewRepository.ListPendingByArticleForUpdate 串行化，绝不会为同一文章同时插入 2 条待处理人工审核任务。"
     tier: tla
-    status: 已证伪
+    status: 已证明
     assumptions:
-      - "ArticleRepo.Find 与 ReviewRepo.ListPendingByArticle 均使用普通一致性快照读（无 SELECT ... FOR UPDATE）。"
-      - "article_review_task_models 遵循 A1 零 DDL，无 (article_id, status='pending') 唯一索引。"
+      - "合规状态迁移写事务入口均先调用 FindForUpdate（SELECT ... FOR UPDATE 锁 article_models 主键行），再以 ListPendingByArticleForUpdate（加锁当前读）判重。"
+      - "遵守 A1 零 DDL：无需新增数据库唯一索引，完全依赖 InnoDB 行锁与加锁当前读消除写偏斜。"
     bounds:
       MaxRev: 2
       MaxDay: 2
       AllowSnapshotSkew: true
-      CounterexampleDepth: 10
+      FixSnapshotSkewLock: true
     evidence_ref:
       - docs/verification/tla/publish_compliance.tla#NoDoubleManualTaskUnderSnapshotRead
-      - backend/internal/article/adapter/mysql/article_repo.go:24-37
-      - backend/internal/article/adapter/mysql/social_repo.go:799-812
-      - backend/internal/platform/mysql/ddl/schema.sql:153-176
-      - backend/internal/article/app/compliance_transition.go:118-162
+      - docs/verification/tla/publish_compliance.cfg
+      - docs/verification/counterexamples/INV-PUB-007-snapshot-read-double-task.md
+      - backend/internal/article/adapter/mysql/article_repo.go:24-50
+      - backend/internal/article/adapter/mysql/social_repo.go:799-825
+      - backend/internal/article/app/compliance_transition.go:89-245
       - backend/internal/article/app/compliance_sweep.go:21-48
-    counterexample_ref: docs/verification/counterexamples/INV-PUB-007-snapshot-read-double-task.md
-    resolution: "TLC（AllowSnapshotSkew=TRUE）在深度 10（2308 generated / 1182 distinct，exit=12）证伪：两条事务同时快照读到 0 条待处理任务后各自插入，产生 manualTasks=2（model_suspect/model_failure + quota_deferred）。因补充 FindForUpdate 需改 article/domain 与 article/adapter/mysql（超出 T3 划定文件边界）且唯一索引涉 DDL（A1），当期如实登记；后续建议零 DDL 在 article/adapter/mysql 增加按主键 FOR UPDATE 锁行。"
+      - backend/internal/article/app/publish_compliance_invariants_test.go
+      - backend/internal/article/adapter/mysql/compliance_lock_integration_test.go
+    counterexample_ref: null
+    resolution: "修复前 TLC（AllowSnapshotSkew=TRUE, FixSnapshotSkewLock=FALSE）在深度 10（2308 generated / 1182 distinct，exit=12）证伪（归档于 evidence_ref 反例文档）。已在 article/domain 与 adapter/mysql 新增零 DDL 的 FindForUpdate + ListPendingByArticleForUpdate 并在 compliance_transition/sweep/update/quality_deferred 事务入口启用，补齐真 MySQL 并发集成测试与端口单测；修复后 TLC（AllowSnapshotSkew=TRUE, FixSnapshotSkewLock=TRUE）0 违例通过。"
 
   - id: INV-PUB-008
     module: article/app
@@ -856,25 +864,30 @@ invariants:
 
   - id: INV-PUB-009
     module: ai/app
-    statement: "【跨模块新鲜度缺口】文章编辑改版后，同步风险扫描（scanSubmitRisk）与异步质量闸门（EnsureScoreIfMissing / assessDeferredQuality）始终基于当前正文版本的新鲜评分，不会用旧版低分误永久拒稿或用旧版高分放行低质改版。"
+    statement: "文章编辑改版后，同步风险扫描（scanSubmitRisk）与异步质量闸门（EnsureScoreIfMissing / assessDeferredQuality）校验既有评分记录的 content_hash，忽略过期旧分并触发新版本重评，既不会用旧版低分误永久拒稿重写草稿，也不会用旧版高分放行低质改版。"
     tier: tla
-    status: 已证伪
+    status: 已证明
     assumptions:
-      - "article_ai_score_record_models 已含 content_hash 与 article_updated_at_snapshot 列，但 articleModerationScores.LatestScores 未透传至 moderation.ScoreFacts。"
-      - "EnsureScoreIfMissing 在 existing != nil 或 !article.Published 时直接返回 nil。"
+      - "article_ai_score_record_models 已有 content_hash 列（零 DDL），persistScore 统一写入 sha256(strings.TrimSpace(content)) 十六进制摘要。"
+      - "articleModerationScores.LatestScores 透传 ContentHash 到 moderation.ScoreFacts；EnsureScoreIfMissing 仅在 content_hash 匹配时跳过重评；scanSubmitRisk 与 assessDeferredQuality 均调用 ScoreFacts.MatchesContent 过滤过期旧分。"
     bounds:
       MaxRev: 2
       MaxDay: 2
-      CounterexampleDepth: 4
+      FixScoreFreshness: true
     evidence_ref:
       - docs/verification/tla/publish_compliance.tla#ScoreFreshnessAcrossEdits
+      - docs/verification/tla/publish_compliance.cfg
+      - docs/verification/counterexamples/INV-PUB-009-stale-score-trap-and-bypass.md
       - backend/internal/platform/mysql/ddl/schema.sql:27-53
-      - backend/app/moderation_wiring.go:41-63
-      - backend/internal/ai/app/service.go:561-589
+      - backend/app/moderation_wiring.go:41-64
+      - backend/internal/article/domain/moderation/moderation.go:113-145
+      - backend/internal/ai/app/service.go:563-620
+      - backend/internal/ai/app/service_test.go
       - backend/internal/article/app/submit_risk.go:44-62
-      - backend/internal/article/app/publish_compliance_invariants_test.go:326-365
-    counterexample_ref: docs/verification/counterexamples/INV-PUB-009-stale-score-trap-and-bypass.md
-    resolution: "TLC 在深度 4（65 generated / 48 distinct，exit=12）证伪（低分退稿重写 v2 被旧分误永久拒稿；对偶迹为高分文改灌水绕过质量闸门），且已补 Go 边界测试。因表已有 content_hash 列（无需 DDL），但修复涉 ai/app/service.go、backend/app/moderation_wiring.go 与 article/domain/moderation（超出 T3 文件归属），建议后续独立零 DDL 票透传并校验 content_hash。"
+      - backend/internal/article/app/quality_deferred.go:48-75
+      - backend/internal/article/app/publish_compliance_invariants_test.go
+    counterexample_ref: null
+    resolution: "修复前 TLC（FixScoreFreshness=FALSE）在深度 4（65 generated / 48 distinct，exit=12）证伪（归档于 evidence_ref 反例文档）。已零 DDL 透传并校验 content_hash（ai/app EnsureScoreIfMissing + moderation_wiring + submit_risk + assessDeferredQuality），补齐重写草稿放行、同版本低分仍拒、陈旧高分拒放行与改稿重评回归测试；修复后 TLC（FixScoreFreshness=TRUE）0 违例通过。"
 
   - id: INV-PUB-010
     module: app/outbox_wiring
@@ -900,25 +913,29 @@ invariants:
 
   - id: INV-PUB-011
     module: app/publish_judge
-    statement: "【降级活性缺口】当质量闸门开启、评分服务不可用且 Redis 质量失败计数同时故障/未装配时，pending_review 文章仍会在重试耗尽前转入人工审核，不会永久滞留。"
+    statement: "当质量闸门开启、评分服务不可用且 Redis 质量失败计数同时故障或未装配时，redisQualityFailureCounter.Increment 返回真实错误且 settleQualityUnavailable 立即转入人工审核（SourceModelFailure），pending_review 文章必到达终态而不会进 DLQ 永久滞留。"
     tier: tla
-    status: 已证伪
+    status: 已证明
     assumptions:
-      - "redisQualityFailureCounter.Increment 在 c.redis == nil 或 pipe.Exec 报错时吞错返回 (0, nil)。"
-      - "每日 05:10 兜底扫描仅查询 publish_status = 2（StatusExamining），不扫描 Published+pending_review。"
+      - "redisQualityFailureCounter.Increment 在 c.redis == nil 或 pipe.Exec 报错时返回非 nil 错误，不再吞错返回 (0, nil)。"
+      - "settleQualityUnavailable 在 qualityFailures == nil 或 Increment 返回错误时立即调用 backToReviewForCompliance(..., SourceModelFailure)。"
     bounds:
       MaxRev: 2
       MaxDay: 2
       MaxOutboxAttempts: 3
       ScoreEscalateThreshold: 3
       FailureCounterDown: true
+      FixFailureCounterDegraded: true
     evidence_ref:
       - docs/verification/tla/publish_compliance.tla#PendingReviewTerminalWhenFailureCounterDegraded
+      - docs/verification/tla/publish_compliance.cfg
+      - docs/verification/counterexamples/INV-PUB-011-failure-counter-degraded-dlq.md
       - backend/app/publish_judge.go:153-165
-      - backend/internal/article/app/publish_judge.go:247-260
-      - backend/internal/article/adapter/mysql/article_repo.go:308-335
-    counterexample_ref: docs/verification/counterexamples/INV-PUB-011-failure-counter-degraded-dlq.md
-    resolution: "TLC 时序检验（FailureCounterDown=TRUE）产出 exit=13 Lasso 反例（4469 generated / 1869 distinct，State 9 Stuttering）：scoreFailCount 恒为 0 < 3，outboxAttempts 达上限后进 DLQ，文章永久停在 pending_review（无公开泄露但失活）。因 backend/app/publish_judge.go 不在 T3 文件归属内，已如实登记并建议后续让 Increment 返回真实错误、故障时回退转人工或按 Event.Attempts 兜底。"
+      - backend/app/publish_judge_test.go
+      - backend/internal/article/app/publish_judge.go:276-298
+      - backend/internal/article/app/publish_compliance_invariants_test.go
+    counterexample_ref: null
+    resolution: "修复前 TLC 时序检验（FailureCounterDown=TRUE, FixFailureCounterDegraded=FALSE）产出 exit=13 Lasso 反例（4469 generated / 1869 distinct，归档于 evidence_ref 反例文档）。已修复 redisQualityFailureCounter.Increment 返回真实错误并在 settleQualityUnavailable 计数降级/缺失时直接转人工，补齐 app 与 article/app 单元测试；修复后 TLC（FailureCounterDown=TRUE, FixFailureCounterDegraded=TRUE，覆盖正常+降级双分支）0 违例通过。"
 
   # ── 协议 ⑤：AI 每日额度、动作级预扣与失败关闭（ADR-0028） ──────────────
 
@@ -1125,7 +1142,8 @@ invariants:
       - backend/internal/platform/cdc/deadletter/status.go:48-53
       - backend/internal/platform/cdc/dlq/service.go:151-265
       - backend/internal/platform/cdc/imageref/replay.go:71-74
-      - backend/internal/platform/cdc/dlq/service_safety_test.go:67-111
+      - backend/internal/platform/cdc/dlq/service_safety_test.go:67-113
+      - backend/internal/platform/cdc/dlq/dlq_state_machine_prop_test.go
       - docs/adr/0008-dead-letter-replay.md
     counterexample_ref: null
     resolution: "修复前 dlq.Service.emit 对 skipped/unsupported 误记 record.RetryCount+1（TLC 深度 2 捕获）；当期已改为仅 success/failed 自增，PR 档 TLC 与单测全绿。"
@@ -1150,9 +1168,10 @@ invariants:
       - docs/verification/counterexamples/INV-OUTBOX-003-stranded-exhausted-and-missing-dlq.md
       - backend/internal/platform/cdc/outboxrelay/relay.go:300-367
       - backend/internal/platform/cdc/outboxrelay/relay.go:530-628
-      - backend/internal/platform/cdc/outboxrelay/relay_safety_test.go:54-100
+      - backend/internal/platform/cdc/outboxrelay/relay_safety_test.go:49-101
+      - backend/internal/platform/cdc/outboxrelay/relay_safety_test.go:265-415
     counterexample_ref: null
-    resolution: "修复前 TLC 证伪三处高危缺陷：陈旧 row.Attempts 滞留 failed（深度 8）、末次尝试崩溃卡死 processing（深度 10）、dead 与 SaveBatch 非原子（深度 8）；当期均已零 DDL 修复，PR 档 TLC 与单测 0 违例通过。"
+    resolution: "修复前 TLC 证伪三处高危缺陷：陈旧 row.Attempts 滞留 failed（深度 8）、末次尝试崩溃卡死 processing（深度 10）、dead 与 SaveBatch 非原子（深度 8）；当期均已零 DDL 修复，PR 档 TLC 与真 MySQL 集成测试/状态机属性测试 0 违例通过。"
 
   - id: INV-OUTBOX-004
     module: platform/cdc/outboxrelay
@@ -1175,10 +1194,10 @@ invariants:
       - backend/internal/platform/cdc/outboxrelay/relay.go:555-628
       - backend/internal/platform/cdc/outboxrelay/reschedule.go:38-55
       - backend/app/outbox_wiring.go:169-175
-      - backend/internal/platform/cdc/outboxrelay/relay_safety_test.go:104-228
+      - backend/internal/platform/cdc/outboxrelay/relay_safety_test.go:100-235
       - backend/app/outbox_notify_test.go:230-280
     counterexample_ref: null
-    resolution: "修复前 TLC 证伪无围栏迟到覆写（深度 8）与 Reschedule 误发「已发布!」通知（深度 5）；当期已补齐 (status, attempts, updated_at) 围栏（含防 Replay ABA）、Reschedule 短路与发布可见性校验，PR 档 TLC 与单测全绿。"
+    resolution: "修复前 TLC 证伪无围栏迟到覆写（深度 8）与 Reschedule 误发「已发布!」通知（深度 5）；当期已补齐 (status, attempts, updated_at) 围栏（含防 Replay ABA）、Reschedule 短路与发布可见性校验，PR 档 TLC 与真 MySQL 集成测试全绿。"
 
   - id: INV-OUTBOX-005
     module: platform/cdc/dlq
@@ -1201,9 +1220,9 @@ invariants:
       - backend/internal/platform/cdc/outboxrelay/replay.go:46-77
       - backend/internal/platform/cdc/deadletter/status.go:92-127
       - backend/internal/platform/cdc/deadletter/enter.go:63-79
-      - backend/internal/platform/cdc/dlq/service_safety_test.go:25-65
+      - backend/internal/platform/cdc/dlq/service_safety_test.go:25-66
     counterexample_ref: null
-    resolution: "修复前 deadletter.BumpRetry 缺少 AND status <> 'resolved'，TLC 在深度 14（8174 generated / 1740 distinct）证伪并发失败将 resolved 翻回 pending；当期已零 DDL 补齐条件更新与单调 retry_count，PR 档 TLC 与单测全绿。"
+    resolution: "修复前 deadletter.BumpRetry 缺少 AND status <> 'resolved'，TLC 在深度 14（8174 generated / 1740 distinct）证伪并发失败将 resolved 翻回 pending；当期已零 DDL 补齐条件更新与单调 retry_count，PR 档 TLC 与真 MySQL 集成测试全绿。"
 
   - id: INV-OUTBOX-006
     module: platform/cdc/outboxrelay
@@ -1224,7 +1243,7 @@ invariants:
       - docs/verification/tla/outbox_dlq.tla#PurgedDeadOutboxStillReplayable
       - backend/internal/platform/cdc/outboxrelay/relay.go:360-392
       - backend/internal/platform/cdc/outboxrelay/replay.go:56-76
-      - backend/internal/platform/cdc/outboxrelay/relay_safety_test.go:253-266
+      - backend/internal/platform/cdc/outboxrelay/relay_safety_test.go:248-264
     counterexample_ref: docs/verification/counterexamples/INV-OUTBOX-006-purged-dead-outbox-replay-stuck.md
     resolution: "TLC 在深度 12（1967 generated / 476 distinct，exit=12）证伪：Cleanup 硬删 dead 行后，Replayer.Replay 条件更新 RowsAffected=0 返回 ErrSkipped（提示“业务侧已经处理过”），导致 cdc_dead_letter 永久滞留 pending。已在 INV-OUTBOX-005 显式声明须在 RetentionDead 内重投；后续如需消除滞留与误导提示，须另立 ADR 评估行缺失时返回 ErrUnsupported 或联动 Cleanup 跳过仍有 pending 死信的行。"
 
@@ -1572,12 +1591,13 @@ invariants:
 
   - id: INV-LEDGER-008
     module: platform/rediscounter
-    statement: "rediscounter.Flusher 在 ApplyDelta 落库后、DEL syncKey 前发生进程崩溃时，下一轮续跑残留 :syncing 不会对累加型指标（view_count / comment_count）造成永久双算。"
+    statement: "rediscounter.Flusher 在 ApplyDelta 落库后、HDEL/DEL syncKey 前发生进程崩溃时，下一轮续跑残留 :syncing 不会对累加型指标（view_count / comment_count）造成永久双算。"
     tier: tla
     status: 已证伪
     assumptions:
-      - "允许进程在 Flusher.Flush 执行完 t.ApplyDelta 后、执行 DEL syncKey 前崩溃重启。"
-      - "view_count / comment_count 无等价关系行，使用非幂等 applyArticleDelta（col += delta）。"
+      - "Flusher.Flush 已在每条 ApplyDelta 成功或回补 activeKey 成功后立即执行单条 HDEL syncKey <fields...>（消除多条批内崩溃导致的整批重放）。"
+      - "仍允许进程在单条 MySQL ApplyDelta 提交之后、紧随其后的 Redis HDEL 之前的亚毫秒跨存储窗口崩溃重启。"
+      - "view_count / comment_count 无等价关系行，且受 A1 零 DDL 约束不能新增 MySQL 批次幂等表，仍使用非幂等 applyArticleDelta（col += delta）。"
     bounds:
       Users: "{u1, u2} (SYMMETRY UserSym)"
       MaxViews: 1
@@ -1586,10 +1606,11 @@ invariants:
     evidence_ref:
       - docs/verification/tla/count_ledger_cache.tla#ViewCountNoCrashReplayDoubleCount
       - backend/internal/platform/rediscounter/flusher.go:53-62
-      - backend/internal/platform/rediscounter/flusher.go:126-143
+      - backend/internal/platform/rediscounter/flusher.go:104-160
+      - backend/internal/platform/rediscounter/flusher_test.go
       - backend/internal/article/adapter/mysql/counter_flush.go:103-112
     counterexample_ref: docs/verification/counterexamples/INV-LEDGER-008-view-crash-replay-double-count.md
-    resolution: "TLC 在深度 7（2,932 generated / 486 distinct，exit=12）证伪：committedViews=1 但崩溃重放后 persistedView=2（永久双算）。因 platform/rediscounter/flusher.go 在 T5 互斥文件所有权之外，本票登记最小反例；后续独立票应在每条 ApplyDelta 成功/回补后立即 HDEL syncKey <id>，并将 RecordView 的 Redis 增量移至事务提交后。"
+    resolution: "已在 platform/rediscounter/flusher.go 实现每条 ApplyDelta / 回补后立即 HDEL syncKey（TestFlushMidBatchCrashDoesNotReplayAppliedItems 与 TestFlushRequeueDeletesSyncFieldImmediately 通过），彻底消除批内崩溃导致的已落库多条重放；但 MySQL 与 Redis 跨存储单条提交后、HDEL 前的亚毫秒窗口在零 DDL（A1）下无法引入数据库批次幂等表消除，故按诚实原则维持已证伪（TLC 深度 7：committedViews=1 但单条崩溃重放后 persistedView=2）。"
 
   # ── 协议 ④：RunHub 异步运行态、XRANGE 补流与 DOM 快照验真（ADR-0038） ──────
 

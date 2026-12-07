@@ -23,7 +23,8 @@ func (s *Service) EscalateForReview(ctx context.Context, articleID domain.Articl
 		return nil
 	}
 	return s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
-		article, err := r.Articles().Find(ctx, articleID)
+		// 先锁文章行再以加锁当前读查待审任务，串行化与 backToReviewForCompliance 的并发竞争（INV-PUB-007）。
+		article, err := r.Articles().FindForUpdate(ctx, articleID)
 		if err != nil {
 			if errors.Is(err, domain.ErrArticleNotFound) {
 				// 文章已被删除：没有可处理的文章，也算"目的已达成"。
@@ -35,7 +36,7 @@ func (s *Service) EscalateForReview(ctx context.Context, articleID domain.Articl
 			// 已经被人放行 / 驳回 / 改回草稿：不再插手。
 			return nil
 		}
-		tasks, err := r.Reviews().ListPendingByArticle(ctx, articleID)
+		tasks, err := r.Reviews().ListPendingByArticleForUpdate(ctx, articleID)
 		if err != nil {
 			return err
 		}

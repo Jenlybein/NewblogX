@@ -1,8 +1,9 @@
+//go:build integration
+
 package outboxrelay_test
 
 import (
 	"context"
-	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -10,39 +11,15 @@ import (
 	"myblogx/internal/kernel/ctype"
 	"myblogx/internal/platform/cdc/deadletter"
 	"myblogx/internal/platform/cdc/outboxrelay"
-	"myblogx/internal/platform/idgen"
+	"myblogx/internal/testkit/mysqlcontainer"
 	"myblogx/internal/testkit/schema"
 
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 )
 
 func openOutboxBenchDB(b *testing.B, queryCounter *atomic.Int64, counting *atomic.Bool) *gorm.DB {
 	b.Helper()
-	if !idgen.MustReady() {
-		if err := idgen.Init(1); err != nil {
-			b.Fatalf("init idgen: %v", err)
-		}
-	}
-	dsn := fmt.Sprintf("file:outbox_bench_%d?mode=memory&cache=shared", time.Now().UnixNano())
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
-		Logger: gormlogger.Discard,
-	})
-	if err != nil {
-		b.Fatalf("open sqlite: %v", err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		b.Fatalf("sql db: %v", err)
-	}
-	sqlDB.SetMaxOpenConns(1)
-	b.Cleanup(func() { _ = sqlDB.Close() })
-
-	if err := db.AutoMigrate(&schema.OutboxRow{}, &deadletter.Record{}); err != nil {
-		b.Fatalf("automigrate: %v", err)
-	}
-
+	db := mysqlcontainer.DB(b, &schema.OutboxRow{}, &deadletter.Record{})
 	if queryCounter != nil {
 		inc := func(*gorm.DB) {
 			if counting == nil || counting.Load() {

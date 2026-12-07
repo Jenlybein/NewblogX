@@ -5,6 +5,7 @@ type ImageRefRiver struct {
 
 	ServerID uint32 `yaml:"server_id"`
 	Flavor   string `yaml:"flavor"`
+	DataDir  string `yaml:"data_dir"`
 	Schema   string `yaml:"schema"`
 
 	Mysql RiverMysql `yaml:"mysql"`

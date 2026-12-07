@@ -50,13 +50,13 @@
 ```text
 docs/verification/
 ├── README.md           # 本文：总路线图与口径契约
-├── invariants.yaml     # 三态隐式不变量台账（已交付：82 条，64 已证明 / 18 已证伪）
+├── invariants.yaml     # 三态隐式不变量台账（已交付：82 条，68 已证明 / 14 已证伪 / 0 不可判定）
 ├── bug-ledger.yaml     # 去重历史缺陷台账（已交付：273/273 bound，--strict-bugs 硬门禁）
 ├── slimming-report.md  # 阶段③减码双口径终验报告与 −50% 缺口取舍菜单（已交付：T15）
 ├── proofs/             # 纯领域逻辑结构归纳与演绎证明
 ├── counterexamples/    # 最小可复现反例归档（含修复前历史反例与未决边界项）
 ├── benchmarks.md       # 基准环境、基线数据与优化前后 benchstat/压测对比
-└── tla/                # 9 份 TLA+ 规约（*.tla）与 TLC 有界模型配置（*.cfg，tla2tools.jar v1.7.4）
+└── tla/                # 9 份 TLA+ 规约（*.tla）、PR 配置（*.cfg）与 Nightly 扩界配置（nightly/*.cfg，tla2tools.jar v1.7.4）
 ```
 
 ---
@@ -104,22 +104,22 @@ docs/verification/
 
 - **减码双口径与可复现统计工具**：主口径为**全仓 git 追踪文本行**（排除二进制 `.xdb`/图片/字体与 JS lockfile），辅口径单列**手写生产代码净行数**与角色完全划分；统一由零依赖脚本 [`scripts/measure-loc.mjs`](../../scripts/measure-loc.mjs)（`--self-test` 守卫分桶守恒）经 `git ls-tree` + `git cat-file --batch` 确定性复算。
 - **三难冲突优先级**：严格守住 **「零功能破坏」+「现行硬约束（A1–A12、`archcheck` R1–R13 基线 0、两端解耦、D8 覆盖率、273/273 缺陷绑定）」**；不静默裁剪功能，也不放宽架构约束。
-- **阶段③交付汇总（`T12` + `T13` + `T14` + `T15`，复现命令 `node scripts/measure-loc.mjs --ref 921b68c7 --ref 26565436 --ref 83dce26b`）**：
+- **阶段③交付汇总（`T12` + `T13` + `T14` + `T15`，复现命令 `node scripts/measure-loc.mjs --ref 921b68c7 --ref 26565436 --ref 83dce26b --ref HEAD`；T14 误删的 10 份历史性能基线快照 4,831 行已从 `main` 原样恢复，不计入阶段③无损减码）**：
 
-| 指标 | 基线 `921b68c7` | 阶段①②后 `26565436` | 阶段③后 `83dce26b` | 阶段③纯无损净减 (`26565436 → 83dce26b`) | 相对基线净变化 (`921b68c7 → 83dce26b`) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| **全仓追踪文本合计（主口径）** | **459,005** | **494,715** | **455,101** | **-39,614 (-8.01%)** | **-3,904 (-0.85%)** |
-| **手写生产代码小计（辅口径）** | **216,072** | **219,582** | **218,276** | **-1,306 (-0.59%)** | +2,204 (+1.02%) *(三端产品 −1,024 / `scripts` +3,228)* |
-| 测试代码（含 `testkit` / `apptest` / `testdata`） | 173,807 | 191,438 | 183,594 | -7,844 (-4.10%) | +9,787 (+5.63%) |
-| 自动生成契约（`swagger.json` / `openapi.d.ts`） | 44,830 | 44,830 | 19,252 | -25,578 (-57.06%) | -25,578 (-57.06%) |
-| 形式化与验证产物（`docs/verification/`） | 0 | 13,616 | 13,617 | +1 (+0.01%) | +13,617 (—) |
-| 文档 / 部署 / 配置 / 其他 | 24,296 | 25,249 | 20,362 | -4,887 (-19.36%) | -3,934 (-16.19%) |
+| 指标 | 基线 `921b68c7` | 阶段①②后 `26565436` | 阶段③原始 `83dce26b` | Spec #560 终态 `HEAD` | 阶段③纠偏纯无损净减 *(不含 4,831 基线)* | 终态相对基线 (`921b68c7 → HEAD`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **全仓追踪文本合计（主口径）** | **459,005** | **494,715** | **455,101** | **471,006** | **-34,783 (-7.03%)** | **+12,001 (+2.61%)** |
+| **手写生产代码小计（辅口径）** | **216,072** | **219,582** | **218,276** | **222,731** | **-1,306 (-0.59%)** | +6,659 (+3.08%) |
+| 测试代码（含 `testkit` / `apptest` / `testdata`） | 173,807 | 191,438 | 183,594 | 189,422 | -7,844 (-4.10%) | +15,615 (+8.98%) |
+| 自动生成契约（`swagger.json` / `openapi.d.ts`） | 44,830 | 44,830 | 19,252 | 19,252 | -25,578 (-57.06%) | -25,578 (-57.06%) |
+| 形式化与验证产物（`docs/verification/`） | 0 | 13,616 | 13,617 | 14,388 | +1 (+0.01%) | +14,388 (—) |
+| 文档 / 部署 / 配置 / 其他 | 24,296 | 25,249 | 20,362 | 25,213 | -56 (-0.22%) *(+4,831 已恢复)* | +917 (+3.77%) |
 
 - **已交付子票**：
   1. **T12**（[#572](https://github.com/Jenlybein/NewblogX/issues/572)，并入 [ADR-0003](../adr/0003-generated-contract-single-source.md)）：两端 `openapi.d.ts` 改构建期派生移出 git（−25,578 生成契约行，净减 **−24,710 行**，护住 Docker 依赖缓存层，改写 canary §6）。
   2. **T13**（[#573](https://github.com/Jenlybein/NewblogX/issues/573)）：后端无损瘦身（净减 **−8,134 行**：生产 Go −1,764 行去死包/重复 helper/薄壳包装；测试 −6,370 行清旧重复 `backend/test/` 并表驱动收拢，守住 D8 覆盖率与 273/273 缺陷绑定）。
-  3. **T14**（[#574](https://github.com/Jenlybein/NewblogX/issues/574)）：双端与 `scripts/` 无损瘦身（净减 **−6,770 行** + lockfile −302 行：根除 `frontend_admin → frontend` 跨 app import 与 CI 冗余安装步骤、删除 `@fontsource/noto-sans-sc` 等 6 个未用依赖、删死模块 `projectAdmin.ts`、收拢 NaiveUI 测试桩并清理 10 份历史原始性能基线快照）。
-  4. **T15**（[#575](https://github.com/Jenlybein/NewblogX/issues/575)）：交付 `scripts/measure-loc.mjs`、清理 `nightly-verification.yml` 残留读者站安装步骤、完成全组门禁终验，并在 [slimming-report.md](./slimming-report.md) 给出距 −50% 目标上限（`229,503` 行，仍差 **−225,598 行**；对照初期 `446,108` 口径上限 `223,054` 行）的 **Part A（7 项架构/ADR 修订）与 Part B（16 项可选功能下线，去重并集 169,699 行）** 量化取舍菜单供维护者逐条拍板。
+  3. **T14**（[#574](https://github.com/Jenlybein/NewblogX/issues/574)）：双端与 `scripts/` 无损瘦身（纠偏净减 **−1,939 行** + lockfile −302 行：根除 `frontend_admin → frontend` 跨 app import 与 CI 冗余安装步骤、删除 `@fontsource/noto-sans-sc` 等 6 个未用依赖、删死模块 `projectAdmin.ts`、收拢 NaiveUI 测试桩；原提交误删的 10 份历史 `scripts/perf/baselines/*` 快照 4,831 行已从 `main` 恢复）。
+  4. **T15**（[#575](https://github.com/Jenlybein/NewblogX/issues/575)）：交付 `scripts/measure-loc.mjs`、清理 `nightly-verification.yml` 残留读者站安装步骤、完成全组门禁终验，并在 [slimming-report.md](./slimming-report.md) 给出终态距 −50% 目标上限（`229,503` 行，仍差 **−241,503 行**；对照初期 `446,108` 口径上限 `223,054` 行）的 **Part A（7 项架构/ADR 修订）与 Part B（16 项可选功能下线）** 量化取舍菜单供维护者逐条拍板。
 
 ---
 

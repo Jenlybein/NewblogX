@@ -101,7 +101,7 @@ func (j publishJudge) run(ctx context.Context, articleID domain.ArticleID) (Publ
 		return j.continueAfterQuality(ctx, article, rev, policy, domain.QualityClearanceNotConfigured())
 	}
 
-	verdict, err := j.svc.assessDeferredQuality(ctx, article.ID(), policy.QualityGate)
+	verdict, err := j.svc.assessDeferredQuality(ctx, article.ID(), article.Content(), policy.QualityGate)
 	if err != nil {
 		return j.settleQualityUnavailable(ctx, article, rev, err)
 	}
@@ -283,10 +283,14 @@ func (j publishJudge) settleQualityUnavailable(
 	if stale {
 		return PublishJudgeOutcome{}, nil
 	}
-	failures := 0
-	if j.svc.qualityFailures != nil {
-		n, _ := j.svc.qualityFailures.Increment(ctx, article.ID())
-		failures = n
+	if j.svc.qualityFailures == nil {
+		j.warnf("发布判定：质量失败计数端口未装配，直接转人工避免死信滞留: article=%s cause=%v", article.ID(), cause)
+		return PublishJudgeOutcome{}, j.svc.backToReviewForCompliance(ctx, article.ID(), rev, article_review_enum.SourceModelFailure)
+	}
+	failures, incErr := j.svc.qualityFailures.Increment(ctx, article.ID())
+	if incErr != nil {
+		j.warnf("发布判定：质量失败计数不可用，直接转人工避免死信滞留: article=%s counterErr=%v cause=%v", article.ID(), incErr, cause)
+		return PublishJudgeOutcome{}, j.svc.backToReviewForCompliance(ctx, article.ID(), rev, article_review_enum.SourceModelFailure)
 	}
 	if failures < scoreEscalateFailures {
 		return PublishJudgeOutcome{}, cause

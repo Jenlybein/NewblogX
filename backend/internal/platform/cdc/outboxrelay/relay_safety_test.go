@@ -1,3 +1,5 @@
+//go:build integration
+
 package outboxrelay_test
 
 import (
@@ -10,27 +12,24 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"pgregory.net/rapid"
+
 	"myblogx/internal/kernel/ctype"
 	"myblogx/internal/platform/cdc/deadletter"
 	"myblogx/internal/platform/cdc/outboxrelay"
-	"myblogx/internal/platform/idgen"
+	"myblogx/internal/testkit/mysqlcontainer"
+	"myblogx/internal/testkit/proptest"
 	"myblogx/internal/testkit/schema"
-	"myblogx/test/testutil"
 
 	"gorm.io/gorm"
 )
 
-func setupRelayDB(t *testing.T) *gorm.DB {
+func setupRelayDB(t testing.TB) *gorm.DB {
 	t.Helper()
-	if !idgen.MustReady() {
-		if err := idgen.Init(1); err != nil {
-			t.Fatalf("初始化 idgen 失败: %v", err)
-		}
-	}
-	return testutil.SetupSQLite(t, &schema.OutboxRow{}, &deadletter.Record{})
+	return mysqlcontainer.DB(t, &schema.OutboxRow{}, &deadletter.Record{})
 }
 
-func countOutboxDLQ(t *testing.T, db *gorm.DB, id ctype.ID) (int64, deadletter.Record) {
+func countOutboxDLQ(t testing.TB, db *gorm.DB, id ctype.ID) (int64, deadletter.Record) {
 	t.Helper()
 	jobID := fmt.Sprintf("outbox:%s", id.String())
 	var cnt int64
@@ -49,7 +48,7 @@ func countOutboxDLQ(t *testing.T, db *gorm.DB, id ctype.ID) (int64, deadletter.R
 	return cnt, rec
 }
 
-// TestRelay_FinalAttemptCrashReapedToDeadAndDLQ 对应 INV-OUTBOX-003：
+// TestRelay_FinalAttemptCrashReapedToDeadAndDLQ 对应 INV-OUTBOX-003（真 MySQL）：
 // 末次尝试（attempts == MaxAttempts）worker 崩溃后，租约过期的 processing 行
 // 必须被 Sweep 原子收割为 dead 并写入 pending cdc_dead_letter，不得永久悬挂。
 func TestRelay_FinalAttemptCrashReapedToDeadAndDLQ(t *testing.T) {
@@ -78,7 +77,7 @@ func TestRelay_FinalAttemptCrashReapedToDeadAndDLQ(t *testing.T) {
 	}
 }
 
-// TestRelay_ExhaustedFailedRowReapedToDeadAndDLQ 对应 INV-OUTBOX-003：
+// TestRelay_ExhaustedFailedRowReapedToDeadAndDLQ 对应 INV-OUTBOX-003（真 MySQL）：
 // 历史遗留或并发导致的 status=failed 且 attempts>=MaxAttempts 行也必须收割进 dead + DLQ。
 func TestRelay_ExhaustedFailedRowReapedToDeadAndDLQ(t *testing.T) {
 	db := setupRelayDB(t)
@@ -98,7 +97,7 @@ func TestRelay_ExhaustedFailedRowReapedToDeadAndDLQ(t *testing.T) {
 	}
 }
 
-// TestRelay_LeaseFencingPreventsStaleWorkerOverwrite 对应 INV-OUTBOX-004：
+// TestRelay_LeaseFencingPreventsStaleWorkerOverwrite 对应 INV-OUTBOX-004（真 MySQL）：
 // Worker A 租约过期并被 Worker B 接管后，A 迟到的 markFailed / markDone 不得覆盖 B 的状态。
 func TestRelay_LeaseFencingPreventsStaleWorkerOverwrite(t *testing.T) {
 	db := setupRelayDB(t)
@@ -136,7 +135,7 @@ func TestRelay_LeaseFencingPreventsStaleWorkerOverwrite(t *testing.T) {
 	}
 }
 
-// TestRelay_LeaseFencingBlocksReplayABA 对应 INV-OUTBOX-004：
+// TestRelay_LeaseFencingBlocksReplayABA 对应 INV-OUTBOX-004（真 MySQL）：
 // Worker A 持有 attempts=1 租约卡住 -> B 接管 attempts=2 失败入 dead -> 人工重投重置 attempts=0
 // -> C 领取 attempts=1（updated_at 更新）-> A 迟到 markDone 必须因 updated_at 围栏失效而不覆盖 C。
 func TestRelay_LeaseFencingBlocksReplayABA(t *testing.T) {
@@ -196,7 +195,7 @@ func TestRelay_LeaseFencingBlocksReplayABA(t *testing.T) {
 	}
 }
 
-// TestRelay_RescheduleShortCircuitsFollowingSubscribers 对应 INV-OUTBOX-004：
+// TestRelay_RescheduleShortCircuitsFollowingSubscribers 对应 INV-OUTBOX-004（真 MySQL）：
 // 前置订阅者返回 RescheduleError 时立即短路后续订阅者，且不消耗重试预算。
 func TestRelay_RescheduleShortCircuitsFollowingSubscribers(t *testing.T) {
 	db := setupRelayDB(t)
@@ -263,4 +262,176 @@ func TestRelay_BoundaryPurgedDeadRowReplayReturnsSkipped(t *testing.T) {
 	if !errors.Is(err, deadletter.ErrSkipped) {
 		t.Fatalf("记录 INV-OUTBOX-006 现状边界：已清理行重投返回 ErrSkipped，实际 %v", err)
 	}
+}
+
+// TestIntegrationOutboxRelayStateMachineProperty verifies claim/CAS/reap/DLQ/replay
+// transitions on real MySQL 8 across arbitrary sequences of relay operations
+// (cross-checking outbox_dlq.tla INV-OUTBOX-003 / INV-OUTBOX-004).
+func TestIntegrationOutboxRelayStateMachineProperty(t *testing.T) {
+	db := setupRelayDB(t)
+	replayer := outboxrelay.NewReplayer(db)
+
+	proptest.CheckBounded(t, 15, func(rt *rapid.T) {
+		if err := db.Exec("DELETE FROM outbox_event_models").Error; err != nil {
+			rt.Fatalf("clear outbox_event_models: %v", err)
+		}
+		if err := db.Exec("DELETE FROM cdc_dead_letter_models").Error; err != nil {
+			rt.Fatalf("clear cdc_dead_letter_models: %v", err)
+		}
+
+		maxAttempts := rapid.IntRange(1, 3).Draw(rt, "maxAttempts")
+		id := seed(t, db, outboxrelay.OutboxStatusPending, 0)
+
+		modelStatus := outboxrelay.OutboxStatusPending
+		modelAttempts := 0
+		modelDLQExists := false
+
+		steps := rapid.IntRange(1, 8).Draw(rt, "steps")
+		for step := 0; step < steps; step++ {
+			// 0=dispatch_ok, 1=dispatch_fail, 2=dispatch_reschedule, 3=crash_and_sweep, 4=manual_replay
+			action := rapid.IntRange(0, 4).Draw(rt, fmt.Sprintf("act_%d", step))
+
+			// Advance backoff window when the row is retryable so Dispatch tests the state transition.
+			if modelStatus == outboxrelay.OutboxStatusPending || modelStatus == outboxrelay.OutboxStatusFailed {
+				if err := db.Exec(
+					"UPDATE outbox_event_models SET available_at = ? WHERE id = ?",
+					time.Now().Add(-time.Second), id,
+				).Error; err != nil {
+					rt.Fatalf("step %d advance available_at: %v", step, err)
+				}
+			}
+
+			relay := outboxrelay.New(db, nil, outboxrelay.Options{
+				MaxAttempts:   maxAttempts,
+				BackoffMS:     1,
+				LeaseDuration: time.Minute,
+			})
+
+			switch action {
+			case 0, 1, 2:
+				var calls atomic.Int32
+				relay.On("article.published", func(_ context.Context, _ outboxrelay.Event) error {
+					calls.Add(1)
+					switch action {
+					case 0:
+						return nil
+					case 1:
+						return errors.New("downstream transient error")
+					default:
+						return &outboxrelay.RescheduleError{
+							At:     time.Now().Add(time.Hour),
+							Reason: "deferred",
+						}
+					}
+				})
+
+				if err := relay.Dispatch(context.Background(), id); err != nil {
+					rt.Fatalf("step %d Dispatch: %v", step, err)
+				}
+
+				claimable := (modelStatus == outboxrelay.OutboxStatusPending ||
+					modelStatus == outboxrelay.OutboxStatusFailed ||
+					modelStatus == outboxrelay.OutboxStatusProcessing) && modelAttempts < maxAttempts
+				if !claimable {
+					if calls.Load() != 0 {
+						rt.Fatalf("step %d terminal/non-claimable status %s invoked subscriber %d times",
+							step, modelStatus, calls.Load())
+					}
+				} else {
+					if calls.Load() != 1 {
+						rt.Fatalf("step %d claimable status %s expected 1 subscriber call, got %d",
+							step, modelStatus, calls.Load())
+					}
+					switch action {
+					case 0:
+						modelStatus = outboxrelay.OutboxStatusDone
+						modelAttempts++
+					case 1:
+						modelAttempts++
+						if modelAttempts >= maxAttempts {
+							modelStatus = outboxrelay.OutboxStatusDead
+							modelDLQExists = true
+						} else {
+							modelStatus = outboxrelay.OutboxStatusFailed
+						}
+					case 2:
+						// Reschedule restores pending without consuming attempts.
+						modelStatus = outboxrelay.OutboxStatusPending
+					}
+				}
+
+			case 3:
+				// Simulate worker claiming (if claimable) and crashing with an expired lease, then Sweep.
+				if modelStatus == outboxrelay.OutboxStatusPending || modelStatus == outboxrelay.OutboxStatusFailed {
+					modelAttempts++
+					stale := time.Now().Add(-5 * time.Minute)
+					if err := db.Exec(
+						"UPDATE outbox_event_models SET status = ?, attempts = ?, updated_at = ? WHERE id = ?",
+						outboxrelay.OutboxStatusProcessing, modelAttempts, stale, id,
+					).Error; err != nil {
+						rt.Fatalf("step %d simulate crashed lease: %v", step, err)
+					}
+					if _, err := relay.Sweep(context.Background()); err != nil {
+						rt.Fatalf("step %d Sweep: %v", step, err)
+					}
+					if modelAttempts >= maxAttempts {
+						modelStatus = outboxrelay.OutboxStatusDead
+						modelDLQExists = true
+					} else {
+						// Lease expired before MaxAttempts: Sweep enqueues it, DB remains processing until reclaimed,
+						// so verify immediately and reclaim via a succeeding/failing dispatch or keep status consistent.
+						modelStatus = outboxrelay.OutboxStatusProcessing
+					}
+				} else if modelStatus == outboxrelay.OutboxStatusProcessing {
+					// Already stuck in expired processing with attempts < maxAttempts: Dispatch reclaims it.
+					var calls atomic.Int32
+					relay.On("article.published", func(_ context.Context, _ outboxrelay.Event) error {
+						calls.Add(1)
+						return nil
+					})
+					if err := relay.Dispatch(context.Background(), id); err != nil {
+						rt.Fatalf("step %d reclaim Dispatch: %v", step, err)
+					}
+					if calls.Load() != 1 {
+						rt.Fatalf("step %d expired processing row not reclaimed: calls=%d", step, calls.Load())
+					}
+					modelStatus = outboxrelay.OutboxStatusDone
+					modelAttempts++
+				}
+
+			case 4:
+				err := replayer.Replay(context.Background(), deadletter.Record{
+					Stream:   outboxrelay.ReplayStream,
+					CdcJobID: fmt.Sprintf("outbox:%s", id.String()),
+				})
+				if modelStatus == outboxrelay.OutboxStatusDead {
+					if err != nil {
+						rt.Fatalf("step %d manual replay on dead row failed: %v", step, err)
+					}
+					modelStatus = outboxrelay.OutboxStatusPending
+					modelAttempts = 0
+				} else if !errors.Is(err, deadletter.ErrSkipped) {
+					rt.Fatalf("step %d manual replay on %s expected ErrSkipped, got %v", step, modelStatus, err)
+				}
+			}
+
+			got := load(t, db, id)
+			if got.Status != modelStatus || got.Attempts != modelAttempts {
+				rt.Fatalf("step %d (action=%d) DB drift: got=(%s, attempts=%d) want=(%s, attempts=%d)",
+					step, action, got.Status, got.Attempts, modelStatus, modelAttempts)
+			}
+			if got.Attempts > maxAttempts {
+				rt.Fatalf("step %d attempts %d exceeded maxAttempts %d", step, got.Attempts, maxAttempts)
+			}
+			if modelDLQExists {
+				cnt, rec := countOutboxDLQ(t, db, id)
+				if cnt != 1 {
+					rt.Fatalf("step %d expected 1 DLQ row for dead outbox event, got %d", step, cnt)
+				}
+				if got.Status == outboxrelay.OutboxStatusDead && rec.Status != deadletter.StatusPending {
+					rt.Fatalf("step %d dead outbox event DLQ status=%s want pending", step, rec.Status)
+				}
+			}
+		}
+	})
 }

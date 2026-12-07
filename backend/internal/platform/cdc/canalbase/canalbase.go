@@ -4,8 +4,8 @@
 // 日志适配、表过滤正则、全量转储范围。业务子包（river / imageref）只提供
 // "schema.table → 处理逻辑"的映射，不再各自调用 canal.NewCanal。
 //
-// 刻意不接管 Run：river 需要 RunFrom(master.Position()) 做位点恢复，
-// imageref 用 Run()，两者启动语义不同，由业务自己决定。
+// 刻意不接管 Run：river 与 imageref 的启动与全量转储恢复语义由业务子包自己决定；
+// 公共的位点持久化由本包的 MasterInfo 提供，各子包用独立文件名隔离。
 package canalbase
 
 import (

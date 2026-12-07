@@ -18,6 +18,7 @@ import tokensCss from "~/assets/css/tokens.css?raw";
 import JellyLauncher from "~/components/jelly/JellyLauncher.vue";
 import { provideJellyAssistant } from "~/composables/useJellyAssistant";
 import { provideJellyReaderContext } from "~/composables/useJellyReaderContext";
+import { JELLY_CHAT_STORAGE_PREFIX } from "~/utils/jellyChatSync";
 import { themeBodyClass, themeHtmlClass, themeRootClass } from "~/utils/themeClass";
 import { buildThemeInitScript } from "~/utils/themePreference";
 import { beginThemeSwitch } from "~/utils/themeTransition";
@@ -64,7 +65,7 @@ onMounted(() => {
   try {
     for (let index = 0; index < window.localStorage.length; index += 1) {
       const key = window.localStorage.key(index);
-      if (key && key.startsWith("jelly:chat:")) {
+      if (key && key.startsWith(JELLY_CHAT_STORAGE_PREFIX)) {
         jellyPanelMounted.value = true;
         break;
       }

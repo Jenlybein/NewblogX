@@ -35,6 +35,8 @@ import (
 	"gorm.io/gorm"
 )
 
+const masterFileName = "master.yaml"
+
 // River 从 MySQL 的 binlog 增量维护文章搜索投影。
 type River struct {
 	canal *canal.Canal // MySQL 的 canal 实例
@@ -50,7 +52,7 @@ type River struct {
 
 	wg sync.WaitGroup
 
-	master *masterInfo // 位点
+	master *canalbase.MasterInfo // 位点
 
 	syncCh        chan posSaver // 位点落盘通道
 	flushInterval time.Duration // 定时刷盘间隔（零值默认 3s）
@@ -73,7 +75,7 @@ func NewRiver(config conf.River, logger *logrus.Logger, db *gorm.DB, esClient *e
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 
 	var err error
-	if r.master, err = loadMasterInfo(r.cfg.DataDir, r.log); err != nil {
+	if r.master, err = canalbase.LoadMasterInfo(r.cfg.DataDir, masterFileName, r.log); err != nil {
 		return nil, errors.Trace(err)
 	}
 

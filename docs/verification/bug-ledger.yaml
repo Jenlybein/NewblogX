@@ -79,8 +79,9 @@ bugs:
       - "commit:ad2a7876"
     classification: deterministic_regression
     non_property_reason: "单点 SQL 插入漏写 `id` 列，固定真 MySQL 写入契约用例即可 100% 锁死，无额外随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/adapter/mysql/article_repo_integration_test.go#TestTagRepoReplaceAndLoad"
+    status: bound
   - id: BUG-004
     batch: T8
     module: article
@@ -91,8 +92,12 @@ bugs:
       - "issue:#134"
     classification: fuzz
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/utils/markdown/svg_prop_test.go#TestInlineSvgSanitizationProperty"
+      - "backend/utils/markdown/svg_prop_test.go#FuzzInlineSvgMarkdown"
+      - "backend/utils/markdown/testdata/fuzz/FuzzInlineSvgMarkdown/seed_svg_figure_with_xss"
+      - "backend/utils/markdown/svg_downstream_test.go#TestSvgSurvivesRoundTripForRendering"
+    status: bound
   - id: BUG-005
     batch: T8
     module: article
@@ -101,8 +106,10 @@ bugs:
       - "commit:05c8a9d6"
     classification: deterministic_regression
     non_property_reason: "路由与 handler query 泛型类型不匹配的固定接线缺陷，HTTP 回归用例即可覆盖。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/adapter/http/e2e_subdomain_integration_test.go#TestSubdomainEndpointsEndToEnd"
+      - "backend/internal/article/adapter/http/golden_integration_test.go#TestArticleGolden"
+    status: bound
   - id: BUG-006
     batch: T8
     module: article
@@ -111,8 +118,10 @@ bugs:
       - "commit:05c8a9d6"
     classification: deterministic_regression
     non_property_reason: "DTO 结构体字段可见性与读模型投影缺失问题，由 20×12 逐字节 golden 快照精确守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/adapter/http/golden_integration_test.go#TestArticleGolden"
+      - "backend/internal/article/adapter/http/e2e_subdomain_integration_test.go#TestSubdomainEndpointsEndToEnd"
+    status: bound
   - id: BUG-007
     batch: T8
     module: article
@@ -121,8 +130,10 @@ bugs:
       - "commit:05c8a9d6"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/app/article_prop_test.go#TestDeleteEmptySlicesSafeProperty"
+      - "backend/internal/article/adapter/mysql/social_repo_favorite_edges_integration_test.go#TestDeleteFolderCascadesWithoutTouchingArticles"
+    status: bound
   - id: BUG-008
     batch: T8
     module: article
@@ -131,8 +142,11 @@ bugs:
       - "commit:05c8a9d6"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/app/article_prop_test.go#TestArticleSoftDeleteAndOutboxProperty"
+      - "backend/internal/article/adapter/mysql/article_repo_integration_test.go#TestArticleRepoCRUD"
+      - "backend/internal/article/adapter/mysql/collection_repo_integration_test.go#TestCollectionRepo_UpdatePersistsSoftDelete"
+    status: bound
   - id: BUG-009
     batch: T8
     module: article
@@ -141,8 +155,10 @@ bugs:
       - "commit:630a46a0"
     classification: deterministic_regression
     non_property_reason: "Go 结构体导出性与 GORM 反射约定缺陷，真 MySQL 写入契约测试即可确定捕获。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/adapter/mysql/article_repo_integration_test.go#TestArticleRepoCRUD"
+      - "backend/internal/testkit/schema/columns_static_test.go#TestColumnNamesAgreeWithSchemaSQL"
+    status: bound
   - id: BUG-010
     batch: T8
     module: article
@@ -152,8 +168,10 @@ bugs:
       - "doc:docs/architecture/governance.md#L432"
     classification: deterministic_regression
     non_property_reason: "API 响应 DTO 形状与前端消费契约失配，由 golden 测试与 OpenAPI 派生类型静态锁定。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/adapter/mysql/author_profile_integration_test.go#TestTopRepoListCards"
+      - "backend/internal/article/adapter/http/golden_integration_test.go#TestArticleGolden"
+    status: bound
   - id: BUG-011
     batch: T8
     module: article
@@ -163,8 +181,11 @@ bugs:
       - "doc:docs/architecture/governance.md#L433"
     classification: deterministic_regression
     non_property_reason: "固定读投影缺字段与非零夹具断言问题，无复杂随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/adapter/mysql/author_profile_integration_test.go#TestAuthorProfileIncludesStats"
+      - "backend/internal/article/adapter/mysql/author_profile_integration_test.go#TestAuthorProfileWithoutStatRow"
+      - "backend/internal/article/adapter/http/golden_integration_test.go#TestArticleGolden"
+    status: bound
   - id: BUG-012
     batch: T8
     module: article
@@ -175,8 +196,11 @@ bugs:
       - "issue:#89"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/app/article_prop_test.go#TestDiggSequenceAndTargetStateProperty"
+      - "backend/internal/article/adapter/mysql/digg_repo_integration_test.go#TestDiggLegacySoftDeletedRowDoesNotBlockRelike"
+      - "backend/internal/article/adapter/mysql/digg_repo_integration_test.go#TestDiggToggleThreeTimesKeepsConsistent"
+    status: bound
   - id: BUG-013
     batch: T8
     module: article
@@ -186,8 +210,10 @@ bugs:
       - "pr:#184"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/app/article_prop_test.go#TestSitePolicyMatrixAndGuestRoleProperty"
+      - "backend/internal/article/app/service_sitepolicy_test.go#TestAdminIgnoresSitePolicy"
+    status: bound
   - id: BUG-014
     batch: T8
     module: article
@@ -197,8 +223,10 @@ bugs:
       - "pr:#183"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/app/article_prop_test.go#TestUpdatePublishedArticleProperty"
+      - "backend/internal/article/app/service_test.go#TestUpdatePublishedTriggersReReview"
+    status: bound
   - id: BUG-015
     batch: T8
     module: article
@@ -209,8 +237,11 @@ bugs:
       - "issue:#189"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/app/article_prop_test.go#TestArticleSoftDeleteAndOutboxProperty"
+      - "backend/internal/article/adapter/mysql/outbox_integration_test.go#TestOutboxWriterTxCommit"
+      - "backend/internal/article/adapter/mysql/outbox_integration_test.go#TestOutboxWriterTxRollback"
+    status: bound
   - id: BUG-016
     batch: T8
     module: article
@@ -220,8 +251,11 @@ bugs:
       - "pr:#222"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/app/article_prop_test.go#TestOutlineTreeSaveIdempotentAndVisibilityParityProperty"
+      - "backend/internal/article/app/outline_test.go#TestSaveOutlineIsIdempotent"
+      - "backend/internal/article/domain/outline/outline_test.go#TestBuildTreeRejectsCycleAndArticleAsParent"
+    status: bound
   - id: BUG-017
     batch: T8
     module: article
@@ -233,8 +267,12 @@ bugs:
       - "issue:#234"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/app/article_prop_test.go#TestDiggSequenceAndTargetStateProperty"
+      - "backend/internal/article/app/article_prop_test.go#TestFavoriteFolderScopedCountsAndHasArticleProperty"
+      - "backend/internal/article/adapter/http/favorite_remove_e2e_integration_test.go#TestUnfavoriteRemovesOnlyTargetFolderEndToEnd"
+      - "backend/internal/article/adapter/http/favorite_remove_e2e_integration_test.go#TestRemoveFavoriteItemsSuccessSemanticsEndToEnd"
+    status: bound
   - id: BUG-018
     batch: T8
     module: article
@@ -245,8 +283,11 @@ bugs:
       - "issue:#250"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/app/article_prop_test.go#TestCountLedgerSingleAuthorityAndClampProperty"
+      - "backend/internal/article/adapter/http/counter_authority_e2e_integration_test.go#TestCountsComeFromOneAuthority"
+      - "backend/internal/article/adapter/mysql/counter_flush_integration_test.go#TestReconcileArticleCountSelfHealsLostDelta"
+    status: bound
   - id: BUG-019
     batch: T8
     module: article
@@ -256,8 +297,10 @@ bugs:
       - "commit:8cad216f"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/app/article_prop_test.go#TestOutlineTreeSaveIdempotentAndVisibilityParityProperty"
+      - "backend/internal/article/adapter/http/project_named_migrate_e2e_integration_test.go#TestProjectDetailAdminCanOpenUndisplayedOverRealMySQL"
+    status: bound
   - id: BUG-020
     batch: T8
     module: article
@@ -267,8 +310,11 @@ bugs:
       - "issue:#302"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/domain/review/reason_prop_test.go#TestReviewRejectReasonRoundTripAndNonEmptyProperty"
+      - "backend/internal/article/app/subdomain_test.go#TestHandleReviewTaskRejectRequiresEnum"
+      - "backend/internal/article/app/batch_review_test.go#TestBatchRejectRequiresReasonCode"
+    status: bound
   - id: BUG-021
     batch: T8
     module: article
@@ -277,8 +323,11 @@ bugs:
       - "commit:72764b4e"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/app/publish_prop_test.go#TestSubmitQuotaConsumeAndRefundProperty"
+      - "backend/internal/article/app/submit_quota_test.go#TestUpdateResubmitReturnsQuotaOnSystemFailure"
+      - "backend/internal/article/app/batch_review_test.go#TestBatchHandleReviewTasksReportsPartialSuccess"
+    status: bound
   - id: BUG-022
     batch: T8
     module: article
@@ -289,8 +338,12 @@ bugs:
       - "issue:#319"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/app/article_prop_test.go#TestTaxonomyDisabledTagsAndCategoryDetachProperty"
+      - "backend/internal/article/adapter/mysql/taxonomy_repo_test.go#TestSaveTagRecreatesAfterSoftDelete"
+      - "backend/internal/article/adapter/mysql/taxonomy_repo_test.go#TestSaveCategoryRecreatesAfterSoftDelete"
+      - "backend/internal/article/adapter/mysql/taxonomy_repo_test.go#TestDeleteCategoryDetachesArticlesBeforeSoftDelete"
+    status: bound
   - id: BUG-023
     batch: T8
     module: article
@@ -300,8 +353,11 @@ bugs:
       - "pr:#341"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/app/publish_prop_test.go#TestQualityGateBucketInvariantProperty"
+      - "backend/internal/ai/adapter/mysql/repo_integration_test.go#TestScoreRepo_UpsertAcceptsArticleNotYetCreated"
+      - "backend/internal/ai/adapter/mysql/repo_integration_test.go#TestScoreRepo_UpsertKeepsSingleRowOnMySQL"
+    status: bound
   - id: BUG-024
     batch: T8
     module: article
@@ -312,8 +368,12 @@ bugs:
       - "issue:#343"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/app/article_prop_test.go#TestFavoriteFolderScopedCountsAndHasArticleProperty"
+      - "backend/internal/article/adapter/mysql/social_repo_favorite_edges_integration_test.go#TestFoldersExposeRealCountsAndHasArticle"
+      - "backend/internal/article/adapter/mysql/social_repo_favorite_edges_integration_test.go#TestSaveFolderRevivesSoftDeletedName"
+      - "backend/internal/article/adapter/mysql/social_repo_favorite_edges_integration_test.go#TestDeleteItemsByArticleRecountsFolders"
+    status: bound
   - id: BUG-025
     batch: T8
     module: article
@@ -325,8 +385,11 @@ bugs:
       - "pr:#386"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/app/article_prop_test.go#TestAuthorProfileVisitedCountSumProperty"
+      - "backend/internal/article/app/author_profile_test.go#TestAuthorProfileReadsVisitedTotalFromArticles"
+      - "backend/internal/article/adapter/mysql/author_profile_integration_test.go#TestAuthorProfileIncludesStats"
+    status: bound
   - id: BUG-026
     batch: T8
     module: article
@@ -336,8 +399,11 @@ bugs:
       - "pr:#387"
     classification: deterministic_regression
     non_property_reason: "同步外部 LLM 耗时超过 HTTP 超时的架构流程缺陷，需通过异步状态机用例确认提交立即返回 `pending_review` 并入 `outbox`。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/app/service_test.go#TestCreateCleanSubmitIsPublishedButPendingReview"
+      - "backend/internal/article/app/submit_risk_test.go#TestCreateLowRiskStillPublishesPendingReview"
+      - "backend/internal/article/app/publish_judge_test.go#TestPublishChain_PolicyMatrixEndToEnd"
+    status: bound
   - id: BUG-027
     batch: T8
     module: article
@@ -347,8 +413,11 @@ bugs:
       - "pr:#481"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/app/publish_prop_test.go#TestPublishJudgeUnifiedGateAndNoLeakProperty"
+      - "backend/internal/article/app/publish_prop_test.go#TestQualityGateBucketInvariantProperty"
+      - "backend/internal/article/app/publish_judge_test.go#TestPublishChain_PolicyMatrixEndToEnd"
+    status: bound
   - id: BUG-028
     batch: T8
     module: article
@@ -359,8 +428,11 @@ bugs:
       - "issue:#497"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/app/publish_prop_test.go#TestSubmitPipelineThreeGateMatrixProperty"
+      - "backend/internal/article/app/submit_pipeline_test.go#TestSubmitPipeline_E1_UpdateSubmitHitDraftKeepsQuota"
+      - "backend/internal/article/app/submit_pipeline_test.go#TestSubmitPipeline_E4_PlainDraftHitDraftDoesNotEmitFilterDrafted"
+    status: bound
   - id: BUG-029
     batch: T8
     module: article
@@ -370,8 +442,11 @@ bugs:
       - "pr:#513"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/app/publish_prop_test.go#TestSubmitPipelineThreeGateMatrixProperty"
+      - "backend/internal/article/app/content_dispose_test.go#TestCreateRejectsMaskedBlockTier"
+      - "backend/internal/article/app/content_dispose_test.go#TestUpdateRejectsMaskedBlockTier"
+    status: bound
   - id: BUG-030
     batch: T8
     module: article
@@ -381,8 +456,11 @@ bugs:
       - "pr:#521"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/app/publish_prop_test.go#TestPublishJudgeDeferredRedeliveryProperty"
+      - "backend/internal/article/app/publish_judge_test.go#TestPublishJudge_DeferredComplianceRejudgesOnRescheduledDelivery"
+      - "backend/internal/article/app/publish_judge_test.go#TestPublishJudge_SkipsExaminingArticleWithPendingReviewTask"
+    status: bound
   - id: BUG-031
     batch: T8
     module: article
@@ -392,8 +470,11 @@ bugs:
       - "pr:#521"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/app/publish_prop_test.go#TestUpdateOwnershipAndPublishGateBeforeFilterProperty"
+      - "backend/internal/article/app/submit_pipeline_test.go#TestSubmitPipeline_UpdatePublishGateBeforeFilter"
+      - "backend/internal/article/app/submit_pipeline_test.go#TestSubmitPipeline_E2_UpdateOwnershipBeforeFilter"
+    status: bound
   - id: BUG-032
     batch: T8
     module: article
@@ -403,8 +484,10 @@ bugs:
       - "pr:#521"
     classification: deterministic_regression
     non_property_reason: "单个错误类型映射遗漏，固定协议码与文案断言即可验证。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/domain/taxonomy/taxonomy_test.go#TestTagInUseError"
+      - "backend/internal/article/app/tags_test.go#TestDeleteTagsRejectsTagStillReferencedByArticles"
+    status: bound
   - id: BUG-033
     batch: T8
     module: article
@@ -415,8 +498,10 @@ bugs:
       - "issue:#54"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/app/article_prop_test.go#TestSitePolicyMatrixAndGuestRoleProperty"
+      - "backend/internal/article/domain/rule_test.go#TestWritePolicyMatrix"
+    status: bound
   - id: BUG-034
     batch: T8
     module: article
@@ -426,8 +511,10 @@ bugs:
       - "pr:#485"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/domain/tags_prop_test.go#TestArticleTagLimitAndNormalizationProperty"
+      - "backend/internal/article/app/publish_prop_test.go#TestArticleTagLimitAppBoundaryProperty"
+    status: bound
   - id: BUG-035
     batch: T8
     module: article
@@ -435,10 +522,11 @@ bugs:
     sources:
       - "commit:04cdd57f"
       - "pr:#162"
-    classification: property
-    non_property_reason: null
-    test_ref: null
-    status: pending
+    classification: deterministic_regression
+    non_property_reason: "核对 commit 04cdd57f 实际改动仅位于 `site/adapter/mysql/sidebar_data.go` 的单条 SQL `NOT IN` 排除子句（`site` 模块属 T9 独占改动域，禁止用 SQLite 冒充 MySQL），已由真 MySQL 集成回归用例 `TestSidebarDataHotArticlesOrdersByDiggAndExcludesPinned` 精确守卫。"
+    test_ref:
+      - "backend/internal/site/adapter/mysql/sidebar_data_integration_test.go#TestSidebarDataHotArticlesOrdersByDiggAndExcludesPinned"
+    status: bound
   - id: BUG-036
     batch: T8
     module: article
@@ -448,8 +536,11 @@ bugs:
       - "pr:#171"
     classification: deterministic_regression
     non_property_reason: "路由重复注册与 e2e 路径对齐为固定接线问题，路由守卫与契约对账可确定验证。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/http/router/contract_routes_test.go#TestContractMatchesRoutes"
+      - "backend/internal/article/adapter/http/collection_e2e_integration_test.go#TestCollectionStalePlaceholderAndCleanup"
+      - "backend/internal/article/app/outline_test.go#TestAdminOutlineKeepsDeletedArticleTitleAndReason"
+    status: bound
   - id: BUG-037
     batch: T8
     module: article
@@ -461,8 +552,13 @@ bugs:
       - "issue:#414"
     classification: fuzz
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/article/adapter/http/content_display_prop_test.go#TestContentDisplayImageRewriteProperty"
+      - "backend/internal/article/adapter/http/content_display_prop_test.go#TestContentDisplayImageRewriteUnicodeExpansion"
+      - "backend/internal/article/adapter/http/content_display_prop_test.go#FuzzContentDisplayImageRewrite"
+      - "backend/internal/article/adapter/http/testdata/fuzz/FuzzContentDisplayImageRewrite/seed_mixed_imgs"
+      - "backend/internal/article/adapter/http/testdata/fuzz/FuzzContentDisplayImageRewrite/8f7dfea72337122e"
+    status: bound
   - id: BUG-038
     batch: T8
     module: comment
@@ -473,8 +569,10 @@ bugs:
       - "issue:#89"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/comment/app/comment_prop_test.go#TestRootAndReplyParentIDInvariantProperty"
+      - "backend/internal/comment/adapter/mysql/comment_repo_integration_test.go#TestRootCommentDoesNotViolateParentForeignKey"
+    status: bound
   - id: BUG-039
     batch: T8
     module: comment
@@ -484,8 +582,10 @@ bugs:
       - "pr:#511"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/comment/app/comment_prop_test.go#TestCommentFilterDispositionProperty"
+      - "backend/internal/comment/app/disposition_test.go#TestCreateRejectsWhenBlockActionIsDraft"
+    status: bound
   - id: BUG-040
     batch: T8
     module: comment
@@ -495,8 +595,11 @@ bugs:
       - "pr:#490"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/comment/app/comment_prop_test.go#TestAdminBatchRemoveAndEffectiveStatusProperty"
+      - "backend/internal/comment/app/comment_prop_test.go#TestNormalizeAdminMuteDaysProperty"
+      - "backend/internal/comment/adapter/mysql/comment_admin_integration_test.go#TestSoftDeleteKeepsStatusColumn"
+    status: bound
   - id: BUG-041
     batch: T8
     module: filter
@@ -513,8 +616,13 @@ bugs:
       - "issue:#402"
     classification: fuzz
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/contentfilter/contentfilter_prop_test.go#TestEngineFullwidthAndObfuscationProperty"
+      - "backend/internal/platform/contentfilter/contentfilter_prop_test.go#TestEngineNormalizationIdempotenceProperty"
+      - "backend/internal/platform/contentfilter/contentfilter_prop_test.go#FuzzContentFilterEngine"
+      - "backend/internal/platform/contentfilter/testdata/fuzz/FuzzContentFilterEngine/seed_fullwidth_and_zerowidth"
+      - "backend/internal/platform/http/router/content_filter_gate_test.go#TestContentFilterHitsRejectsAnonymous"
+    status: bound
   - id: BUG-042
     batch: T8
     module: filter
@@ -524,8 +632,9 @@ bugs:
       - "pr:#405"
     classification: deterministic_regression
     non_property_reason: "特定中文词表运营误报语料收紧，无随机算法公式，以固定词表回归语料与过滤测试守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/content-filter/test/wordlist.test.mjs#buildCandidates：双字词按类目分档（通用类丢、毒品与假证留）"
+    status: bound
   - id: BUG-043
     batch: T8
     module: filter
@@ -535,8 +644,10 @@ bugs:
       - "pr:#441"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/contentfilter/contentfilter_prop_test.go#TestMissingRequiredCategoriesProperty"
+      - "backend/cmd/cli/flag_filter_coverage_test.go#TestFlagFilterCoverageReportsMissingCategories"
+    status: bound
   - id: BUG-044
     batch: T8
     module: filter
@@ -544,10 +655,14 @@ bugs:
     sources:
       - "commit:c6aaac05"
       - "pr:#442"
-    classification: property
-    non_property_reason: null
-    test_ref: null
-    status: pending
+    classification: deterministic_regression
+    non_property_reason: "核对 commit c6aaac05 实际改动为离线 Node 词表主干补全脚本 `scripts/content-filter/covering-stems.mjs`（不在 Go 运行时模块域内），由三组离线脚本单测锁死推导规则，并附 Go 引擎子串覆盖单调性 rapid 属性测试交叉佐证。"
+    test_ref:
+      - "scripts/content-filter/test/covering-stems.test.mjs#推导：只补缺失的主干，且要求至少两条变体支撑"
+      - "scripts/content-filter/test/covering-stems-prefix.test.mjs#剥前缀：连续剥最多三层，剥完还有内容"
+      - "scripts/content-filter/test/covering-stems-short.test.mjs#推导：两字全中文的单变体主干会被补上"
+      - "backend/internal/platform/contentfilter/contentfilter_prop_test.go#TestEngineStemSubstringMonotonicityProperty"
+    status: bound
   - id: BUG-045
     batch: T8
     module: filter
@@ -555,10 +670,13 @@ bugs:
     sources:
       - "commit:0854bdaa"
       - "pr:#443"
-    classification: property
-    non_property_reason: null
-    test_ref: null
-    status: pending
+    classification: deterministic_regression
+    non_property_reason: "核对 commit 0854bdaa 实际改动仅位于离线 Node 词表构建脚本 `scripts/content-filter/lib/wordlist.mjs`（按固定中文类目触发词证据收纳无标签裸词），由离线词表单测确定守卫。"
+    test_ref:
+      - "scripts/content-filter/test/untagged-evidence.test.mjs#hasCategoryEvidence：命中触发词才算有证据"
+      - "scripts/content-filter/test/untagged-evidence.test.mjs#buildCandidates：无标签裸词按证据收下，并走同一个类目细分"
+      - "scripts/content-filter/test/wordlist.test.mjs#buildCandidates：无标签词只收带类目证据的，--include-untagged 时才全收（按违法兜底）"
+    status: bound
   - id: BUG-046
     batch: T8
     module: filter
@@ -568,8 +686,10 @@ bugs:
       - "pr:#444"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/contentfilter/contentfilter_prop_test.go#TestNormalizeWordsIdempotentAndStrictProperty"
+      - "scripts/content-filter/test/no-truncation.test.mjs#selectWithinLimit：limit 0 / 负数 / 非数字 都表示不截断"
+    status: bound
   - id: BUG-047
     batch: T8
     module: filter
@@ -579,8 +699,11 @@ bugs:
       - "pr:#445"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/contentfilter/contentfilter_prop_test.go#TestMaskedSpansExcludesWhitelistAndMergesOverlapProperty"
+      - "backend/cmd/cli/flag_filter_coverage_test.go#TestFlagFilterCoverageIsReadOnlyOnEmptyDatabase"
+      - "backend/cmd/cli/flag_filter_sweep_category_test.go#TestSweepReportCountsEntityCategories"
+    status: bound
   - id: BUG-048
     batch: T8
     module: filter
@@ -590,8 +713,11 @@ bugs:
       - "pr:#446"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/contentfilter/contentfilter_prop_test.go#TestTwoLayerWhitelistPhraseVsWordProperty"
+      - "backend/internal/platform/contentfilter/testdata/fuzz/FuzzContentFilterEngine/seed_whitelist_phrases"
+      - "backend/internal/platform/contentfilter/whitelist_phrase_test.go#TestPhraseWhitelistOnlyExemptsThatPhrase"
+    status: bound
   - id: BUG-049
     batch: T8
     module: filter
@@ -601,8 +727,11 @@ bugs:
       - "pr:#447"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/contentfilter/contentfilter_prop_test.go#TestCountWhitelistThreeWayConsistencyProperty"
+      - "backend/cmd/cli/flag_filter_import_test.go#TestImportContentFilterPreservesOtherFields"
+      - "backend/cmd/cli/flag_filter_coverage_whitelist_test.go#TestCoverageReportWhitelistNumbersAddUp"
+    status: bound
   - id: BUG-050
     batch: T8
     module: filter
@@ -612,8 +741,11 @@ bugs:
       - "pr:#458"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/filter/app/filter_prop_test.go#TestFilterServiceSurfaceAndMaskedTierProperty"
+      - "backend/internal/user/app/filter_test.go#TestUpdateProfileRejectsNicknameHit"
+      - "backend/internal/user/app/filter_test.go#TestUpdateProfileRejectsUsernameHit"
+    status: bound
   - id: BUG-051
     batch: T8
     module: filter
@@ -623,8 +755,11 @@ bugs:
       - "pr:#493"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/filter/app/filter_prop_test.go#TestFilterServiceSurfaceAndMaskedTierProperty"
+      - "backend/internal/article/app/publish_prop_test.go#TestSubmitPipelineThreeGateMatrixProperty"
+      - "backend/app/article_filter_bridge_test.go#TestBridgeReportsBlockRejectOnlyWhenConfigured"
+    status: bound
   - id: BUG-052
     batch: T8
     module: moderation
@@ -635,8 +770,11 @@ bugs:
       - "issue:#359"
     classification: deterministic_regression
     non_property_reason: "原评论独立审核系统已由 #400（`3988c7a5`）正式退场，仅保留历史演变记录与现行过滤/违规计分状态机回归。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/comment/adapter/mysql/comment_retire_examining_integration_test.go#TestRetireExaminingMigratesLegacyRows"
+      - "backend/internal/moderation/app/service_test.go#TestRecord_Idempotent"
+      - "backend/internal/moderation/app/moderation_prop_test.go#TestViolationScoringAndIdempotencyProperty"
+    status: bound
   - id: BUG-053
     batch: T8
     module: moderation
@@ -650,8 +788,12 @@ bugs:
       - "issue:#417"
     classification: gate_canary
     non_property_reason: "DDL 列类型与 SQL 语句分隔格式属于静态 schema 契约不变量，由真 MySQL 列比对测试与迁移往返测试守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/moderation/adapter/mysql/events_schema_test.go#TestViolationEventScoreSchemaContract"
+      - "backend/internal/testkit/schema/columns_static_test.go#TestColumnNamesAgreeWithSchemaSQL"
+      - "backend/internal/testkit/schema/columns_integration_test.go#TestProjectionRowsMatchDatabase"
+      - "backend/internal/platform/mysql/ddl/migrate_roundtrip_test.go#TestColumnAdditionsMatchSchemaSQL"
+    status: bound
   - id: BUG-054
     batch: T8
     module: search
@@ -661,8 +803,9 @@ bugs:
       - "doc:docs/architecture/governance.md#L435"
     classification: gate_canary
     non_property_reason: "Go 枚举词表重复声明导致 OpenAPI 契约收窄，属于编译期/契约枚举一致性守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/search/app/search_prop_test.go#TestVisibilityStatusAliasesKernelEnum"
+    status: bound
   - id: BUG-055
     batch: T8
     module: search
@@ -674,8 +817,10 @@ bugs:
       - "pr:#185"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/search/app/search_prop_test.go#TestSearchSourceWhitelistMatchesExtractedFieldsProperty"
+      - "backend/internal/search/app/dsl_golden_test.go#TestSearchDSLGolden"
+    status: bound
   - id: BUG-056
     batch: T8
     module: search
@@ -685,8 +830,9 @@ bugs:
       - "pr:#363"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/search/app/search_prop_test.go#TestSearchKeywordMatchesAuthorNicknameProperty"
+    status: bound
   - id: BUG-057
     batch: T8
     module: search
@@ -696,8 +842,10 @@ bugs:
       - "pr:#383"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/search/app/search_prop_test.go#TestSearchHighlightContractProperty"
+      - "backend/internal/search/app/search_response_test.go#TestExtractResponseShape"
+    status: bound
 
   # ── Batch T9：后端平台与协作批（ai / platform / site / user / auth / media / chat / notification / analytics / kernel） ──
   - id: BUG-058

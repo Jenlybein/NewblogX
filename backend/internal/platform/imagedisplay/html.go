@@ -74,9 +74,35 @@ type imgSpan struct {
 	tag   string
 }
 
+// asciiLower 仅将 ASCII 大写字母 'A'..'Z' 折叠为 'a'..'z'，严格保持字节长度与
+// 字节偏移 1:1 不变。
+//
+// 不能使用 strings.ToLower：它会将非法 UTF-8 字节（1B）替换为 U+FFFD（3B），
+// 也会把合法 Unicode 字符（如土耳其语 'İ' U+0130：2B → 3B）展开变长，导致用
+// lower 的字节下标回切原始 html/tag 时截断错位甚至 panic。
+func asciiLower(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			if b.Len() == 0 {
+				b.Grow(len(s))
+				b.WriteString(s[:i])
+			}
+			b.WriteByte(c + ('a' - 'A'))
+		} else if b.Len() > 0 {
+			b.WriteByte(c)
+		}
+	}
+	if b.Len() == 0 {
+		return s
+	}
+	return b.String()
+}
+
 // imgTagSpans 找出所有 <img ...> 标签的位置（大小写不敏感）。
 func imgTagSpans(html string) []imgSpan {
-	lower := strings.ToLower(html)
+	lower := asciiLower(html)
 	var out []imgSpan
 	from := 0
 	for {
@@ -106,7 +132,7 @@ func imgTagSpans(html string) []imgSpan {
 
 // srcOf 从一段 <img ...> 里取出 src 的值（单双引号都认）。
 func srcOf(tag string) string {
-	lower := strings.ToLower(tag)
+	lower := asciiLower(tag)
 	idx := strings.Index(lower, "src=")
 	if idx < 0 {
 		return ""
@@ -134,7 +160,7 @@ func srcOf(tag string) string {
 
 // replaceSrc 把标签里的 src 值换成新地址，保留引号风格与其余属性。
 func replaceSrc(tag, newSrc string) string {
-	lower := strings.ToLower(tag)
+	lower := asciiLower(tag)
 	idx := strings.Index(lower, "src=")
 	if idx < 0 {
 		return tag

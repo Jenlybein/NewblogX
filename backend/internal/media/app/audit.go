@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"time"
 
 	"myblogx/internal/apperr"
 	"myblogx/internal/media/domain"
@@ -51,8 +52,16 @@ func (s *Service) ApproveAudit(ctx context.Context, id domain.ImageID) (*domain.
 	if !image.Status.CanTransition(domain.StatusPass, domain.AuditSourceManual) {
 		return nil, apperr.NewWithMessage(apperr.CodeImageAuditInvalid, "当前状态无需放行")
 	}
-	if _, err := s.applyTransition(ctx, &image, domain.StatusPass, domain.AuditSourceManual); err != nil {
+	changed, err := s.applyTransition(ctx, &image, domain.StatusPass, domain.AuditSourceManual)
+	if err != nil {
 		return nil, err
+	}
+	if !changed {
+		if image.Status == domain.StatusBlocked {
+			return nil, apperr.NewWithMessage(apperr.CodeImageAuditInvalid,
+				"该图已被判定违规（对象已删除），不能放行")
+		}
+		return nil, apperr.NewWithMessage(apperr.CodeImageAuditInvalid, "当前状态无需放行")
 	}
 	return &image, nil
 }
@@ -68,8 +77,12 @@ func (s *Service) RejectAudit(ctx context.Context, id domain.ImageID) (*domain.I
 	if image.Status == domain.StatusBlocked {
 		return nil, apperr.NewWithMessage(apperr.CodeImageAuditInvalid, "该图已被判定违规")
 	}
-	if _, err := s.applyTransition(ctx, &image, domain.StatusBlocked, domain.AuditSourceManual); err != nil {
+	changed, err := s.applyTransition(ctx, &image, domain.StatusBlocked, domain.AuditSourceManual)
+	if err != nil {
 		return nil, err
+	}
+	if !changed && image.Status == domain.StatusBlocked {
+		return nil, apperr.NewWithMessage(apperr.CodeImageAuditInvalid, "该图已被判定违规")
 	}
 	return &image, nil
 }
@@ -84,7 +97,8 @@ func (s *Service) SweepAuditTimeout(ctx context.Context, beforeUnix int64) (int,
 		return 0, nil
 	}
 	pending := domain.StatusPending
-	images, _, err := s.repo.List(ctx, domain.Query{Page: 1, Limit: 100, Status: &pending})
+	cutoff := time.Unix(beforeUnix, 0)
+	images, _, err := s.repo.List(ctx, domain.Query{Page: 1, Limit: 100, Status: &pending, EndAt: &cutoff})
 	if err != nil {
 		return 0, err
 	}

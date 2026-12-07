@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
@@ -297,12 +298,82 @@ func (r *Relay) sweepLoop() {
 	}
 }
 
+func (r *Relay) isSkippedEvent(name string) bool {
+	for _, skipped := range r.opts.SkipEventNames {
+		if skipped == name {
+			return true
+		}
+	}
+	return false
+}
+
+// reapExhausted 把已耗尽重试且不再处于有效租约的行（末次尝试崩溃的 processing
+// 或历史遗留的 exhausted failed）原子转入 dead 并写入 cdc_dead_letter（INV-OUTBOX-003）。
+func (r *Relay) reapExhausted(ctx context.Context) error {
+	cutoff := time.Now().Add(-r.opts.LeaseDuration)
+	q := r.db.WithContext(ctx).Model(&outboxRow{}).
+		Where("attempts >= ?", r.opts.MaxAttempts).
+		Where("((status = ? AND updated_at <= ?) OR status = ?)",
+			OutboxStatusProcessing, cutoff, OutboxStatusFailed)
+	if len(r.opts.SkipEventNames) > 0 {
+		q = q.Where("event_name NOT IN ?", r.opts.SkipEventNames)
+	}
+	var rows []outboxRow
+	if err := q.Order("id asc").Limit(r.opts.SweepLimit).Find(&rows).Error; err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if err := r.reapExhaustedRow(ctx, row, cutoff); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Relay) reapExhaustedRow(ctx context.Context, row outboxRow, cutoff time.Time) error {
+	if row.Attempts < r.opts.MaxAttempts || r.isSkippedEvent(row.EventName) {
+		return nil
+	}
+	if row.Status != OutboxStatusFailed && !(row.Status == OutboxStatusProcessing && !row.UpdatedAt.After(cutoff)) {
+		return nil
+	}
+	msg := row.LastError
+	if msg == "" {
+		msg = "outbox lease expired on final attempt"
+	}
+	msg = truncate(msg, 500)
+	now := time.Now().Truncate(time.Millisecond)
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		q := tx.Model(&outboxRow{}).
+			Where("id = ? AND status = ? AND attempts = ?", row.ID, row.Status, row.Attempts)
+		if row.Status == OutboxStatusProcessing {
+			q = q.Where("updated_at <= ?", cutoff)
+		}
+		res := q.Updates(map[string]any{
+			"status":     OutboxStatusDead,
+			"last_error": msg,
+			"updated_at": now,
+		})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return nil
+		}
+		return r.saveDeadLetterTx(tx, row, row.Attempts, msg)
+	})
+}
+
 // Sweep 扫描"可领取"的事件并入队（补偿路径），返回入队条数。
 //
 // 可领取 = 状态 pending/failed 且 available_at 已到且未耗尽重试。
+// 扫描前先收割末次尝试租约过期/已耗尽的悬挂行，避免永久卡死而不进死信。
 func (r *Relay) Sweep(ctx context.Context) (int, error) {
 	if r == nil || r.db == nil {
 		return 0, nil
+	}
+	if err := r.reapExhausted(ctx); err != nil {
+		return 0, err
 	}
 
 	var ids []ctype.ID
@@ -445,46 +516,52 @@ func (r *Relay) Dispatch(ctx context.Context, id ctype.ID) error {
 		return err
 	}
 
-	claimed, err := r.claim(ctx, id)
+	claimedAttempts, leaseAt, claimed, err := r.claim(ctx, row)
 	if err != nil {
 		return err
 	}
 	if !claimed {
+		if row.Attempts >= r.opts.MaxAttempts {
+			return r.reapExhaustedRow(ctx, row, time.Now().Add(-r.opts.LeaseDuration))
+		}
 		return nil
 	}
 
-	dispatchErr := r.runSubscribers(ctx, row)
+	dispatchErr := r.runSubscribers(ctx, row, claimedAttempts)
 	if dispatchErr == nil {
-		return r.markDone(ctx, id)
+		return r.markDone(ctx, id, claimedAttempts, leaseAt)
 	}
 	// 订阅者可以要求「把这条事件推迟到将来」：它既不是完成也不是失败，
 	// 记账阶段必须走第三条路径，否则会被 markDone / markFailed 覆盖。
 	var reschedule *RescheduleError
 	if errors.As(dispatchErr, &reschedule) && reschedule != nil {
-		return r.markScheduled(ctx, id, row, reschedule)
+		return r.markScheduled(ctx, id, claimedAttempts, leaseAt, reschedule)
 	}
-	return r.markFailed(ctx, row, dispatchErr)
+	return r.markFailed(ctx, row, claimedAttempts, leaseAt, dispatchErr)
 }
 
-// claim 原子领取：只有成功把状态从 pending/failed 改成 processing 的 worker 才继续。
-//
-// 这是幂等的第一道防线：并发投递同一行时，条件 UPDATE 保证只有一个赢家。
-func (r *Relay) claim(ctx context.Context, id ctype.ID) (bool, error) {
-	q := r.claimable(r.db.WithContext(ctx).Model(&outboxRow{}).Where("id = ?", id))
+// claim 原子领取：按 attempts 快照做 CAS 条件 UPDATE，确保只有一个 worker 赢家
+// 且返回精确的 (claimedAttempts, leaseAt) 作为后续记账的租约围栏（INV-OUTBOX-003/004）。
+func (r *Relay) claim(ctx context.Context, row outboxRow) (int, time.Time, bool, error) {
+	leaseAt := time.Now().Truncate(time.Millisecond)
+	q := r.claimable(r.db.WithContext(ctx).Model(&outboxRow{}).Where("id = ?", row.ID))
 	res := q.
-		Where("attempts < ?", r.opts.MaxAttempts).
+		Where("attempts = ? AND attempts < ?", row.Attempts, r.opts.MaxAttempts).
 		Updates(map[string]any{
 			"status":     OutboxStatusProcessing,
 			"attempts":   gorm.Expr("attempts + 1"),
-			"updated_at": time.Now(),
+			"updated_at": leaseAt,
 		})
 	if res.Error != nil {
-		return false, res.Error
+		return 0, time.Time{}, false, res.Error
 	}
-	return res.RowsAffected > 0, nil
+	if res.RowsAffected == 0 {
+		return 0, time.Time{}, false, nil
+	}
+	return row.Attempts + 1, leaseAt, true, nil
 }
 
-func (r *Relay) runSubscribers(ctx context.Context, row outboxRow) error {
+func (r *Relay) runSubscribers(ctx context.Context, row outboxRow, claimedAttempts int) error {
 	subs := r.subscribers(row.EventName)
 	// 没人订阅不算失败：事件已经发生，只是当前没有下游关心它。
 	if len(subs) == 0 {
@@ -497,22 +574,28 @@ func (r *Relay) runSubscribers(ctx context.Context, row outboxRow) error {
 		AggregateType: row.AggregateType,
 		AggregateID:   row.AggregateID,
 		Payload:       row.Payload,
-		Attempts:      row.Attempts + 1,
+		Attempts:      claimedAttempts,
 	}
 
 	var errs []error
 	for _, s := range subs {
 		if err := s(ctx, e); err != nil {
+			var reschedule *RescheduleError
+			if errors.As(err, &reschedule) && reschedule != nil {
+				// 推迟重投立即短路后续订阅者，避免前置判定未通过却触发下游通知。
+				return err
+			}
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func (r *Relay) markDone(ctx context.Context, id ctype.ID) error {
-	now := time.Now()
+func (r *Relay) markDone(ctx context.Context, id ctype.ID, claimedAttempts int, leaseAt time.Time) error {
+	now := time.Now().Truncate(time.Millisecond)
 	return r.db.WithContext(ctx).Model(&outboxRow{}).
-		Where("id = ?", id).
+		Where("id = ? AND status = ? AND attempts = ? AND updated_at = ?",
+			id, OutboxStatusProcessing, claimedAttempts, leaseAt).
 		Updates(map[string]any{
 			"status":        OutboxStatusDone,
 			"dispatched_at": now,
@@ -521,37 +604,45 @@ func (r *Relay) markDone(ctx context.Context, id ctype.ID) error {
 		}).Error
 }
 
-func (r *Relay) markFailed(ctx context.Context, row outboxRow, dispatchErr error) error {
-	attempts := row.Attempts + 1
+func (r *Relay) markFailed(ctx context.Context, row outboxRow, claimedAttempts int, leaseAt time.Time, dispatchErr error) error {
 	msg := truncate(dispatchErr.Error(), 500)
+	now := time.Now().Truncate(time.Millisecond)
 
-	if attempts >= r.opts.MaxAttempts {
-		// 重试耗尽：这个事件交给人工处理（死信队列），不再自动重试。
-		if err := r.db.WithContext(ctx).Model(&outboxRow{}).
-			Where("id = ?", row.ID).
-			Updates(map[string]any{
-				"status":     OutboxStatusDead,
-				"last_error": msg,
-				"updated_at": time.Now(),
-			}).Error; err != nil {
-			return err
-		}
-		return r.saveDeadLetter(row, attempts, msg)
+	if claimedAttempts >= r.opts.MaxAttempts {
+		// 重试耗尽：同事务原子标记 dead 并写入死信队列（INV-OUTBOX-003）。
+		return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			res := tx.Model(&outboxRow{}).
+				Where("id = ? AND status = ? AND attempts = ? AND updated_at = ?",
+					row.ID, OutboxStatusProcessing, claimedAttempts, leaseAt).
+				Updates(map[string]any{
+					"status":     OutboxStatusDead,
+					"last_error": msg,
+					"updated_at": now,
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				return nil
+			}
+			return r.saveDeadLetterTx(tx, row, claimedAttempts, msg)
+		})
 	}
 
-	backoff := time.Duration(r.opts.BackoffMS*attempts) * time.Millisecond
+	backoff := time.Duration(r.opts.BackoffMS*claimedAttempts) * time.Millisecond
 	return r.db.WithContext(ctx).Model(&outboxRow{}).
-		Where("id = ?", row.ID).
+		Where("id = ? AND status = ? AND attempts = ? AND updated_at = ?",
+			row.ID, OutboxStatusProcessing, claimedAttempts, leaseAt).
 		Updates(map[string]any{
 			"status":       OutboxStatusFailed,
 			"available_at": time.Now().Add(backoff),
 			"last_error":   msg,
-			"updated_at":   time.Now(),
+			"updated_at":   now,
 		}).Error
 }
 
-func (r *Relay) saveDeadLetter(row outboxRow, attempts int, msg string) error {
-	return deadletter.SaveBatch(r.db, []deadletter.Item{{
+func (r *Relay) saveDeadLetterTx(tx *gorm.DB, row outboxRow, attempts int, msg string) error {
+	return deadletter.SaveBatch(tx, []deadletter.Item{{
 		Stream:      "outbox_relay",
 		CdcJobID:    fmt.Sprintf("outbox:%s", row.ID),
 		SourceTable: "outbox_event_models",
@@ -565,12 +656,19 @@ func (r *Relay) saveDeadLetter(row outboxRow, attempts int, msg string) error {
 	}})
 }
 
-// truncate 截断字符串，避免超长错误把列写爆（last_error 列宽 512）。
+// truncate 按 UTF-8 字符边界截断字符串，避免超长错误撑爆列宽或劈开多字节中文序列（last_error 列宽 512）。
 func truncate(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
 	if len(s) <= max {
 		return s
 	}
-	return s[:max]
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 var (

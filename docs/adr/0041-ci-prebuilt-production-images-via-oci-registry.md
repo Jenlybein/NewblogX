@@ -1,6 +1,6 @@
 # ADR-0041：生产镜像改由 CI 预构建并推送国内 OCI 镜像仓库
 
-- 状态：提议
+- 状态：已交付
 - 日期：2026-12-07
 - 来源：父 Spec [#560](https://github.com/Jenlybein/NewblogX/issues/560) · `/grill-with-docs` 设计访谈（2026-12-07，Q2 / Q15 / Q16 / Q22 / Q25 / Q26）
 
@@ -25,7 +25,7 @@
    - 运维文档与 `.env` 示例默认以**腾讯云 TCR**（与 [README.md](../../README.md) 现有腾讯云 SES 生态一致）给出，替换上述 Secrets 即可无缝切换阿里云 ACR 或其他标准 OCI 仓库。
 3. **触发时机（按路径过滤）**：
    - 仅在 **`main` 分支合并**（仅当对应服务的路径有变更时）或手动 **`workflow_dispatch`**（支持勾选单个或全部服务）时构建推送，不浪费 PR 阶段 Actions 额度：
-     - `blogx-server`：`backend/**`、`deploy/docker/api/**`
+     - `blogx-server`：`backend/**`、`skills/**`（`deploy/docker/api/Dockerfile` `COPY skills /app/skills`）、`deploy/docker/api/**`
      - `blogx-web`：`frontend/**`、`backend/docs/swagger.json`、`deploy/docker/web/**`
      - `blogx-admin`：`frontend_admin/**`、`backend/docs/swagger.json`、`deploy/docker/admin/**`
 4. **双标签策略（不可变回滚 + 滚动消费）**：
@@ -44,21 +44,21 @@
 ## 代价 / 不做什么
 
 - **代价**：需在 GitHub Secrets 与生产主机 `docker login` 中维护国内镜像仓库凭据；免费个人版 TCR/ACR 通常有镜像版本数或命名空间配额限制，需定期清理旧 `sha-*` 标签；`main` 合并后需等待镜像推送完成（不再受 `precheck` 跳过，因仅执行发布构建而非重复跑 CI 测试）。
-- **不做什么**：**本决策尚处 `提议` 状态**，具体发布 workflow 与部署脚本随阶段④赛道 2 实施 PR 落地。不构建 `linux/arm64` 多架构（除非生产机切换 ARM）；不做自动 SSH 免密推线上（仍由人工或显式验收命令执行 `pull` + `up -d` + `-db` + `verify-deploy.sh`）；不改动 ES / ClickHouse / MySQL / Redis / Nginx 官方基础镜像来源。
+- **不做什么**：不构建 `linux/arm64` 多架构（除非生产机切换 ARM）；不做自动 SSH 免密推线上（仍由人工或显式验收命令执行 `pull` + `down` + `up -d` + `-db` + `verify-deploy.sh`）；不改动 ES / ClickHouse / MySQL / Redis / Nginx 官方基础镜像来源。
 
 ## 当前生效约束
 
-> 以下约束在阶段④发布 workflow PR 合并并切换为 `已交付` 后生效（生效前仍按 [AGENTS.md](../../AGENTS.md) 现行串行构建流程操作）：
-
-1. workflow 与脚本中禁止硬编码云厂商镜像域名、账号或密码，一律经 Secrets / `.env` 参数化。
-2. 每个预构建镜像必须带不可变 `sha-<7位>` 标签；生产回滚优先切换 `.env` 中的 `BLOGX_*_IMAGE` 到旧 `sha-<7位>` 标签，而不是覆盖历史标签。
-3. 目标平台固定 `linux/amd64`；`blogx-web` 与 `blogx-admin` 路径过滤必须包含 `backend/docs/swagger.json`（与 [ADR-0039](./0039-build-time-openapi-ts-types.md) 构建期派生类型联动）。
-4. 生产机更新 `blogx_server` 后，凡涉及新表或 `ddl.columnAdditions` 补列，仍必须在 `docker compose up -d` 之后执行 `docker compose exec blogx_server /app/server -f config/settings.yaml -db` 并运行 `scripts/verify-deploy.sh` 验收。
-5. 既有 `deploy/docker/{api,web,admin}/Dockerfile` 必须保持可用，不得因迁至 CI 构建而破坏本地构建。
+1. workflow 与脚本中禁止硬编码云厂商镜像域名、账号或密码，一律经 Secrets / `.env` 参数化；任一必填 Secret 缺失或 `BLOGX_REGISTRY_HOST` 含协议头/路径/空白时，workflow 必须明确列出缺失项并**非零退出**，禁止静默跳过。
+2. 每个预构建镜像必须带不可变 `sha-<7位>` 标签与滚动 `production` 标签；生产回滚优先切换 `.env` 中的 `BLOGX_*_IMAGE` 到旧 `sha-<7位>` 标签（且禁止带 `--build`），而不是覆盖历史标签。
+3. 目标平台固定 `linux/amd64`（关闭 `provenance` attestation 以兼容国内个人版 OCI 仓库）；`blogx-server` 路径过滤必须包含 `skills/**`，`blogx-web` 与 `blogx-admin` 路径过滤必须包含 `backend/docs/swagger.json`（与 [ADR-0039](./0039-build-time-openapi-ts-types.md) 构建期派生类型联动）；发布 workflow 的 `concurrency.cancel-in-progress` 固定 `false`。
+4. 生产机更新 `blogx_server` 时显式拉取三服务（`docker compose pull blogx_server blogx_web blogx_admin`，避免触碰 `es` 的 `pull_policy: never`）；凡涉及新表或 `ddl.columnAdditions` 补列，仍必须在 `docker compose up -d` 之后执行 `docker compose exec blogx_server /app/server -f config/settings.yaml -db` 并运行 `scripts/verify-deploy.sh` 验收。
+5. 既有 `deploy/docker/{api,web,admin}/Dockerfile` 与 compose `build:` 块必须保持可用，不得因迁至 CI 构建而破坏本地/离线串行构建。
+6. 以上约束由 `scripts/deploy-config/publish-images.test.mjs` 自动校验（含 `validate-secrets` 与 `detect` 真实 bash 行为用例，随 CI `frontend-lint` 与 `scripts/check.sh gates` 运行）。
 
 ## 相关代码与文档
 
+- 发布 workflow 与断言：[publish-images.yml](../../.github/workflows/publish-images.yml) · [publish-images.test.mjs](../../scripts/deploy-config/publish-images.test.mjs)
 - 路线图：[验证与提速路线图](../verification/README.md)
 - 运维约定：根 [AGENTS.md](../../AGENTS.md) · 根 [README.md](../../README.md)
-- 编排与 Dockerfile：[production/docker-compose.yml](../../deploy/compose/production/docker-compose.yml) · [api/Dockerfile](../../deploy/docker/api/Dockerfile) · [web/Dockerfile](../../deploy/docker/web/Dockerfile) · [admin/Dockerfile](../../deploy/docker/admin/Dockerfile)
+- 编排与 Dockerfile：[production/docker-compose.yml](../../deploy/compose/production/docker-compose.yml) · [production/env.example](../../deploy/compose/production/env.example) · [api/Dockerfile](../../deploy/docker/api/Dockerfile) · [web/Dockerfile](../../deploy/docker/web/Dockerfile) · [admin/Dockerfile](../../deploy/docker/admin/Dockerfile)
 - 关联决策：[ADR-0039](./0039-build-time-openapi-ts-types.md)

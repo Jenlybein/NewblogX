@@ -158,6 +158,7 @@ export const CONTENT_FILTER_SURFACE_ACTIONS: Record<string, { deleteLabel: strin
   comment: { deleteLabel: '删除评论', deletable: true },
   collection: { deleteLabel: '删除合集', deletable: true },
   nickname: { deleteLabel: '重置资料', deletable: true },
+  username: { deleteLabel: '重置资料', deletable: true },
   abstract: { deleteLabel: '重置资料', deletable: true },
   // 私信没有软删语义，也没有后台删除入口：delete 会被后端拒绝。
   chat: { deleteLabel: '删除消息', deletable: false },

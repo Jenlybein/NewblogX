@@ -279,3 +279,417 @@ invariants:
       - backend/internal/platform/mysql/ddl/schema.sql:238-253
     counterexample_ref: docs/verification/counterexamples/INV-CHAT-007-same-ms-watermark.md
     resolution: "TLC 在深度 4（173 generated / 116 distinct，exit=12）证伪：因 visibility.go 采用严格 `send_time > watermark.send_time`，同毫秒新消息被过滤；对端同毫秒发送时 unread_count 暂升为 1 直至 30 分钟 ReconcileChatUnread 覆盖回 0。属零 DDL + 非单调 FNV-1a 主键的数学边界（无越权/数据损坏风险），已修订 INV-CHAT-005 显式声明严格大于水位毫秒前提；若后续需消除 1ms 窗口，须另立 ADR 评估在 Send 中将 send_time 钳至 > watermark.send_time 或新增序号列。"
+
+  # ── 协议 ①：文章发布合规链、额度延迟重审与 24h 兜底扫描（ADR-0023/0025/0028/0030/0037） ──
+
+  - id: INV-PUB-001
+    module: article/app
+    statement: "关键词三档处置（release / draft / reject，旧值 mask 与空串归一为 release，watch_action 最高到 draft，两档同中取最重 reject > draft > release）满足严格串行短路：命中非 release 时跳过同步风险扫描、质量闸门与异步 AI 合规调用；提交动作（Create/Update isSubmit=true）保留当日投稿配额，普通存草稿不占配额且不发 article.filter_drafted；HitReject 不论新建/更新、草稿/提交一律落 StatusRejected + 待处理 risk_check 复盘任务 + article.rejected。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "内容过滤层仅回报真被打星的事实（BlockTierMasked / WatchTierMasked），档位判定唯一收口在 Service.dispositionAfterFilter。"
+      - "Create 与 Update 共用 submitPipeline.prepareSubmit 与 resolveSubmitLanding 纯落点表。"
+      - "配置缺失或未知档位字符串按 ADR-0032 决策 11 回落 release。"
+    bounds:
+      KeywordTruthTable: "2 * 2 * 5 * 4 = 80 exhaustive ASSUME combinations"
+      MaxRev: 2
+      MaxDay: 2
+      Dispositions: "{release, draft, reject}"
+    evidence_ref:
+      - docs/verification/tla/publish_compliance.tla#KeywordThreeTierShortCircuit
+      - docs/verification/tla/publish_compliance.tla#DispositionAfterFilter
+      - docs/verification/tla/publish_compliance.cfg
+      - backend/internal/article/app/filter.go:194-250
+      - backend/internal/article/app/submit_pipeline.go:79-205
+      - backend/internal/article/app/submit_pipeline_test.go:17-212
+      - backend/internal/article/app/content_dispose_test.go:54-100
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC + 80 组关键词真值表 ASSUME 0 违例通过。"
+
+  - id: INV-PUB-002
+    module: article/app
+    statement: "同步落点与异步发布判定共用 PublishPolicy.NeedsAsyncJudge()：score_enabled=false 时强制关闭质量闸门；仅免审核或（异步质量闸门与 AI 合规同关）时干净提交才直落 Published+visible，否则必落 Published+pending_review；pending_review 对匿名访客永不可见且作者/管理员不得手改可见性；任何转入公开可见的路径必须持有合法 QualityClearance（gate_passed 或 gate_not_configured）；ai_failure_action（未知回落 manual）仅支配重试 1 次后仍失败的非额度错误，额度耗尽固定延迟重审、模型结论（violation 且 risk_level >= 2 自动拒，其余存疑/低危转人工）均不受其支配。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "生产装配 via effectivePublishPolicyReader 同步与异步共读同一份 PublishPolicyReader，且 Deferred=true。"
+      - "domain.QualityClearance 构造器仅暴露 QualityClearancePassed 与 QualityClearanceNotConfigured，零值被 PublishForCompliance 拒绝。"
+      - "质量闸门木桶规则同时校验 total >= passScore + grayBand 与所有维度 >= passScore（维度 JSON 为空/损坏时回退总分判定）。"
+    bounds:
+      PolicyToggleMatrix: "2^5 = 32 exhaustive ASSUME combinations"
+      VerdictRiskMatrix: "4 verdicts * 4 riskLevels = 16 ASSUME combinations"
+      FailureActions: "{manual, hold, draft, release, '', RELEASE_NOW}"
+    evidence_ref:
+      - docs/verification/tla/publish_compliance.tla#PolicyToggleAndQualityClearanceSound
+      - docs/verification/tla/publish_compliance.tla#NeedsAsyncJudge
+      - docs/verification/tla/publish_compliance.tla#ComplianceDispatch
+      - docs/verification/tla/publish_compliance.cfg
+      - backend/internal/article/app/publish_policy.go:24-59
+      - backend/internal/article/app/submit_outcome.go:41-61
+      - backend/internal/article/app/publish_judge.go:79-238
+      - backend/internal/article/app/quality_deferred.go:16-42
+      - backend/internal/article/domain/article.go:148-150
+      - backend/internal/article/domain/article.go:261-263
+      - backend/internal/article/domain/article.go:453-471
+      - backend/internal/article/app/publish_judge_test.go:187-602
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC + 全量 32 组策略开关 / 16 组结论门槛 ASSUME 0 违例通过。"
+
+  - id: INV-PUB-003
+    module: article/app
+    statement: "在质量失败计数 Redis 健康且发件箱正常投递（或次日 05:10 兜底扫描按期触发）前提下，任何进入 Published+pending_review 或延迟重审态（StatusExamining 且无待处理人工任务）的文章终必到达终态（Published+visible / StatusDraft / StatusRejected / 挂有待处理人工任务的 StatusExamining），即使延迟重审的发件箱事件意外丢失也不会永久悬挂。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "qualityFailures 计数端口（Redis）健康可用，连续失败 3 次单调递增至 scoreEscalateFailures=3（Redis 异常吞错退化见已证伪条目 INV-PUB-011）。"
+      - "常规 outbox 事件投递、判定提交、日历推进与每日 05:10 兜底扫描满足弱公平性（WF）。"
+      - "每日 05:10 兜底扫描在装配了 aiService 的 api/all 进程角色上按期执行（grace=24h）。"
+    bounds:
+      MaxRev: 2
+      MaxDay: 2
+      MaxOutboxAttempts: 3
+      ScoreEscalateThreshold: 3
+      FailureCounterDown: false
+    evidence_ref:
+      - docs/verification/tla/publish_compliance.tla#PendingReviewEventuallyTerminal
+      - docs/verification/tla/publish_compliance.cfg
+      - backend/internal/article/app/publish_judge.go:69-260
+      - backend/internal/article/app/compliance_sweep.go:21-77
+      - backend/internal/article/app/publish_judge_test.go:606-834
+    counterexample_ref: null
+    resolution: "PR 档 TLC 时序活性检验（IsPendingOrDeferred ~> IsTerminal）0 违例通过；已将 Redis 计数健康前提显式收口（关联 INV-PUB-011）。"
+
+  - id: INV-PUB-004
+    module: article/app
+    statement: "系统直接拒（同步风险命中 risk_check、关键词 HitReject、AI 合规自动拒 compliance，均留有待处理复盘任务）对作者侧为终局：作者通过 Update 发起直接重投（TargetStatus=StatusExamining）、显式退草稿（TargetStatus=StatusDraft）或触发 HitDraft 的非提交编辑，一律被 rejectSystemRejectedResubmit 拒绝（article.invalid_state），不得退出 StatusRejected 或撤销待处理复盘任务；人工驳回（无 risk_check / compliance 待处理任务）仍允许退草稿与改稿重投（#303）。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "系统直接拒在同事务内写入 SourceRiskCheck 或 SourceCompliance 的待处理审核任务。"
+      - "作者只能经 Service.Update 变更自身文章状态；管理员纠错（ForceDemote / 审核关闭任务）属显式授权例外。"
+    bounds:
+      MaxRev: 2
+      MaxDay: 2
+      FixSystemRejectGuard: true
+      BypassModes: "{explicit_draft, hit_draft}"
+    evidence_ref:
+      - docs/verification/tla/publish_compliance.tla#SystemRejectedTerminal
+      - docs/verification/tla/publish_compliance.cfg
+      - docs/verification/counterexamples/INV-PUB-004-system-rejected-draft-bypass.md
+      - backend/internal/article/app/update.go:147-166
+      - backend/internal/article/app/system_rejected.go:22-34
+      - backend/internal/article/app/publish_compliance_invariants_test.go:17-146
+    counterexample_ref: null
+    resolution: "T3 当期捕获并修复：修复前 TLC（FixSystemRejectGuard=FALSE）在深度 3（18 generated / 15 distinct，exit=12）证伪；已在 update.go 扩展守卫至 intent.IsSubmit || landing.ToDraft || landing.CancelTasksReason != ''（零 DDL），回归测试 4 条绕过用例红转绿，修复后 TLC 0 违例通过。"
+
+  - id: INV-PUB-005
+    module: article/app
+    statement: "在单篇写事务串行化前提下，异步发布判定在事务外执行评分与 AI 合规期间，若作者已编辑并重投新版本 v2，v1 捕获的 judgeRevision 快照（标题/摘要/正文/封面/分类/评论开关/submittedAt）与 v2 失配，v1 的陈旧结论（clean / suspect / violation / 额度耗尽 / 失败落草稿）必被安静丢弃，绝不把未经过审的 v2 放行成 Published+visible，也不写入陈旧合规记录或发送陈旧通知。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "作者对已发布/审核中文章做实质性内容编辑时，Update 会更新字段并重发一条新的 article.published 发件箱事件供 v2 重判。"
+      - "tx2 写事务与 Update 写事务在提交边界上串行（同毫秒 MySQL REPEATABLE READ 事务内快照读写偏斜边界见 INV-PUB-007）。"
+    bounds:
+      MaxRev: 2
+      MaxDay: 2
+      FixStaleVerdictGuard: true
+    evidence_ref:
+      - docs/verification/tla/publish_compliance.tla#NoStaleVerdictPromotion
+      - docs/verification/tla/publish_compliance.cfg
+      - docs/verification/counterexamples/INV-PUB-005-stale-verdict-toctou.md
+      - backend/internal/article/app/compliance_transition.go:14-198
+      - backend/internal/article/app/publish_judge.go:79-260
+      - backend/internal/article/app/publish_compliance_invariants_test.go:158-281
+    counterexample_ref: null
+    resolution: "T3 当期捕获并修复：修复前 TLC（FixStaleVerdictGuard=FALSE）在深度 5（115 generated / 83 distinct，exit=12）证伪；已零 DDL 引入 judgeRevision 在 publish_judge.go 与 compliance_transition.go 写回前校验（含同毫秒正文比对），6 组 TOCTOU 回归用例红转绿，修复后 TLC 0 违例通过。"
+
+  - id: INV-PUB-006
+    module: article/app
+    statement: "在单篇写事务串行化前提下，零点额度延迟重审（backToReviewForCompliance / publishForCompliance）与每日 05:10 兜底扫描（EscalateForReview）任意先后交错，对同一延迟态文章最多创建 1 条待处理人工审核任务（manualTasks <= 1），且既有待处理任务存在时异步发布判定一律跳过。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "backToReviewForCompliance 与 EscalateForReview 各自的 Find + ListPendingByArticle + Save 事务对同一 article_id 串行执行（并发 MySQL REPEATABLE READ 快照读无 FOR UPDATE 情形见已证伪条目 INV-PUB-007）。"
+      - "cron 兜底任务持有分布式锁 cron:sweep_deferred_compliance:lock，不出现两个 sweep 实例并发扫同一批。"
+    bounds:
+      MaxRev: 2
+      MaxDay: 2
+      AllowSnapshotSkew: false
+    evidence_ref:
+      - docs/verification/tla/publish_compliance.tla#DeferredSweepIdempotentWhenSerialized
+      - docs/verification/tla/publish_compliance.cfg
+      - backend/internal/article/app/compliance_transition.go:118-162
+      - backend/internal/article/app/compliance_sweep.go:21-77
+      - backend/internal/article/app/publish_judge_test.go:662-713
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC（AllowSnapshotSkew=FALSE）0 违例通过；并发快照读未加锁缺口已单独登记为 INV-PUB-007。"
+
+  - id: INV-PUB-007
+    module: article/adapter/mysql
+    statement: "【并发写偏斜】在 MySQL InnoDB REPEATABLE READ 下，零点延迟重审（backToReviewForCompliance）与每日 05:10 兜底扫描（EscalateForReview）并发执行时，绝不会为同一文章同时插入 2 条待处理人工审核任务。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "ArticleRepo.Find 与 ReviewRepo.ListPendingByArticle 均使用普通一致性快照读（无 SELECT ... FOR UPDATE）。"
+      - "article_review_task_models 遵循 A1 零 DDL，无 (article_id, status='pending') 唯一索引。"
+    bounds:
+      MaxRev: 2
+      MaxDay: 2
+      AllowSnapshotSkew: true
+      CounterexampleDepth: 10
+    evidence_ref:
+      - docs/verification/tla/publish_compliance.tla#NoDoubleManualTaskUnderSnapshotRead
+      - backend/internal/article/adapter/mysql/article_repo.go:24-37
+      - backend/internal/article/adapter/mysql/social_repo.go:799-812
+      - backend/internal/platform/mysql/ddl/schema.sql:153-176
+      - backend/internal/article/app/compliance_transition.go:118-162
+      - backend/internal/article/app/compliance_sweep.go:21-48
+    counterexample_ref: docs/verification/counterexamples/INV-PUB-007-snapshot-read-double-task.md
+    resolution: "TLC（AllowSnapshotSkew=TRUE）在深度 10（2308 generated / 1182 distinct，exit=12）证伪：两条事务同时快照读到 0 条待处理任务后各自插入，产生 manualTasks=2（model_suspect/model_failure + quota_deferred）。因补充 FindForUpdate 需改 article/domain 与 article/adapter/mysql（超出 T3 划定文件边界）且唯一索引涉 DDL（A1），当期如实登记；后续建议零 DDL 在 article/adapter/mysql 增加按主键 FOR UPDATE 锁行。"
+
+  - id: INV-PUB-008
+    module: article/app
+    statement: "【过强隐式假设】连续两日因额度耗尽或 AIFailureHold 健康重调度到第 3 天的延迟重审文章，不会被第 2 天 05:10 的 24h 兜底扫描提前转入人工审核队列。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "第 2 天零点重投再次命中 CodeAIDailyLimitExceeded 或 AIFailureHold。"
+      - "deferForCompliance 在文章已处于 StatusExamining 时因 BackToReview 返回 ErrInvalidTransition 而未刷新 article_models.updated_at。"
+    bounds:
+      MaxRev: 2
+      MaxDay: 2
+      CounterexampleDepth: 8
+    evidence_ref:
+      - docs/verification/tla/publish_compliance.tla#HealthyMultiDayDeferralNotSwept
+      - backend/internal/article/app/compliance_transition.go:118-160
+      - backend/internal/article/app/compliance_sweep.go:16-18
+      - backend/internal/article/app/publish_compliance_invariants_test.go:283-324
+    counterexample_ref: docs/verification/counterexamples/INV-PUB-008-multiday-deferral-premature-sweep.md
+    resolution: "TLC 在深度 8（1339 generated / 723 distinct，exit=12）证伪，且已补 Go 边界测试复现。该行为无越权/数据损坏风险，客观上防止连续多日额度饥饿导致文章永久滞留（有利于活性），仅与 compliance_sweep.go 注释口径偏差；当期保留现有行为并在台账与测试中明示边界。"
+
+  - id: INV-PUB-009
+    module: ai/app
+    statement: "【跨模块新鲜度缺口】文章编辑改版后，同步风险扫描（scanSubmitRisk）与异步质量闸门（EnsureScoreIfMissing / assessDeferredQuality）始终基于当前正文版本的新鲜评分，不会用旧版低分误永久拒稿或用旧版高分放行低质改版。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "article_ai_score_record_models 已含 content_hash 与 article_updated_at_snapshot 列，但 articleModerationScores.LatestScores 未透传至 moderation.ScoreFacts。"
+      - "EnsureScoreIfMissing 在 existing != nil 或 !article.Published 时直接返回 nil。"
+    bounds:
+      MaxRev: 2
+      MaxDay: 2
+      CounterexampleDepth: 4
+    evidence_ref:
+      - docs/verification/tla/publish_compliance.tla#ScoreFreshnessAcrossEdits
+      - backend/internal/platform/mysql/ddl/schema.sql:27-53
+      - backend/app/moderation_wiring.go:41-63
+      - backend/internal/ai/app/service.go:561-589
+      - backend/internal/article/app/submit_risk.go:44-62
+      - backend/internal/article/app/publish_compliance_invariants_test.go:326-365
+    counterexample_ref: docs/verification/counterexamples/INV-PUB-009-stale-score-trap-and-bypass.md
+    resolution: "TLC 在深度 4（65 generated / 48 distinct，exit=12）证伪（低分退稿重写 v2 被旧分误永久拒稿；对偶迹为高分文改灌水绕过质量闸门），且已补 Go 边界测试。因表已有 content_hash 列（无需 DDL），但修复涉 ai/app/service.go、backend/app/moderation_wiring.go 与 article/domain/moderation（超出 T3 文件归属），建议后续独立零 DDL 票透传并校验 content_hash。"
+
+  - id: INV-PUB-010
+    module: app/outbox_wiring
+    statement: "【跨模块通知缺口】仅当文章真正处于 StatusPublished 且 VisibilityVisible 时，outbox 订阅者 notifySubscriber 才向作者发送「您的文章《X》已发布!」站内信。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "outboxrelay.Relay.runSubscribers 在前置订阅者返回 error 或 RescheduleError 时仍继续执行后续订阅者。"
+      - "notifySubscriber 处理 article.published 事件时不回查 publish_status 与 visibility_status。"
+    bounds:
+      MaxRev: 2
+      MaxDay: 2
+      CounterexampleDepth: 3
+    evidence_ref:
+      - docs/verification/tla/publish_compliance.tla#PublishNoticeOnlyWhenTrulyVisible
+      - backend/app/outbox_wiring.go:50-56
+      - backend/app/outbox_wiring.go:154-187
+      - backend/internal/platform/cdc/outboxrelay/relay.go:503-509
+    counterexample_ref: docs/verification/counterexamples/INV-PUB-010-premature-published-notice.md
+    resolution: "TLC 在深度 3（12 generated / 12 distinct，exit=12）证伪：评分失败、低分退草稿、额度延迟重审、转人工与自动拒的文章均会先收到误导性「已发布!」通知。因 outbox_wiring.go 与 outboxrelay/ 归属 T4 独占边界，T3 不越界修改；后续零 DDL 在 notifySubscriber 校验 StatusPublished && VisibilityVisible 即可收口。"
+
+  - id: INV-PUB-011
+    module: app/publish_judge
+    statement: "【降级活性缺口】当质量闸门开启、评分服务不可用且 Redis 质量失败计数同时故障/未装配时，pending_review 文章仍会在重试耗尽前转入人工审核，不会永久滞留。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "redisQualityFailureCounter.Increment 在 c.redis == nil 或 pipe.Exec 报错时吞错返回 (0, nil)。"
+      - "每日 05:10 兜底扫描仅查询 publish_status = 2（StatusExamining），不扫描 Published+pending_review。"
+    bounds:
+      MaxRev: 2
+      MaxDay: 2
+      MaxOutboxAttempts: 3
+      ScoreEscalateThreshold: 3
+      FailureCounterDown: true
+    evidence_ref:
+      - docs/verification/tla/publish_compliance.tla#PendingReviewTerminalWhenFailureCounterDegraded
+      - backend/app/publish_judge.go:153-165
+      - backend/internal/article/app/publish_judge.go:247-260
+      - backend/internal/article/adapter/mysql/article_repo.go:308-335
+    counterexample_ref: docs/verification/counterexamples/INV-PUB-011-failure-counter-degraded-dlq.md
+    resolution: "TLC 时序检验（FailureCounterDown=TRUE）产出 exit=13 Lasso 反例（4469 generated / 1869 distinct，State 9 Stuttering）：scoreFailCount 恒为 0 < 3，outboxAttempts 达上限后进 DLQ，文章永久停在 pending_review（无公开泄露但失活）。因 backend/app/publish_judge.go 不在 T3 文件归属内，已如实登记并建议后续让 Increment 返回真实错误、故障时回退转人工或按 Event.Attempts 兜底。"
+
+  # ── 协议 ⑤：AI 每日额度、动作级预扣与失败关闭（ADR-0028） ──────────────
+
+  - id: INV-QUOTA-001
+    module: platform/redis/redis_ai_quota
+    statement: "Redis 日桶 Lua 脚本（reserveScript 原子 GET/cmp/INCR/PEXPIRE 26h；releaseScript 原子 GET/used>0/DECR）配合 Go 侧 Reservation.released（atomic.Bool Swap(true)）保证：任意并发交错、重复 Release、跨零点换桶及旧键过期后晚到 Release 下，计数恒满足 0 <= used <= limit（绝不超限、绝不写 -1 放大次日额度），且键存活期间 used >= 已保留完成数 + 未释放预占数（绝不双次 DECR）。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "Redis 单线程原子执行单个 Lua 脚本（reserveScript / releaseScript）。"
+      - "跨自然日采用新键 ai:daily:<scene>:<yyyymmdd>:<userID>，旧键 26h TTL 自然过期，且不发生清空 Redis 实例。"
+      - "limit <= 0 时直接放行且不写入 Redis 键。"
+    bounds:
+      Workers: "{w1, w2}"
+      DailyLimit: 1
+      MaxDay: 1
+      Buckets: "{scoring, agent_chat, article_companion, metainfo}"
+    evidence_ref:
+      - docs/verification/tla/ai_daily_quota.tla#AtomicBucketAtMostLimit
+      - docs/verification/tla/ai_daily_quota.cfg
+      - backend/internal/platform/redis/redis_ai_quota/quota.go:39-129
+      - backend/internal/platform/redis/redis_ai_quota/quota_test.go:24-137
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过。"
+
+  - id: INV-QUOTA-002
+    module: ai
+    statement: "默认出站调用（BillingNormal）每次经 ai.Chat / ai.ChatStream 扣 1 次并在上游/断流失败时归还；多步动作（scoring 长文分块、agent_chat / article_companion 智能体运行态含 agent_router 分流与多轮工具调用）在入口调 BuyActionQuota 预扣 1 次并注入 BillingPrecharged，内部全部子调用不再重复扣费（单次动作恒扣 1 次）；WithCallMeta 合并满足单调性（Billing 不可回退为 BillingNormal，IsAdmin 仅可 false -> true）；智能体用户主动取消保留额度，系统性失败幂等归还。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "所有真实模型出站请求均经 ai.ChatWithLimit 或 ai.ChatStream，且子调用透传携带 BillingPrecharged 的 ctx。"
+      - "RunManager.CreateRun 与 ScoreForGate / Rescore 仅在入口预扣 1 次；注意 ScoreForGate/Rescore 若 persistScore 落库失败时上游模型已成功返回结论，不重复归还。"
+    bounds:
+      Workers: "{w1, w2}"
+      MaxSubSteps: 2
+      WithCallMetaAssume: "3 * 3 * 2 * 2 * 2 * 2 = 144 exhaustive combinations"
+    evidence_ref:
+      - docs/verification/tla/ai_daily_quota.tla#MultiStepPrechargedSingleCharge
+      - docs/verification/tla/ai_daily_quota.tla#MergeCallMeta
+      - docs/verification/tla/ai_daily_quota.cfg
+      - backend/internal/ai/callmeta.go:42-122
+      - backend/internal/ai/quota.go:80-135
+      - backend/internal/ai/llm.go:41-109
+      - backend/internal/ai/app/service.go:416-455
+      - backend/internal/ai/agent/manager.go:365-412
+      - backend/internal/ai/quota_test.go:159-234
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC + 144 组 WithCallMeta 单调性 ASSUME 0 违例通过。"
+
+  - id: INV-QUOTA-003
+    module: ai
+    statement: "额度计数后端故障（Redis 不可用、脚本异常或 client == nil）对所有需计费请求一律失败关闭，返回专用错误码 ai.quota_unavailable（与额度耗尽 ai.daily_limit_exceeded 严格区分），且绝不放行到达上游 LLM。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "生产装配已调用 ai.SetQuotaGate 安装 Redis 适配器（quotaGate == nil 仅用于纯单测与 CLI 工具）。"
+      - "ai.adapter/redis.DailyQuota 将平台层错误原样返回，不伪装成 allowed=false。"
+    bounds:
+      Workers: "{w1, w2}"
+      DailyLimit: 1
+      MaxDay: 1
+      RedisOutageToggle: "boolean"
+    evidence_ref:
+      - docs/verification/tla/ai_daily_quota.tla#FailClosedOnBackendError
+      - docs/verification/tla/ai_daily_quota.cfg
+      - backend/internal/ai/quota.go:106-124
+      - backend/internal/ai/adapter/redis/quota.go:38-48
+      - backend/internal/platform/redis/redis_ai_quota/quota.go:96-122
+      - backend/internal/ai/quota_test.go:179-199
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过。"
+
+  - id: INV-QUOTA-004
+    module: ai
+    statement: "阅读页伴读（SceneArticleCompanion）与全站智能体对话（SceneAgentChat）无论经 RunManager.CreateRun 还是直接调用 BuyActionQuota / chargeCall，均经 quotaBucketScene 归一计入同一个 agent_chat 日桶（合并成功/取消次数 <= DailyLimits.AgentChat），同时调用日志 reportCall 仍保留原始 CallMeta.Scene 维度。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "所有额度预占均经 ai.reserveQuota 统一调用 quotaBucketScene(scene)。"
+      - "reportCall 读取 ctx 上未改写的 CallMeta.Scene。"
+    bounds:
+      Workers: "{w1, w2}"
+      DailyLimit: 1
+      MaxDay: 1
+      FixCompanionBucket: true
+    evidence_ref:
+      - docs/verification/tla/ai_daily_quota.tla#SharedAgentCompanionBucket
+      - docs/verification/tla/ai_daily_quota.tla#BucketScene
+      - docs/verification/tla/ai_daily_quota.cfg
+      - docs/verification/counterexamples/INV-QUOTA-004-companion-double-bucket.md
+      - backend/internal/ai/quota.go:70-71
+      - backend/internal/ai/quota.go:105-124
+      - backend/internal/ai/quota_test.go:236-265
+    counterexample_ref: null
+    resolution: "T3 当期捕获并修复：修复前 TLC（FixCompanionBucket=FALSE）在深度 2（11 generated / 7 distinct，exit=12）证伪（直调 article_companion 落入独立桶导致 2 倍额度泄露）；已在 ai/quota.go 增加 quotaBucketScene 归一到 SceneAgentChat（零 DDL），回归测试红转绿，修复后 TLC 0 违例通过。"
+
+  - id: INV-QUOTA-005
+    module: ai
+    statement: "管理员（IsAdmin=true）、无用户归属系统链路（UserID 为零）、已预扣子调用（BillingPrecharged）、只记日志链路（BillingUnmetered，如异步补评分 EnsureScoreIfMissing）以及不限场景（limit <= 0）绝不访问 QuotaGate.Reserve，且在 Redis 故障期间仍可正常放行。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "IsAdmin 判定留在已鉴权入口（HTTP handler 或异步装配 userIsAdmin 回查），不受站点开关影响。"
+      - "异步补评分 EnsureScoreIfMissing 显式注入 BillingUnmetered。"
+    bounds:
+      Workers: "{w1, w2}"
+      ScenesAssume: "11 Scene* constants + '' + 'unknown' exhaustive ASSUME"
+      RedisOutageToggle: "boolean"
+    evidence_ref:
+      - docs/verification/tla/ai_daily_quota.tla#ExemptionsNeverTouchRedis
+      - docs/verification/tla/ai_daily_quota.tla#IsExemptOutbound
+      - docs/verification/tla/ai_daily_quota.cfg
+      - backend/internal/ai/quota.go:83-114
+      - backend/internal/ai/app/service.go:600-605
+      - backend/internal/ai/quota_test.go:118-157
+      - backend/internal/ai/quota_test.go:201-215
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC（redisReserveCalls == billableAttempts 精确守恒）+ 全场景 ASSUME 0 违例通过。"
+
+  - id: INV-QUOTA-006
+    module: platform/redis/redis_ai_quota
+    statement: "【过强隐式假设】上游失败后调用 Reservation.Release 若遭遇瞬时 Redis 错误，在 Redis 恢复后重试 Release 必能成功归还该次预占额度（零额度泄露）。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "ADR-0028 约束 6 使用单整数计数键 ai:daily:<scene>:<yyyymmdd>:<userID>，无每笔 lease_id 去重集合。"
+      - "Reservation.Release 在 releaseScript.Run 之前执行 r.released.Swap(true)。"
+    bounds:
+      Workers: "{w1, w2}"
+      DailyLimit: 1
+      MaxDay: 1
+      CounterexampleDepth: 5
+    evidence_ref:
+      - docs/verification/tla/ai_daily_quota.tla#NoQuotaLeakOnReleaseError
+      - backend/internal/platform/redis/redis_ai_quota/quota.go:74-87
+      - backend/internal/platform/redis/redis_ai_quota/quota_test.go:139-166
+    counterexample_ref: docs/verification/counterexamples/INV-QUOTA-006-release-error-quota-leak.md
+    resolution: "TLC 在深度 5（960 generated / 507 distinct，exit=12）证伪，且已补 miniredis 边界测试。刻意不改为失败复位 released=false：在网络超时不确定（服务端已 DECR 但回包丢失）时重试会导致双次 DECR、放大当日额度并破坏 INV-QUOTA-001；先 Swap(true) 是单计数键零 DDL 下正确的失败关闭权衡（最坏当日少还 1 次，跨零点自愈）。"
+
+  - id: INV-QUOTA-007
+    module: ai
+    statement: "【过强隐式假设】callmeta.go 中声明的全部 11 个 Scene* 常量在 BillingNormal 直调出站口时均受 SceneDailyLimit 非零上限约束（含 SceneAgentRouter）。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "SceneDailyLimit 未显式列出 case SceneAgentRouter，落入 default: return 0（不限）。"
+      - "允许调用方在未经过 RunManager.CreateRun 预扣上下文时直接以 BillingNormal 携带 SceneAgentRouter 调用 ai.Chat。"
+    bounds:
+      Workers: "{w1, w2}"
+      DailyLimit: 1
+      MaxDay: 1
+      CounterexampleDepth: 2
+    evidence_ref:
+      - docs/verification/tla/ai_daily_quota.tla#DirectAgentRouterMetered
+      - backend/internal/ai/callmeta.go:78
+      - backend/internal/ai/quota.go:54-78
+      - backend/internal/ai/agent/graph_runner.go:341
+      - backend/internal/ai/quota_test.go:267-280
+    counterexample_ref: docs/verification/counterexamples/INV-QUOTA-007-direct-router-unmetered.md
+    resolution: "TLC 在深度 2（12 generated / 8 distinct，exit=12）证伪，且已补 Go 边界测试。现网唯一调用点 graph_runner.go:341 继承自 RunManager 注入的 BillingPrecharged，无现网泄露；为避免擅改 SceneDailyLimit 对外契约，当期如实登记，后续若需防误用可将 SceneAgentRouter 同步映射至 DailyLimits.AgentChat 与 SceneAgentChat 桶。"

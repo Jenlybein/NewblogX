@@ -555,9 +555,6 @@ func NewEnv() *Env {
 	}
 }
 
-// NewDefaultService 用空实现组装服务（路由表测试用，不关心行为）。
-func NewDefaultService() *app.Service { return NewEnv().Service }
-
 // ── 内部助手 ───────────────────────────────────────────────────
 
 func typeSet(types []domain.MessageType) map[domain.MessageType]struct{} {

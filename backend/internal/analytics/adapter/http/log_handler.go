@@ -1,8 +1,6 @@
 package http
 
 import (
-	"database/sql"
-
 	"myblogx/internal/analytics/adapter/clickhouse"
 	"myblogx/internal/kernel/ctype"
 	"myblogx/internal/kernel/page"
@@ -164,17 +162,8 @@ func (h *Handler) RuntimeLogListView(c *gin.Context) {
 // @Success 200 {object} kernel.Envelope[clickhouse.RuntimeLogRecord]
 // @Router /logs/runtime/{id} [get]
 func (h *Handler) RuntimeLogDetailView(c *gin.Context) {
-	cr := middleware.GetBindUri[IDRequest](c)
-	item, err := clickhouse.GetRuntimeLog(h.logs, cr.ID.Uint64())
-	if err != nil {
-		if err == sql.ErrNoRows {
-			res.FailWithMsg("运行日志不存在", c)
-			return
-		}
-		res.Fail(err, c)
-		return
-	}
-	res.OkWithData(item, c)
+	item, err := clickhouse.GetRuntimeLog(h.logs, middleware.GetBindUri[IDRequest](c).ID.Uint64())
+	respondEventDetail(c, item, err, "运行日志不存在")
 }
 
 // LoginLogListView 登录日志列表（管理员）。
@@ -252,17 +241,8 @@ func (h *Handler) LoginLogListView(c *gin.Context) {
 // @Success 200 {object} kernel.Envelope[clickhouse.LoginEventRecord]
 // @Router /logs/login/{id} [get]
 func (h *Handler) LoginLogDetailView(c *gin.Context) {
-	cr := middleware.GetBindUri[IDRequest](c)
-	item, err := clickhouse.GetLoginEvent(h.logs, cr.ID.Uint64())
-	if err != nil {
-		if err == sql.ErrNoRows {
-			res.FailWithMsg("登录事件不存在", c)
-			return
-		}
-		res.Fail(err, c)
-		return
-	}
-	res.OkWithData(item, c)
+	item, err := clickhouse.GetLoginEvent(h.logs, middleware.GetBindUri[IDRequest](c).ID.Uint64())
+	respondEventDetail(c, item, err, "登录事件不存在")
 }
 
 // ActionAuditListView 操作审计日志列表（管理员）。
@@ -348,17 +328,8 @@ func (h *Handler) ActionAuditListView(c *gin.Context) {
 // @Success 200 {object} kernel.Envelope[clickhouse.ActionAuditRecord]
 // @Router /logs/action/{id} [get]
 func (h *Handler) ActionAuditDetailView(c *gin.Context) {
-	cr := middleware.GetBindUri[IDRequest](c)
-	item, err := clickhouse.GetActionAudit(h.logs, cr.ID.Uint64())
-	if err != nil {
-		if err == sql.ErrNoRows {
-			res.FailWithMsg("操作审计日志不存在", c)
-			return
-		}
-		res.Fail(err, c)
-		return
-	}
-	res.OkWithData(item, c)
+	item, err := clickhouse.GetActionAudit(h.logs, middleware.GetBindUri[IDRequest](c).ID.Uint64())
+	respondEventDetail(c, item, err, "操作审计日志不存在")
 }
 
 // AICallListRequest 是 AI 调用日志列表的筛选条件。
@@ -452,15 +423,6 @@ func (h *Handler) AICallListView(c *gin.Context) {
 // @Success 200 {object} kernel.Envelope[clickhouse.AICallRecord]
 // @Router /logs/ai/{id} [get]
 func (h *Handler) AICallDetailView(c *gin.Context) {
-	cr := middleware.GetBindUri[IDRequest](c)
-	item, err := clickhouse.GetAICall(h.logs, cr.ID.Uint64())
-	if err != nil {
-		if err == sql.ErrNoRows {
-			res.FailWithMsg("AI 调用记录不存在", c)
-			return
-		}
-		res.Fail(err, c)
-		return
-	}
-	res.OkWithData(item, c)
+	item, err := clickhouse.GetAICall(h.logs, middleware.GetBindUri[IDRequest](c).ID.Uint64())
+	respondEventDetail(c, item, err, "AI 调用记录不存在")
 }

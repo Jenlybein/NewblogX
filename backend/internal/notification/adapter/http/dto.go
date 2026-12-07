@@ -124,43 +124,23 @@ type UnreadResponse struct {
 
 // ── 绑定助手 ───────────────────────────────────────────────────
 
-// bindJSON 取中间件已经绑定好的请求体。
-func bindJSON[T any](c *gin.Context) (T, bool) {
-	var zero T
+func bindBound[T any](c *gin.Context, key string) (T, bool) {
 	if c.IsAborted() {
+		var zero T
 		return zero, false
 	}
-	raw, ok := c.Get("requestJson")
+	v, ok := middleware.GetBound[T](c, key)
 	if !ok {
 		res.Fail(apperr.New(apperr.CodeCommonBindMissing), c)
-		return zero, false
 	}
-	typed, ok := raw.(T)
-	if !ok {
-		res.Fail(apperr.New(apperr.CodeCommonBindMissing), c)
-		return zero, false
-	}
-	return typed, true
+	return v, ok
 }
 
+// bindJSON 取中间件已经绑定好的请求体。
+func bindJSON[T any](c *gin.Context) (T, bool) { return bindBound[T](c, "requestJson") }
+
 // bindQuery 取中间件已经绑定好的查询参数。
-func bindQuery[T any](c *gin.Context) (T, bool) {
-	var zero T
-	if c.IsAborted() {
-		return zero, false
-	}
-	raw, ok := c.Get("requestQuery")
-	if !ok {
-		res.Fail(apperr.New(apperr.CodeCommonBindMissing), c)
-		return zero, false
-	}
-	typed, ok := raw.(T)
-	if !ok {
-		res.Fail(apperr.New(apperr.CodeCommonBindMissing), c)
-		return zero, false
-	}
-	return typed, true
-}
+func bindQuery[T any](c *gin.Context) (T, bool) { return bindBound[T](c, "requestQuery") }
 
 // 编译期确认中间件的泛型实例可用。
 var (

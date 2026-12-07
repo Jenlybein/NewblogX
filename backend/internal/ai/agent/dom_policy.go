@@ -192,16 +192,6 @@ func IsForbiddenDOMRoute(rawURL string) bool {
 	return false
 }
 
-// IsStudioWriteRoute 判定路径是否处于写作页（禁止通用 DOM 输入改写正文或自动点击发布）。
-func IsStudioWriteRoute(rawURL string) bool {
-	_, unescaped, ok := parseDOMURLPath(rawURL)
-	if !ok {
-		return false
-	}
-	pathname := strings.ToLower(strings.TrimSpace(unescaped))
-	return pathname == "/studio/write" || strings.HasPrefix(pathname, "/studio/write/")
-}
-
 // ValidateDOMSnapshot 严格校验并清洗前端上报的 DOM 快照（节点数、字符数、禁区路由硬上限）。
 func ValidateDOMSnapshot(snap *DOMSnapshot) error {
 	if snap == nil {

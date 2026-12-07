@@ -10,17 +10,7 @@ import (
 // UpdateGoldenEnv 置为 "1" 时刷新 golden 文件。
 const UpdateGoldenEnv = "UPDATE_GOLDEN"
 
-// AssertGolden 比较 got 与 testdata/<name> 的内容。
-//
-// 设置环境变量 UPDATE_GOLDEN=1 可刷新基准文件。
-// 注意：刷新会写文件，此时不要带 -parallel 之外的花样（不同用例写不同文件是安全的）。
-func AssertGolden(t testing.TB, name string, got []byte) {
-	t.Helper()
-	CompareGolden(t, "testdata", name, got, os.Getenv(UpdateGoldenEnv) == "1")
-}
-
-// CompareGolden 是 AssertGolden 的显式版本，dir/update 由调用方指定，
-// 便于在临时目录中自测这个助手本身。
+// CompareGolden 比较 got 与 dir/name 的内容，update 为 true 时刷新基准文件。
 func CompareGolden(t testing.TB, dir, name string, got []byte, update bool) {
 	t.Helper()
 

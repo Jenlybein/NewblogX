@@ -209,6 +209,3 @@ func NewEnv(aiConf conf.AI) *Env {
 		WithSceneSkills(skills)
 	return env
 }
-
-// NewDefaultService 用空实现组装服务（路由表测试用）。
-func NewDefaultService() *app.Service { return NewEnv(conf.AI{}).Service }

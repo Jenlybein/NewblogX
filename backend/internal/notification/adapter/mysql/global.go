@@ -57,11 +57,10 @@ var _ domain.GlobalRepository = (*GlobalRepo)(nil)
 // NewGlobal 构造公告仓储。
 func NewGlobal(db *gorm.DB) *GlobalRepo { return &GlobalRepo{db: db} }
 
-// ListVisible 实现 domain.GlobalRepository。
-func (r *GlobalRepo) ListVisible(ctx context.Context, userID uint64, userCreatedAt time.Time, page domain.Page) ([]domain.GlobalNotif, bool, error) {
+func (r *GlobalRepo) listPaged(base *gorm.DB, page domain.Page) ([]domain.GlobalNotif, bool, error) {
 	page = page.Normalize()
 	var rows []globalRow
-	err := r.keyword(r.baseVisible(ctx, userID, userCreatedAt), page.Key).
+	err := r.keyword(base, page.Key).
 		Order("created_at DESC, id DESC").
 		Limit(page.Limit + 1).
 		Offset(page.Offset()).
@@ -76,23 +75,14 @@ func (r *GlobalRepo) ListVisible(ctx context.Context, userID uint64, userCreated
 	return toGlobals(rows), hasMore, nil
 }
 
+// ListVisible 实现 domain.GlobalRepository。
+func (r *GlobalRepo) ListVisible(ctx context.Context, userID uint64, userCreatedAt time.Time, page domain.Page) ([]domain.GlobalNotif, bool, error) {
+	return r.listPaged(r.baseVisible(ctx, userID, userCreatedAt), page)
+}
+
 // ListAll 实现 domain.GlobalRepository。
 func (r *GlobalRepo) ListAll(ctx context.Context, page domain.Page) ([]domain.GlobalNotif, bool, error) {
-	page = page.Normalize()
-	var rows []globalRow
-	err := r.keyword(r.db.WithContext(ctx), page.Key).
-		Order("created_at DESC, id DESC").
-		Limit(page.Limit + 1).
-		Offset(page.Offset()).
-		Find(&rows).Error
-	if err != nil {
-		return nil, false, err
-	}
-	hasMore := len(rows) > page.Limit
-	if hasMore {
-		rows = rows[:page.Limit]
-	}
-	return toGlobals(rows), hasMore, nil
+	return r.listPaged(r.db.WithContext(ctx), page)
 }
 
 // FindVisible 实现 domain.GlobalRepository。
@@ -110,11 +100,13 @@ func (r *GlobalRepo) FindVisible(ctx context.Context, userID uint64, ids []ctype
 	return toGlobals(rows), nil
 }
 
-// MarkRead 实现 domain.GlobalRepository。
-//
-// 只处理"可见且未删除且未读"的记录；没有个人态记录时补一条已读记录。
-// 逐条处理是有意的：公告条数很少，换来的是与旧实现完全一致的计数语义。
-func (r *GlobalRepo) MarkRead(ctx context.Context, userID uint64, ids []ctype.ID) (int, error) {
+func (r *GlobalRepo) mutateStates(
+	ctx context.Context,
+	userID uint64,
+	ids []ctype.ID,
+	updateExisting func(tx *gorm.DB, id ctype.ID, st userStateRow, now time.Time) (*gorm.DB, bool),
+	buildInsert func(id ctype.ID, now time.Time) userStateRow,
+) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
@@ -133,38 +125,24 @@ func (r *GlobalRepo) MarkRead(ctx context.Context, userID uint64, ids []ctype.ID
 	now := time.Now()
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, id := range ids {
-			st, ok := stateMap[id.Uint64()]
-			if ok && !st.DeletedAt.Valid {
-				if st.IsRead {
+			var res *gorm.DB
+			if st, ok := stateMap[id.Uint64()]; ok {
+				if st.DeletedAt.Valid {
+					// 已删除的个人态不复活，跳过。
 					continue
 				}
-				res := tx.Model(&userStateRow{}).
-					Where("msg_id = ? AND user_id = ? AND deleted_at IS NULL AND is_read = ?", id, userID, false).
-					Updates(map[string]any{"is_read": true, "read_at": &now, "updated_at": now})
-				if res.Error != nil {
-					return res.Error
+				var run bool
+				res, run = updateExisting(tx, id, st, now)
+				if !run {
+					continue
 				}
-				if res.RowsAffected > 0 {
-					success++
-				}
-				continue
+			} else {
+				row := buildInsert(id, now)
+				res = tx.Clauses(clause.OnConflict{
+					Columns:   []clause.Column{{Name: "msg_id"}, {Name: "user_id"}},
+					DoNothing: true,
+				}).Create(&row)
 			}
-			if ok {
-				// 已删除的个人态不复活，跳过。
-				continue
-			}
-			res := tx.Clauses(clause.OnConflict{
-				Columns:   []clause.Column{{Name: "msg_id"}, {Name: "user_id"}},
-				DoNothing: true,
-			}).Create(&userStateRow{
-				ID:        ctype.NewID(newStateID()),
-				MsgID:     id,
-				UserID:    ctype.NewID(userID),
-				IsRead:    true,
-				ReadAt:    &now,
-				CreatedAt: now,
-				UpdatedAt: now,
-			})
 			if res.Error != nil {
 				return res.Error
 			}
@@ -180,67 +158,41 @@ func (r *GlobalRepo) MarkRead(ctx context.Context, userID uint64, ids []ctype.ID
 	return success, nil
 }
 
+// MarkRead 实现 domain.GlobalRepository。
+func (r *GlobalRepo) MarkRead(ctx context.Context, userID uint64, ids []ctype.ID) (int, error) {
+	return r.mutateStates(ctx, userID, ids,
+		func(tx *gorm.DB, id ctype.ID, st userStateRow, now time.Time) (*gorm.DB, bool) {
+			if st.IsRead {
+				return nil, false
+			}
+			return tx.Model(&userStateRow{}).
+				Where("msg_id = ? AND user_id = ? AND deleted_at IS NULL AND is_read = ?", id, userID, false).
+				Updates(map[string]any{"is_read": true, "read_at": &now, "updated_at": now}), true
+		},
+		func(id ctype.ID, now time.Time) userStateRow {
+			return userStateRow{
+				ID: ctype.NewID(newStateID()), MsgID: id, UserID: ctype.NewID(userID),
+				IsRead: true, ReadAt: &now, CreatedAt: now, UpdatedAt: now,
+			}
+		},
+	)
+}
+
 // DeleteForUser 实现 domain.GlobalRepository。
 func (r *GlobalRepo) DeleteForUser(ctx context.Context, userID uint64, ids []ctype.ID) (int, error) {
-	if len(ids) == 0 {
-		return 0, nil
-	}
-	var states []userStateRow
-	if err := r.db.WithContext(ctx).Unscoped().
-		Where("user_id = ? AND msg_id IN ?", userID, ids).
-		Find(&states).Error; err != nil {
-		return 0, err
-	}
-	stateMap := make(map[uint64]userStateRow, len(states))
-	for _, st := range states {
-		stateMap[st.MsgID.Uint64()] = st
-	}
-
-	success := 0
-	now := time.Now()
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		for _, id := range ids {
-			st, ok := stateMap[id.Uint64()]
-			if ok && !st.DeletedAt.Valid {
-				res := tx.Unscoped().Model(&userStateRow{}).
-					Where("msg_id = ? AND user_id = ? AND deleted_at IS NULL", id, userID).
-					Updates(map[string]any{"deleted_at": now, "updated_at": now})
-				if res.Error != nil {
-					return res.Error
-				}
-				if res.RowsAffected > 0 {
-					success++
-				}
-				continue
+	return r.mutateStates(ctx, userID, ids,
+		func(tx *gorm.DB, id ctype.ID, _ userStateRow, now time.Time) (*gorm.DB, bool) {
+			return tx.Unscoped().Model(&userStateRow{}).
+				Where("msg_id = ? AND user_id = ? AND deleted_at IS NULL", id, userID).
+				Updates(map[string]any{"deleted_at": now, "updated_at": now}), true
+		},
+		func(id ctype.ID, now time.Time) userStateRow {
+			return userStateRow{
+				ID: ctype.NewID(newStateID()), MsgID: id, UserID: ctype.NewID(userID),
+				CreatedAt: now, UpdatedAt: now, DeletedAt: gorm.DeletedAt{Time: now, Valid: true},
 			}
-			if ok {
-				continue
-			}
-			// 从未产生过个人态记录：直接写一条墓碑，后续列表查询据此排除。
-			res := tx.Clauses(clause.OnConflict{
-				Columns:   []clause.Column{{Name: "msg_id"}, {Name: "user_id"}},
-				DoNothing: true,
-			}).Create(&userStateRow{
-				ID:        ctype.NewID(newStateID()),
-				CreatedAt: now,
-				UpdatedAt: now,
-				DeletedAt: gorm.DeletedAt{Time: now, Valid: true},
-				MsgID:     id,
-				UserID:    ctype.NewID(userID),
-			})
-			if res.Error != nil {
-				return res.Error
-			}
-			if res.RowsAffected > 0 {
-				success++
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return 0, err
-	}
-	return success, nil
+		},
+	)
 }
 
 // ReadSet 实现 domain.GlobalRepository。

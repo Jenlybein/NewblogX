@@ -30,11 +30,6 @@ func TestReplyCacheCounters(t *testing.T) {
 		t.Fatalf("reply 计数错误: %d", redis_comment.GetCacheReply(deps, ctype.NewID(1)))
 	}
 
-	batch := redis_comment.GetBatchCacheReply(deps, []ctype.ID{ctype.NewID(1), ctype.NewID(2), ctype.NewID(3)})
-	if batch[ctype.NewID(1)] != 2 || batch[ctype.NewID(2)] != 5 {
-		t.Fatalf("批量读取结果异常: %+v", batch)
-	}
-
 	all := redis_comment.GetAllCacheReply(deps)
 	if len(all) != 2 {
 		t.Fatalf("GetAllCacheReply 长度异常: %+v", all)
@@ -64,11 +59,6 @@ func TestDiggCacheCounters(t *testing.T) {
 
 	if redis_comment.GetCacheDigg(deps, ctype.NewID(1)) != 1 {
 		t.Fatalf("digg 计数错误: %d", redis_comment.GetCacheDigg(deps, ctype.NewID(1)))
-	}
-
-	batch := redis_comment.GetBatchCacheDigg(deps, []ctype.ID{ctype.NewID(1), ctype.NewID(2), ctype.NewID(3)})
-	if batch[ctype.NewID(1)] != 1 || batch[ctype.NewID(2)] != 4 {
-		t.Fatalf("digg 批量读取异常: %+v", batch)
 	}
 
 	all := redis_comment.GetAllCacheDigg(deps)

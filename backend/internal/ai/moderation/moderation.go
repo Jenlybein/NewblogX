@@ -32,15 +32,6 @@ const (
 	VerdictViolation Verdict = "violation"
 )
 
-// Valid 判断档位取值是否合法。
-func (v Verdict) Valid() bool {
-	switch v {
-	case VerdictClean, VerdictSuspect, VerdictViolation:
-		return true
-	}
-	return false
-}
-
 // NormalizeVerdict 把模型给的原始值收敛到三档。
 //
 // 模型偶尔会给出 "ok" "safe" "high" 这类同义词；认不出来的一律按 suspect：

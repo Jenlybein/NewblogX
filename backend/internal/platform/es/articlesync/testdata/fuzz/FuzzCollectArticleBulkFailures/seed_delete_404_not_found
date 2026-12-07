@@ -1,0 +1,7 @@
+go test fuzz v1
+string("delete")
+string("7")
+int(404)
+string("")
+string("")
+string("not_found")

@@ -1,6 +1,7 @@
 package articlesync
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -49,7 +50,9 @@ func normalizeArticleSnapshots(snapshots []ArticleRowSnapshot) []ArticleRowSnaps
 	for articleID := range merged {
 		articleIDs = append(articleIDs, articleID)
 	}
-	slices.Sort(articleIDs)
+	slices.SortFunc(articleIDs, func(a, b ctype.ID) int {
+		return cmp.Compare(a.Uint64(), b.Uint64())
+	})
 
 	result := make([]ArticleRowSnapshot, 0, len(articleIDs))
 	for _, articleID := range articleIDs {

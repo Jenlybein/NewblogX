@@ -1,0 +1,7 @@
+go test fuzz v1
+string("update")
+string("301829212698841088")
+int(404)
+string("document_missing_exception")
+string("missing")
+string("")

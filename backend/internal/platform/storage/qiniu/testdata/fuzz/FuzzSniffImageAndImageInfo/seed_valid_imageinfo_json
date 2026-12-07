@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"format\":\"png\",\"width\":120,\"height\":80,\"size\":4096}")

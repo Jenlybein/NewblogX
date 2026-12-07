@@ -386,6 +386,9 @@ describe("BUG-187: reader imageUploadCore non-pass audit statuses and QETag prop
           expect(h1).toBe(h2);
           expect(h1).toMatch(/^[A-Za-z0-9_-]{28}$/);
           expect(getQiniuUploadHost(region)).toMatch(/^https:\/\/upload[a-z0-9-]*\.qiniup\.com$/);
+          expect(getQiniuUploadHost("constructor")).toBe("https://upload.qiniup.com");
+          expect(getQiniuUploadHost("toString")).toBe("https://upload.qiniup.com");
+          expect(getQiniuUploadHost("__proto__")).toBe("https://upload.qiniup.com");
         },
       ),
       propParams({ numRuns: 50 }),

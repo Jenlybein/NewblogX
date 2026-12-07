@@ -234,7 +234,7 @@ export async function computeQetag(file: File): Promise<string> {
 }
 
 export function getQiniuUploadHost(region?: string): string {
-  if (!region) {
+  if (!region || !Object.hasOwn(QINIU_UPLOAD_HOST_BY_REGION, region)) {
     return DEFAULT_QINIU_UPLOAD_HOST;
   }
   return QINIU_UPLOAD_HOST_BY_REGION[region] ?? DEFAULT_QINIU_UPLOAD_HOST;

@@ -258,13 +258,17 @@ func TestResolveRouteThreeTierProperty(t *testing.T) {
 			if route.Profile != "custom" || route.Primary.Model != "deepseek-chat" {
 				rt.Fatalf("bound scene picked wrong primary: %+v", route)
 			}
-			if route.Primary.Temperature != temp || route.Primary.Effort != effort {
+			wantTemp := cfg.Temperature
+			if temp > 0 {
+				wantTemp = temp
+			}
+			if route.Primary.Temperature != wantTemp || route.Primary.Effort != effort {
 				rt.Fatalf("primary did not inherit profile params: got temp=%v effort=%q want %v/%q",
-					route.Primary.Temperature, route.Primary.Effort, temp, effort)
+					route.Primary.Temperature, route.Primary.Effort, wantTemp, effort)
 			}
 			if hasFallback {
 				if route.Fallback == nil || route.Fallback.Model != "qwen-plus" ||
-					route.Fallback.Temperature != temp || route.Fallback.Effort != effort {
+					route.Fallback.Temperature != wantTemp || route.Fallback.Effort != effort {
 					rt.Fatalf("fallback did not inherit profile params: %+v", route.Fallback)
 				}
 			} else if route.Fallback != nil {

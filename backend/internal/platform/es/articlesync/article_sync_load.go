@@ -1,6 +1,7 @@
 package articlesync
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -133,7 +134,9 @@ func normalizeArticleModelDeltas(deltas []ArticleModelDelta) []ArticleModelDelta
 	for articleID := range mergedChangedMap {
 		articleIDs = append(articleIDs, articleID)
 	}
-	slices.Sort(articleIDs)
+	slices.SortFunc(articleIDs, func(a, b ctype.ID) int {
+		return cmp.Compare(a.Uint64(), b.Uint64())
+	})
 
 	result := make([]ArticleModelDelta, 0, len(articleIDs))
 	for _, articleID := range articleIDs {
@@ -166,7 +169,9 @@ func normalizeArticleIDs(articleIDs []ctype.ID) []ctype.ID {
 		seen[articleID] = struct{}{}
 		result = append(result, articleID)
 	}
-	slices.Sort(result)
+	slices.SortFunc(result, func(a, b ctype.ID) int {
+		return cmp.Compare(a.Uint64(), b.Uint64())
+	})
 	return result
 }
 
@@ -577,4 +582,3 @@ func loadAuthorSnapshotMap(db *gorm.DB, authorIDs []ctype.ID) (map[ctype.ID]auth
 	}
 	return result, nil
 }
-

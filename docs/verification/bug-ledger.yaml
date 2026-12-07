@@ -708,8 +708,11 @@ bugs:
       - "commit:c866dc83"
     classification: deterministic_regression
     non_property_reason: "HTTP 客户端超时与连接池配置为固定基础设施参数，重试退避边界由确定性单测守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/llm/llm_test.go#TestChat_RetriesOn5xx"
+      - "backend/internal/platform/llm/llm_test.go#TestChat_NoRetryOn4xx"
+      - "backend/internal/platform/llm/llm_test.go#TestChat_ContextCanceled"
+    status: bound
   - id: BUG-059
     batch: T9
     module: ai
@@ -718,8 +721,10 @@ bugs:
       - "commit:70642f7e"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/llm/usage_prop_test.go#TestChatDetailedUsageAccountingProperty"
+      - "backend/internal/platform/llm/usage_prop_test.go#TestChatStreamDetailedUsageTrailingChunkProperty"
+    status: bound
   - id: BUG-060
     batch: T9
     module: ai
@@ -728,8 +733,9 @@ bugs:
       - "commit:6438a266"
     classification: deterministic_regression
     non_property_reason: "主从复制读延迟导致的读写分离路由选择问题，固定主库 `dbresolver.Write` 断言用例即可覆盖。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/ai/adapter/mysql/provider_test.go#TestProviderRepo_ListReadsPrimary"
+    status: bound
   - id: BUG-061
     batch: T9
     module: ai
@@ -739,8 +745,11 @@ bugs:
       - "issue:#302"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/ai/app/score_upsert_prop_test.go#TestScoreUpsertOverwritesPerArticleProperty"
+      - "backend/internal/ai/adapter/mysql/repo_test.go#TestScoreRepo_UpsertOverwritesStoredScore"
+      - "backend/internal/ai/adapter/mysql/repo_test.go#TestScoreRepo_UpsertKeepsSingleRowUnderConcurrency"
+    status: bound
   - id: BUG-062
     batch: T9
     module: ai
@@ -751,8 +760,10 @@ bugs:
       - "issue:#336"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/ai/quota_routing_prop_test.go#TestDailyQuotaStateMachineAndConservationProperty"
+      - "backend/internal/ai/quota_test.go#TestSceneDailyLimitMapsEveryScene"
+    status: bound
   - id: BUG-063
     batch: T9
     module: ai
@@ -762,8 +773,10 @@ bugs:
       - "pr:#338"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/ai/scoring/scoring_prop_test.go#TestScoringBarrelPrincipleAndShapeCapsProperty"
+      - "backend/internal/ai/app/scoring_policy_test.go#TestGateScoreInjectsScoringSkill"
+    status: bound
   - id: BUG-064
     batch: T9
     module: ai
@@ -773,8 +786,9 @@ bugs:
       - "pr:#342"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/ai/scoring/scoring_prop_test.go#TestPrepareArticleForScoringCodeFencePlaceholderProperty"
+    status: bound
   - id: BUG-065
     batch: T9
     module: ai
@@ -786,8 +800,9 @@ bugs:
       - "pr:#509"
     classification: deterministic_regression
     non_property_reason: "单一业务开关关闭分支的错误码映射错误，固定 handler 响应码与文案用例即可锁死。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/ai/adapter/http/fail_score_test.go#L21"
+    status: bound
   - id: BUG-066
     batch: T9
     module: ai
@@ -804,8 +819,12 @@ bugs:
       - "issue:#540"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/ai/quota_routing_prop_test.go#TestResolveRouteThreeTierProperty"
+      - "backend/internal/ai/agent/manager_t5_regression_test.go#TestRunManagerCancelDuringCreateRunNoRaceAndCancelsCtx"
+      - "backend/internal/ai/agent/manager_t5_regression_test.go#TestRunManagerCancelVsCompleteSingleTerminalEvent"
+      - "backend/internal/ai/agent/manager_t5_regression_test.go#TestRunManagerSubscribeRecoversFromOverflowUntilTerminal"
+    status: bound
   - id: BUG-067
     batch: T9
     module: ai
@@ -818,8 +837,11 @@ bugs:
       - "issue:#550"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/ai/agent/agent_prop_test.go#TestDOMNavigatePathAndSnapshotEscapeProperty"
+      - "backend/internal/ai/agent/companion_test.go#TestArticleCompanion_CrossUserAndMultiTurnByteIdenticalPrefixAndCachedTokensLog"
+      - "backend/internal/ai/agent/client_actions_test.go#TestGraphRunner_ArticleCompanionPromptGuidesClientActionsWithAntiInjectionAndKVStability"
+    status: bound
   - id: BUG-068
     batch: T9
     module: ai
@@ -829,8 +851,10 @@ bugs:
       - "pr:#552"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/ai/agent/agent_prop_test.go#TestDOMModeSceneAuditAndClientActionsExclusionProperty"
+      - "backend/internal/ai/agent/dom_agent_test.go#TestDOMAgentSceneAuditAndCrossArticleAnchoringPrompt"
+    status: bound
   - id: BUG-069
     batch: T9
     module: ai
@@ -840,8 +864,9 @@ bugs:
       - "pr:#553"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/ai/agent/agent_prop_test.go#TestDOMModeSceneAuditAndClientActionsExclusionProperty"
+    status: bound
   - id: BUG-070
     batch: T9
     module: ai
@@ -851,8 +876,11 @@ bugs:
       - "pr:#554"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/ai/agent/agent_prop_test.go#TestDOMClickPolicyAriaLabelPreferenceProperty"
+      - "backend/internal/ai/agent/agent_prop_test.go#TestDOMNavigatePathAndSnapshotEscapeProperty"
+      - "backend/internal/ai/agent/dom_agent_test.go#TestEvaluateDOMClickPolicyPrefersAriaLabelForCounterButtons"
+    status: bound
   - id: BUG-071
     batch: T9
     module: platform
@@ -862,8 +890,9 @@ bugs:
       - "commit:c7e64fef"
     classification: gate_canary
     non_property_reason: "静态代码规范（禁止裸中文 `errors.New`），由 `archcheck` R8 AST 规则与 `rules_test.go` 人造违规守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/tools/archcheck/rules_test.go#L378"
+    status: bound
   - id: BUG-072
     batch: T9
     module: platform
@@ -872,8 +901,10 @@ bugs:
       - "commit:df120cdd"
     classification: gate_canary
     non_property_reason: "裸 goroutine 与裸中文错误由 `archcheck` R7/R8 AST 规则静态拦截并带人造违规自检。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/tools/archcheck/rules_test.go#TestR7_禁止裸go"
+      - "backend/tools/archcheck/rules_test.go#L378"
+    status: bound
   - id: BUG-073
     batch: T9
     module: platform
@@ -882,8 +913,10 @@ bugs:
       - "commit:0f98ef0e"
     classification: gate_canary
     non_property_reason: "错误码目录完整性不变量（后已于 `f1fe07a1` 收口为单目录 `catalog`），表驱动目录遍历测试可 100% 穷举校验。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/apperr/protocol_test.go#TestCatalogInvariants"
+      - "backend/internal/apperr/protocol_test.go#TestPromotedValidationCodes"
+    status: bound
   - id: BUG-074
     batch: T9
     module: platform
@@ -893,8 +926,11 @@ bugs:
       - "pr:#521"
     classification: gate_canary
     non_property_reason: "HTTP 适配器错误出口约束由 `archcheck` R8 静态守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/tools/archcheck/rules_test.go#L378"
+      - "backend/internal/platform/http/res/fail_user_message_test.go#TestFailUsesMuteUserMessage"
+      - "backend/internal/platform/http/res/fail_user_message_test.go#TestFailIgnoresUserMessageOnServiceErrors"
+    status: bound
   - id: BUG-075
     batch: T9
     module: platform
@@ -903,8 +939,10 @@ bugs:
       - "commit:948a7b6d"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/cdc/outboxrelay/retention_prop_test.go#TestOutboxRetentionDefaultsProperty"
+      - "backend/internal/platform/cdc/outboxrelay/relay_integration_test.go#TestRelayCleanup"
+    status: bound
   - id: BUG-076
     batch: T9
     module: platform
@@ -914,8 +952,10 @@ bugs:
       - "doc:docs/architecture/governance.md#L431"
     classification: deterministic_regression
     non_property_reason: "启动装配漏调用单次初始化函数，固定集成测试调用 `InitIPDB()` 并断言公网 IP 非「未知地址」即可。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/core/init_ip_db_test.go#TestInitIPDBLoadsRealLibrary"
+      - "backend/core/init_ip_db_test.go#TestGetIpAddrBranches"
+    status: bound
   - id: BUG-077
     batch: T9
     module: platform
@@ -924,8 +964,11 @@ bugs:
       - "commit:5e9ca581"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/cdc/dlq/dlq_state_machine_prop_test.go#TestDLQReplayStateMachineProperty"
+      - "backend/internal/analytics/adapter/http/deadletter_batch_prop_test.go#TestDeadLetterReplayBatchLimitProperty"
+      - "backend/internal/platform/cdc/imageref/replay_test.go#TestReplayDeleteRemovesRefs"
+    status: bound
   - id: BUG-078
     batch: T9
     module: platform
@@ -934,8 +977,11 @@ bugs:
       - "commit:ee4f0e0e"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/cdc/dlq/dlq_state_machine_prop_test.go#TestDLQReplayStateMachineProperty"
+      - "backend/internal/platform/cdc/dlq/service_safety_test.go#TestReplay_SkippedAndUnsupportedDoNotInflateEmittedRetryCount"
+      - "backend/internal/platform/cdc/dlq/service_safety_test.go#TestReplay_ConcurrentFailureCannotReopenResolved"
+    status: bound
   - id: BUG-079
     batch: T9
     module: platform
@@ -944,8 +990,10 @@ bugs:
       - "commit:318f8010"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/cdc/river/projection_replay_prop_test.go#TestProjectionReplayMappingAndPayloadProperty"
+      - "backend/internal/platform/cdc/river/projection_replay_test.go#TestProjectionReplayEventsMapping"
+    status: bound
   - id: BUG-080
     batch: T9
     module: platform
@@ -954,8 +1002,10 @@ bugs:
       - "commit:dad61bd1"
     classification: deterministic_regression
     non_property_reason: "单一配置项读取与硬编码常量不一致，注入非默认索引名即可确定性验证。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/es/articlesync/index_test.go#TestWritesGoToInjectedIndex"
+      - "backend/internal/platform/es/articlesync/index_test.go#TestSetIndexNameIgnoresEmpty"
+    status: bound
   - id: BUG-081
     batch: T9
     module: platform
@@ -964,8 +1014,11 @@ bugs:
       - "commit:6b2964f9"
     classification: fuzz
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/es/bulk_fuzz_test.go#FuzzParseBulkResponse"
+      - "backend/internal/platform/es/bulk_fuzz_test.go#TestIndexBulkPerItemStatusProperty"
+      - "backend/internal/platform/es/articlesync/bulk_delete_fuzz_test.go#TestBulkRetryOnlyResendsRetryableSubsetProperty"
+    status: bound
   - id: BUG-082
     batch: T9
     module: platform
@@ -975,8 +1028,11 @@ bugs:
       - "pr:#484"
     classification: fuzz
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/es/articlesync/bulk_delete_fuzz_test.go#FuzzCollectArticleBulkFailures"
+      - "backend/internal/platform/es/articlesync/bulk_delete_fuzz_test.go#TestBulkRetryOnlyResendsRetryableSubsetProperty"
+      - "backend/internal/platform/es/articlesync/article_delete_idempotent_test.go#TestDeleteESDocsTreatsMissingDocumentAsSuccess"
+    status: bound
   - id: BUG-083
     batch: T9
     module: platform
@@ -985,8 +1041,9 @@ bugs:
       - "commit:2682dd12"
     classification: deterministic_regression
     non_property_reason: "静态 ES 索引模板 JSON 字段定义缺陷，schema 断言单测即可锁死。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/es/articlesync/mapping_test.go#TestArticleMappingReplicasAndDateFields"
+    status: bound
   - id: BUG-084
     batch: T9
     module: platform
@@ -996,8 +1053,10 @@ bugs:
       - "commit:5a477cec"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/health/registry_prop_test.go#TestHealthRegistryStateMachineProperty"
+      - "backend/internal/platform/health/registry_test.go#TestHealthyOnlyTurnsRedOnFailed"
+    status: bound
   - id: BUG-085
     batch: T9
     module: platform
@@ -1006,8 +1065,10 @@ bugs:
       - "commit:65e6c990"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/conf/conf_env_prop_test.go#TestSystemIsProductionProperty"
+      - "backend/conf/conf_test.go#TestSystemIsProduction"
+    status: bound
   - id: BUG-086
     batch: T9
     module: platform
@@ -1017,8 +1078,10 @@ bugs:
       - "pr:#133"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/mysql/querycache_prop_test.go#TestQueryCacheKeyShapeIsolationProperty"
+      - "backend/internal/platform/mysql/querycache_test.go#TestQueryCacheKeySeparatesShapes"
+    status: bound
   - id: BUG-087
     batch: T9
     module: platform
@@ -1029,8 +1092,11 @@ bugs:
       - "issue:#359"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/secretbox/secretbox_prop_test.go#TestSecretBoxSealOpenAndFailClosedProperty"
+      - "backend/internal/platform/config/secrets_mutate_prop_test.go#TestSecretsMaskingAndResolveProperty"
+      - "backend/internal/platform/config/secrets_migrate_test.go#TestEncryptStoredSecretsRequiresMasterKey"
+    status: bound
   - id: BUG-088
     batch: T9
     module: platform
@@ -1040,8 +1106,11 @@ bugs:
       - "pr:#381"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/cdc/deadletter/rows_prop_test.go#TestRecordBeforeCreateAndByIDsProperty"
+      - "backend/internal/platform/cdc/deadletter/rows_test.go#L42"
+      - "backend/internal/platform/cdc/deadletter/rows_test.go#L102"
+    status: bound
   - id: BUG-089
     batch: T9
     module: platform
@@ -1054,8 +1123,10 @@ bugs:
       - "doc:GLOSSARY.md#L130-L138"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/captcha/captcha_prop_test.go#TestCaptchaDefaultSourceUniqueAndTTLProperty"
+      - "backend/internal/platform/captcha/captcha_prop_test.go#TestCaptchaGetDelSingleUseRaceProperty"
+    status: bound
   - id: BUG-090
     batch: T9
     module: platform
@@ -1065,8 +1136,9 @@ bugs:
       - "pr:#421"
     classification: deterministic_regression
     non_property_reason: "进程装配顺序（`WireWorker` vs `WireHTTP`）的单一启动依赖缺陷，装配集成测试断言任务已注册即可。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/app/cron_reconcile_tick_test.go#TestReconcilePeriodComesFromRuntimeConfig"
+    status: bound
   - id: BUG-091
     batch: T9
     module: platform
@@ -1076,8 +1148,11 @@ bugs:
       - "pr:#482"
     classification: deterministic_regression
     non_property_reason: "CLI 独立进程输出文案与重复打印控制，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/config/login_section_migration_test.go#TestLoginSectionMigrationReportLines"
+      - "backend/internal/platform/config/login_section_migration_test.go#TestMigrateLoginSectionMovesValuesAndIsIdempotent"
+      - "backend/internal/platform/config/secrets_mutate_prop_test.go#TestRuntimeConfigMutateStateMachineRaceProperty"
+    status: bound
   - id: BUG-092
     batch: T9
     module: platform
@@ -1087,8 +1162,10 @@ bugs:
       - "pr:#488"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/http/middleware/audit_body_prop_test.go#TestCaptureLogPreservesArbitraryBodySizeProperty"
+      - "backend/internal/platform/http/middleware/audit_body_middleware_test.go#TestCaptureLogKeepsLargeRequestBodyIntact"
+    status: bound
   - id: BUG-093
     batch: T9
     module: platform
@@ -1100,8 +1177,11 @@ bugs:
       - "pr:#515"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/site/app/article_review_prop_test.go#TestUpdateArticleReviewPartialPatchPreservesFieldsProperty"
+      - "backend/internal/platform/config/secrets_mutate_prop_test.go#TestRuntimeConfigMutateStateMachineRaceProperty"
+      - "backend/internal/platform/config/secrets_mutate_prop_test.go#TestSecretsMaskingAndResolveProperty"
+    status: bound
   - id: BUG-094
     batch: T9
     module: platform
@@ -1124,8 +1204,9 @@ bugs:
       - "commit:d39eea01"
     classification: deterministic_regression
     non_property_reason: "SQL 保留字反引号转义缺失，真 MySQL 列表查询契约测试即可确定捕获。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/site/adapter/mysql/banner_integration_test.go#TestBannerRepoListFiltersByOptionalShow"
+    status: bound
   - id: BUG-096
     batch: T9
     module: site
@@ -1135,8 +1216,10 @@ bugs:
       - "commit:361f7c5a"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/site/adapter/http/banner_prop_test.go#TestBannerLegacyCropIgnoredAndNeverLeaksProperty"
+      - "backend/internal/site/adapter/http/banner_contract_handler_test.go#TestBannerResponsesHaveNoCrop"
+    status: bound
   - id: BUG-097
     batch: T9
     module: site
@@ -1147,8 +1230,10 @@ bugs:
       - "issue:#89"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/site/adapter/http/banner_prop_test.go#TestBannerTriStateShowFilterProperty"
+      - "backend/internal/site/adapter/mysql/banner_integration_test.go#TestBannerRepoListFiltersByOptionalShow"
+    status: bound
   - id: BUG-098
     batch: T9
     module: site
@@ -1158,8 +1243,10 @@ bugs:
       - "commit:e1dc91fd"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/conf/conf_deco_prop_test.go#TestDecoCharmNullEqualsAbsentAndZeroPreservedProperty"
+      - "backend/conf/conf_deco_prop_test.go#TestDecoNormalizeBoundsAndIdempotencyProperty"
+    status: bound
   - id: BUG-099
     batch: T9
     module: site
@@ -1169,8 +1256,9 @@ bugs:
       - "pr:#521"
     classification: gate_canary
     non_property_reason: "模块分层依赖方向约束，由 Go import/archcheck 静态守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/site/domain/deps_test.go#TestSiteDomainDoesNotImportPlatform"
+    status: bound
   - id: BUG-100
     batch: T9
     module: user
@@ -1180,8 +1268,9 @@ bugs:
       - "doc:docs/architecture/governance.md#L445-L446"
     classification: gate_canary
     non_property_reason: "死代码 swag 注解与路由表脱节，由路由↔契约双向对账测试（verify-gates §7）静态拦截。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/http/router/contract_routes_test.go#TestContractMatchesRoutes"
+    status: bound
   - id: BUG-101
     batch: T9
     module: user
@@ -1191,8 +1280,10 @@ bugs:
       - "pr:#381"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/user/app/admin_avatar_prop_test.go#TestAdminUpdateAvatarSemanticsProperty"
+      - "backend/internal/user/app/service_test.go#L499"
+    status: bound
   - id: BUG-102
     batch: T9
     module: auth
@@ -1201,8 +1292,9 @@ bugs:
       - "commit:648a3d6a"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/auth/app/auth_prop_test.go#TestAdminScopeLoginIsolationProperty"
+    status: bound
   - id: BUG-103
     batch: T9
     module: auth
@@ -1213,8 +1305,10 @@ bugs:
       - "commit:28f16782"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/app/user_wiring_prop_test.go#TestEmailCodeBridgePurposeMatrixProperty"
+      - "backend/app/user_wiring_test.go#TestEmailCodeRefusesMismatchedPurpose"
+    status: bound
   - id: BUG-104
     batch: T9
     module: auth
@@ -1225,8 +1319,9 @@ bugs:
       - "issue:#89"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/auth/app/auth_prop_test.go#TestRefreshTokenVersionSyncProperty"
+    status: bound
   - id: BUG-105
     batch: T9
     module: auth
@@ -1237,8 +1332,10 @@ bugs:
       - "issue:#95"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/auth/app/auth_prop_test.go#TestDeviceSessionReloginStateMachineProperty"
+      - "backend/internal/auth/app/session_device_test.go#TestReloginOnSameDeviceRevokesOldSession"
+    status: bound
   - id: BUG-106
     batch: T9
     module: auth
@@ -1250,8 +1347,10 @@ bugs:
       - "pr:#371"
     classification: deterministic_regression
     non_property_reason: "错误透传分支将 `user.sms_not_configured` 吞为通用发送失败，固定错误码映射测试即可覆盖。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/app/user_wiring_prop_test.go#TestSmsCodeBridgePreservesNotConfigured"
+      - "backend/internal/platform/sms/sms_test.go#L46"
+    status: bound
   - id: BUG-107
     batch: T9
     module: auth
@@ -1263,8 +1362,10 @@ bugs:
       - "pr:#374"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/sms/sms_prop_test.go#TestTemplateParamContractProperty"
+      - "backend/internal/platform/sms/sms_test.go#L108"
+    status: bound
   - id: BUG-108
     batch: T9
     module: auth
@@ -1278,8 +1379,9 @@ bugs:
       - "pr:#376"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/sms/sms_prop_test.go#TestAssertSendOKNeverLeaksVerifyCodeProperty"
+    status: bound
   - id: BUG-109
     batch: T9
     module: media
@@ -1289,8 +1391,10 @@ bugs:
       - "pr:#457"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/storage/qiniu/qiniu_prop_test.go#TestIsNoSuchFileIdempotencyProperty"
+      - "backend/internal/platform/storage/qiniu/delete_idempotent_test.go#TestIsNoSuchFileRecognisesQiniuCodes"
+    status: bound
   - id: BUG-110
     batch: T9
     module: media
@@ -1300,8 +1404,10 @@ bugs:
       - "pr:#462"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/media/adapter/http/media_prop_test.go#TestRemoveRequestSnowflakeIDsProperty"
+      - "backend/internal/media/adapter/http/remove_request_test.go#TestRemoveRequestAcceptsStringIDs"
+    status: bound
   - id: BUG-111
     batch: T9
     module: media
@@ -1311,8 +1417,9 @@ bugs:
       - "pr:#465"
     classification: deterministic_regression
     non_property_reason: "第三方 HTTP 鉴权头前缀固定为 `Qiniu `，本地假服务签名测试即可 100% 验证。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/storage/qiniu/censor_token_test.go#TestCensorImageSignsWithQiniuToken"
+    status: bound
   - id: BUG-112
     batch: T9
     module: media
@@ -1324,8 +1431,10 @@ bugs:
       - "pr:#468"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/storage/qiniu/qiniu_prop_test.go#TestCensorImageRequestURIAndScenesProperty"
+      - "backend/internal/platform/storage/qiniu/censor_scenes_test.go#TestCensorScenesUseQiniuCodes"
+    status: bound
   - id: BUG-113
     batch: T9
     module: media
@@ -1335,8 +1444,10 @@ bugs:
       - "pr:#469"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/storage/qiniu/qiniu_prop_test.go#TestCensorImageRequestURIAndScenesProperty"
+      - "backend/internal/platform/storage/qiniu/censor_token_test.go#TestCensorImageSignsWithQiniuToken"
+    status: bound
   - id: BUG-114
     batch: T9
     module: media
@@ -1346,8 +1457,10 @@ bugs:
       - "pr:#474"
     classification: fuzz
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/storage/qiniu/image_probe_fuzz_test.go#FuzzSniffImageAndImageInfo"
+      - "backend/internal/platform/storage/qiniu/image_probe_test.go#TestImageInfo_QueryFirstSignedFop"
+    status: bound
   - id: BUG-115
     batch: T9
     module: media
@@ -1359,8 +1472,10 @@ bugs:
       - "pr:#477"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/media/adapter/http/media_prop_test.go#TestCreateUploadTaskInstantHitAllStatusesProperty"
+      - "backend/internal/media/app/audit_state_machine_prop_test.go#TestAuditSevenStateLatticeProperty"
+    status: bound
   - id: BUG-116
     batch: T9
     module: media
@@ -1370,8 +1485,10 @@ bugs:
       - "pr:#478"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/media/app/audit_state_machine_prop_test.go#TestAuditServiceStateMachineAndGetStatusRaceProperty"
+      - "backend/internal/media/app/get_status_audit_test.go#L16"
+    status: bound
   - id: BUG-117
     batch: T9
     module: media
@@ -1381,8 +1498,9 @@ bugs:
       - "pr:#521"
     classification: gate_canary
     non_property_reason: "格式化动词类型错误（`%d` vs `%s`），由 `go vet` / `printf` 静态检查与回归单测捕获。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/media/app/format_canary_test.go#TestMediaAppNoPercentDForIDFields"
+    status: bound
   - id: BUG-118
     batch: T9
     module: media
@@ -1392,8 +1510,11 @@ bugs:
       - "pr:#222"
     classification: deterministic_regression
     non_property_reason: "历史测试签名编译错误，已被 CI `backend (integration)` 编译保证。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/media/adapter/mysql/purpose_integration_test.go#TestPurposeRatioCompliantUploadPersistsImage"
+      - "backend/internal/media/adapter/mysql/purpose_integration_test.go#TestPurposeRatioMismatchFailsTaskAndPersistsNothing"
+      - "backend/internal/media/adapter/mysql/purpose_integration_test.go#TestNoPurposeSkipsRatioCheckOnRealMySQL"
+    status: bound
   - id: BUG-119
     batch: T9
     module: chat
@@ -1402,8 +1523,9 @@ bugs:
       - "commit:de2a30ae"
     classification: deterministic_regression
     non_property_reason: "一次性 DDL 约束清理，由 `schema.sql` 契约测试固定。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/mysql/ddl/chat_schema_test.go#TestChatSessionHasNoBogusSessionIDForeignKey"
+    status: bound
   - id: BUG-120
     batch: T9
     module: chat
@@ -1413,8 +1535,10 @@ bugs:
       - "pr:#222"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/http/middleware/origin_allowlist_prop_test.go#TestOriginAllowlistDerivedFromSiteConfigProperty"
+      - "backend/internal/platform/http/middleware/origin_allowlist_test.go#TestOriginAllowlistIncludesWebSiteOriginFromConfig"
+    status: bound
   - id: BUG-121
     batch: T9
     module: chat
@@ -1423,8 +1547,12 @@ bugs:
       - "commit:d9fb2820"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/chat/app/chat_prop_test.go#TestSendGuardFailClosedEligibilityProperty"
+      - "backend/internal/chat/app/chat_prop_test.go#TestChatDualChannelIdempotencyAndRaceStateMachineProperty"
+      - "backend/internal/chat/adapter/mysql/chat_visibility_integration_test.go#TestVisibilitySetIncludesOwnMessagesButUnreadOnlyCountsIncoming"
+      - "backend/internal/chat/adapter/mysql/chat_visibility_integration_test.go#TestVisibilityRespectsUserDeletesAndSoftDeletedWatermarkRow"
+    status: bound
   - id: BUG-122
     batch: T9
     module: chat
@@ -1434,8 +1562,12 @@ bugs:
       - "issue:#270"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/chat/domain/msgid/msgid_prop_test.go#TestFromClientKeyProtocolCrossCheckProperty"
+      - "backend/internal/chat/adapter/http/handler_chat_read_prop_test.go#TestChatReadMsgIDListPrecisionProperty"
+      - "backend/internal/chat/adapter/mysql/chat_messages_cursor_test.go#TestListMessagesCursorPagesAreStable"
+      - "backend/internal/chat/adapter/mysql/chat_messages_cursor_test.go#TestListMessagesClearWatermarkUsesSendTimeNotID"
+    status: bound
   - id: BUG-123
     batch: T9
     module: chat
@@ -1444,8 +1576,12 @@ bugs:
       - "commit:a5ddbb80"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/chat/app/chat_prop_test.go#TestChatDualChannelIdempotencyAndRaceStateMachineProperty"
+      - "backend/internal/chat/domain/msgid/msgid_prop_test.go#TestFromClientKeyProtocolCrossCheckProperty"
+      - "backend/internal/chat/adapter/mysql/chat_visibility_integration_test.go#TestClearWatermarkAdvancesBySendTimeUnderNonMonotonicIDs"
+      - "backend/internal/chat/adapter/mysql/chat_visibility_integration_test.go#TestClearWatermarkUsesSameMillisecondTieBreak"
+    status: bound
   - id: BUG-124
     batch: T9
     module: chat
@@ -1454,8 +1590,10 @@ bugs:
       - "commit:2e2ae295"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/chat/app/chat_prop_test.go#TestSendGuardFailClosedEligibilityProperty"
+      - "backend/internal/chat/adapter/mysql/chat_integration_test.go#L590"
+    status: bound
   - id: BUG-125
     batch: T9
     module: chat
@@ -1465,8 +1603,11 @@ bugs:
       - "commit:a09b6b3a"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/chat/app/chat_prop_test.go#TestChatDualChannelIdempotencyAndRaceStateMachineProperty"
+      - "backend/internal/chat/adapter/mysql/chat_visibility_integration_test.go#TestConcurrentSendAndMarkReadSessionDoesNotDeadlock"
+      - "backend/internal/chat/adapter/mysql/chat_visibility_integration_test.go#TestConcurrentSendAndReadStayConsistentAfterReconcile"
+    status: bound
   - id: BUG-126
     batch: T9
     module: chat
@@ -1474,10 +1615,12 @@ bugs:
     sources:
       - "commit:dfd44174"
       - "commit:a09b6b3a"
-    classification: property
-    non_property_reason: null
-    test_ref: null
-    status: pending
+    classification: deterministic_regression
+    non_property_reason: "ReconcileAllChatUnread 的 SELECT DISTINCT session_id 游标分页依赖真 MySQL 会话双行表结构与索引，已由 batch=1 跨会话边界的真 MySQL 集成测试确定性覆盖（禁用 SQLite 模拟）。"
+    test_ref:
+      - "backend/internal/chat/adapter/mysql/chat_visibility_integration_test.go#TestReconcileAllChatUnreadCursorCoversBothSidesOfEachSession"
+      - "backend/internal/chat/adapter/mysql/chat_visibility_integration_test.go#TestReconcileAllChatUnreadPaginatesAllSessions"
+    status: bound
   - id: BUG-127
     batch: T9
     module: notification
@@ -1489,8 +1632,10 @@ bugs:
       - "commit:388a21e9"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/notification/adapter/http/notification_prop_test.go#TestNotificationErrorProtocolConsistencyProperty"
+      - "backend/internal/notification/adapter/http/notification_prop_test.go#TestNotificationVisibilityBoundaryProperty"
+    status: bound
   - id: BUG-128
     batch: T9
     module: analytics
@@ -1500,8 +1645,9 @@ bugs:
       - "doc:docs/architecture/governance.md#L437"
     classification: deterministic_regression
     non_property_reason: "迁移漏调一行统计回调，`TestPublicSiteRecordsVisit` 确定性断言即可守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/site/adapter/http/handler_test.go#TestPublicSiteRecordsVisit"
+    status: bound
   - id: BUG-129
     batch: T9
     module: analytics
@@ -1513,8 +1659,10 @@ bugs:
       - "issue:#357"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/analytics/adapter/clickhouse/analytics_prop_test.go#TestAIBucketFormatParityProperty"
+      - "backend/internal/analytics/adapter/mysql/stats_day_key_prop_test.go#TestNormalizeDayKeyProperty"
+    status: bound
   - id: BUG-130
     batch: T9
     module: analytics
@@ -1524,8 +1672,9 @@ bugs:
       - "pr:#367"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/analytics/adapter/http/data_window_prop_test.go#TestWindowOfRollingBoundsAndBindQueryProperty"
+    status: bound
   - id: BUG-131
     batch: T9
     module: analytics
@@ -1537,8 +1686,11 @@ bugs:
       - "pr:#391"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/analytics/adapter/clickhouse/analytics_prop_test.go#TestCountDailyStudioActivityProperty"
+      - "backend/internal/analytics/adapter/clickhouse/studio_activity_test.go#TestStudioActivitySQLSelectsStringDay"
+      - "backend/internal/analytics/adapter/clickhouse/studio_activity_test.go#TestStudioActivitySQLFilters"
+    status: bound
   - id: BUG-132
     batch: T9
     module: analytics
@@ -1550,8 +1702,9 @@ bugs:
       - "issue:#545"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/analytics/adapter/clickhouse/analytics_prop_test.go#TestFuzzyTimeRangeAndRuntimeWhereProperty"
+    status: bound
   - id: BUG-133
     batch: T9
     module: kernel
@@ -1561,8 +1714,12 @@ bugs:
       - "commit:e52f5422"
     classification: property
     non_property_reason: null
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/kernel/ctype/id_prop_test.go#TestIDJSONPrecisionRoundTripProperty"
+      - "backend/internal/kernel/ctype/id_prop_test.go#TestIDSQLValueScanAndParseProperty"
+      - "backend/internal/platform/es/articlesync/id_order_prop_test.go#TestArticleSyncIDNormalizationNumericOrderProperty"
+      - "backend/tools/archcheck/rules_id_test.go#TestR12_ID字段必须用ctype"
+    status: bound
 
   # ── Batch T10：双端前端批（frontend / frontend_admin） ──
   - id: BUG-134

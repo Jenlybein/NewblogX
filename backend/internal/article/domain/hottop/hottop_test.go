@@ -116,13 +116,13 @@ func TestAdminItemStale(t *testing.T) {
 		SortOrder: 1,
 		Article:   &hottop.ArticleState{Status: domain.StatusPublished, Visibility: domain.VisibilityVisible},
 	}
-	if live.Stale() {
-		t.Fatal("在架文章不应判为失效")
+	if live.Stale() || live.StaleReason() != "" {
+		t.Fatalf("在架文章不应判为失效: stale=%v reason=%q", live.Stale(), live.StaleReason())
 	}
 
 	gone := hottop.AdminItem{ArticleID: ctype.NewID(2), SortOrder: 2}
-	if !gone.Stale() {
-		t.Fatal("文章已不存在的置顶行应判为失效")
+	if !gone.Stale() || gone.StaleReason() != domain.StaleReasonMissing {
+		t.Fatalf("文章已不存在的置顶行应判为缺失失效: stale=%v reason=%q", gone.Stale(), gone.StaleReason())
 	}
 }
 

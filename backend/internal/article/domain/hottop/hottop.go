@@ -43,31 +43,6 @@ func CanBePinned(a *domain.Article) bool {
 	return a != nil && a.IsPubliclyVisible()
 }
 
-// Entry 是一条热门置顶关系：哪篇文章、排第几。
-//
-// 唯一约束是 article_id（一篇文章最多出现一次），与 uk_article_hot_top 一致。
-// SortOrder 从 1 开始连续编号；取消一条后由仓储压实，避免序号越用越大。
-type Entry struct {
-	articleID domain.ArticleID
-	sortOrder int
-}
-
-// NewEntry 建立置顶关系。
-func NewEntry(articleID domain.ArticleID, sortOrder int) *Entry {
-	return &Entry{articleID: articleID, sortOrder: sortOrder}
-}
-
-// RestoreEntry 从持久化数据恢复。
-func RestoreEntry(articleID domain.ArticleID, sortOrder int) *Entry {
-	return &Entry{articleID: articleID, sortOrder: sortOrder}
-}
-
-// ArticleID 返回文章。
-func (e *Entry) ArticleID() domain.ArticleID { return e.articleID }
-
-// SortOrder 返回序号（从 1 开始）。
-func (e *Entry) SortOrder() int { return e.sortOrder }
-
 // Card 是读者站「热门置顶」区块的一张卡片。
 //
 // 只需要下面几个字段就能渲染整块区域；只给 ID 会让首页逐篇再查详情（N+1）。
@@ -119,25 +94,7 @@ func CheckOrder(current, next []domain.ArticleID) error {
 	if len(next) > MaxItems {
 		return ErrLimitExceeded
 	}
-	if len(next) != len(current) {
-		return ErrOrderMismatch
-	}
-
-	want := make(map[domain.ArticleID]struct{}, len(current))
-	for _, id := range current {
-		want[id] = struct{}{}
-	}
-	seen := make(map[domain.ArticleID]struct{}, len(next))
-	for _, id := range next {
-		if _, ok := want[id]; !ok {
-			return ErrOrderMismatch
-		}
-		if _, dup := seen[id]; dup {
-			return ErrOrderMismatch
-		}
-		seen[id] = struct{}{}
-	}
-	return nil
+	return domain.CheckPermutation(current, next, ErrOrderMismatch)
 }
 
 // Repository 是热门置顶的持久化契约。

@@ -132,15 +132,6 @@ var supportedVendors = map[string]struct{}{
 	VendorOpenRouter: {},
 }
 
-// SupportedVendors 返回支持的供应商标识列表（供后台校验与文档用）。
-func SupportedVendors() []string {
-	out := make([]string, 0, len(supportedVendors))
-	for v := range supportedVendors {
-		out = append(out, v)
-	}
-	return out
-}
-
 // NormalizeBaseURL 把"完整 endpoint"归一成 eino 组件要的 base 地址。
 //
 // 历史配置里填的是 https://host/v1/chat/completions，而组件会自己拼

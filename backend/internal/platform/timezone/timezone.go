@@ -36,15 +36,3 @@ func StartOfDay(t time.Time) time.Time {
 	local := t.In(shanghai)
 	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, shanghai)
 }
-
-// StartOfMonth 返回 t 在统计时区里当月的 1 日零点。
-func StartOfMonth(t time.Time) time.Time {
-	local := t.In(shanghai)
-	return time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, shanghai)
-}
-
-// StartOfYear 返回 t 在统计时区里当年 1 月 1 日零点。
-func StartOfYear(t time.Time) time.Time {
-	local := t.In(shanghai)
-	return time.Date(local.Year(), 1, 1, 0, 0, 0, 0, shanghai)
-}

@@ -2,7 +2,6 @@ package redis_comment
 
 import (
 	"context"
-	"fmt"
 	"myblogx/internal/kernel/ctype"
 	"myblogx/internal/platform/redis"
 	"strconv"
@@ -10,11 +9,6 @@ import (
 
 const ReplyCountCacheKey = "comment_reply"
 const DiggCountCacheKey = "comment_digg"
-
-type BatchCounters struct {
-	ReplyMap map[ctype.ID]int
-	DiggMap  map[ctype.ID]int
-}
 
 func SetCacheReply(deps redis_service.Options, commentID ctype.ID, increase int) error {
 	return set(deps, ReplyCountCacheKey, commentID, increase)
@@ -28,19 +22,12 @@ func DelCacheReply(deps redis_service.Options, commentID ctype.ID) error {
 	return del(deps, ReplyCountCacheKey, commentID)
 }
 
-func GetBatchCacheReply(deps redis_service.Options, commentIDs []ctype.ID) map[ctype.ID]int {
-	return getBatch(deps, ReplyCountCacheKey, commentIDs)
-}
-
 func GetAllCacheReply(deps redis_service.Options) map[ctype.ID]int {
 	return getAll(deps, ReplyCountCacheKey)
 }
 
 func ClearAllCacheReply(deps redis_service.Options) error {
-	if deps.Client == nil {
-		return nil
-	}
-	return deps.Client.Del(context.Background(), ReplyCountCacheKey).Err()
+	return clearAll(deps, ReplyCountCacheKey)
 }
 
 func SetCacheDigg(deps redis_service.Options, commentID ctype.ID, increase int) error {
@@ -55,19 +42,12 @@ func DelCacheDigg(deps redis_service.Options, commentID ctype.ID) error {
 	return del(deps, DiggCountCacheKey, commentID)
 }
 
-func GetBatchCacheDigg(deps redis_service.Options, commentIDs []ctype.ID) map[ctype.ID]int {
-	return getBatch(deps, DiggCountCacheKey, commentIDs)
-}
-
 func GetAllCacheDigg(deps redis_service.Options) map[ctype.ID]int {
 	return getAll(deps, DiggCountCacheKey)
 }
 
 func ClearAllCacheDigg(deps redis_service.Options) error {
-	if deps.Client == nil {
-		return nil
-	}
-	return deps.Client.Del(context.Background(), DiggCountCacheKey).Err()
+	return clearAll(deps, DiggCountCacheKey)
 }
 
 func set(deps redis_service.Options, key string, commentID ctype.ID, increase int) error {
@@ -92,23 +72,11 @@ func del(deps redis_service.Options, key string, commentID ctype.ID) error {
 	return deps.Client.HDel(context.Background(), key, commentID.String()).Err()
 }
 
-func getBatch(deps redis_service.Options, key string, commentIDs []ctype.ID) map[ctype.ID]int {
-	result := make(map[ctype.ID]int, len(commentIDs))
-	if deps.Client == nil || len(commentIDs) == 0 {
-		return result
+func clearAll(deps redis_service.Options, key string) error {
+	if deps.Client == nil {
+		return nil
 	}
-
-	fields := make([]string, 0, len(commentIDs))
-	for _, commentID := range commentIDs {
-		fields = append(fields, commentID.String())
-	}
-
-	values, err := deps.Client.HMGet(context.Background(), key, fields...).Result()
-	if err != nil {
-		return result
-	}
-
-	return decodeBatchValues(commentIDs, values)
+	return deps.Client.Del(context.Background(), key).Err()
 }
 
 func getAll(deps redis_service.Options, key string) map[ctype.ID]int {
@@ -119,7 +87,6 @@ func getAll(deps redis_service.Options, key string) map[ctype.ID]int {
 	if err != nil {
 		return nil
 	}
-
 	numMap := make(map[ctype.ID]int, len(res))
 	for k, v := range res {
 		commentID, err := strconv.ParseUint(k, 10, 64)
@@ -133,19 +100,4 @@ func getAll(deps redis_service.Options, key string) map[ctype.ID]int {
 		numMap[ctype.NewID(commentID)] = num
 	}
 	return numMap
-}
-
-func decodeBatchValues(commentIDs []ctype.ID, values []any) map[ctype.ID]int {
-	result := make(map[ctype.ID]int, len(commentIDs))
-	for i, raw := range values {
-		if raw == nil || i >= len(commentIDs) {
-			continue
-		}
-		num, err := strconv.Atoi(fmt.Sprint(raw))
-		if err != nil {
-			continue
-		}
-		result[commentIDs[i]] = num
-	}
-	return result
 }

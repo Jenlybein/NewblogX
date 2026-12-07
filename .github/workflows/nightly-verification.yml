@@ -159,11 +159,6 @@ jobs:
       - name: 安装依赖
         run: node ../scripts/gates/install.mjs pnpm
 
-      - name: 安装读者站依赖（后台跨包 import 需要）
-        if: matrix.app == 'frontend_admin'
-        working-directory: frontend
-        run: node ../scripts/gates/install.mjs pnpm
-
       - name: 运行高样本随机 seed fast-check 属性测试
         env:
           RAW_PROP_RUNS: ${{ inputs.prop_runs || '1000' }}

@@ -5,7 +5,7 @@
 #   - 已合并 PR：146 个独立 PR（范围 #15..#559）
 #   - 已关闭 Issue：56 个语义筛查缺陷 Issue（全量 84 条已关闭 Issue 中 label:bug=0，纯按标题与正文筛查）
 #   - 运维/门禁文档记录事故：41 条带 doc 引用（不含已排除的未决项）
-#   - 总条数：273 条（T8=57 / T9=76 / T10=97 / T11=43；property=121 / fuzz=9 / deterministic_regression=85 / gate_canary=58）
+#   - 总条数：273 条（T8=57 / T9=76 / T10=97 / T11=43；property=118 / fuzz=9 / deterministic_regression=88 / gate_canary=58；273 bound / 0 pending）
 #
 # 严格排除（不录入本台账）：
 #   1. 全部 44 条未关闭 open GitHub Issue（含 < #560 待修/遗留票与 #560-#580 路线图票），零条进入 sources。
@@ -27,7 +27,7 @@
 #   - 保留 BUG-146 (41f0e27b/b6198ac9)、BUG-199 (37c9f7d4)、BUG-200 (7759bbf9)：命中 `^fix|修复` 提交，
 #     保留以确保 201/201 明确修复提交零漏记（诚实归类为 deterministic_regression）。
 #
-# 字段契约（由 scripts/check-verification.mjs 机械校验；T11 合闸启用 --strict-bugs）：
+# 字段契约（由 scripts/check-verification.mjs --strict-bugs 强制机械校验，100% 绑定、零 pending）：
 #   - id                  唯一编号（BUG-001..BUG-273，按 batch/ID 递增）
 #   - batch               交付批次：T8 | T9 | T10 | T11
 #   - module              所属模块
@@ -3184,8 +3184,9 @@ bugs:
       - "doc:deploy/compose/local/docker-compose.yml#L18"
     classification: gate_canary
     non_property_reason: "容器 entrypoint 与文件权限配置缺陷，应通过部署配置静态断言确认 `cp` + `chmod 644` 包装与 `mysql:8.0` 一致性。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-231 MySQL 主从均固定 mysql:8.0 并经 cp + chmod 644 包装 my.cnf"
+    status: bound
   - id: BUG-232
     batch: T11
     module: infra_ops
@@ -3195,8 +3196,9 @@ bugs:
       - "doc:deploy/compose/production/env.example"
     classification: gate_canary
     non_property_reason: "`.env` 模板静态键值约束，部署配置断言脚本即可确定性校验。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-232 env.example 监听 0.0.0.0、无变量嵌套、Redis 用户名为空且 CDC 密码与主库一致"
+    status: bound
   - id: BUG-233
     batch: T11
     module: infra_ops
@@ -3206,8 +3208,9 @@ bugs:
       - "doc:deploy/compose/production/docker-compose.yml#L65"
     classification: gate_canary
     non_property_reason: "容器 healthcheck CLI 参数兼容性，由 compose 配置静态断言守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-233 MySQL healthcheck 使用 --ssl-mode=DISABLED 且不含已移除的 --skip-ssl"
+    status: bound
   - id: BUG-234
     batch: T11
     module: infra_ops
@@ -3217,8 +3220,9 @@ bugs:
       - "doc:deploy/compose/production/docker-compose.yml#L142-L150"
     classification: gate_canary
     non_property_reason: "Docker bind-mount 权限与环境变量开关，由 compose 配置静态断言校验。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-234 ES 服务启用 TAKE_FILE_OWNERSHIP 自愈且保留 pull_policy never"
+    status: bound
   - id: BUG-235
     batch: T11
     module: infra_ops
@@ -3229,8 +3233,9 @@ bugs:
       - "doc:deploy/compose/production/docker-compose.yml#L358-L364"
     classification: gate_canary
     non_property_reason: "Compose 探针参数配置，由部署配置静态断言校验 `yellow` 与合理间隔。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-235 生产 ES 单节点探针使用 yellow 且 blogx_server 探针间隔不超过 15s"
+    status: bound
   - id: BUG-236
     batch: T11
     module: infra_ops
@@ -3241,8 +3246,9 @@ bugs:
       - "doc:deploy/docker/api/es-watch.sh"
     classification: gate_canary
     non_property_reason: "Shell entrypoint 超时参数与看门狗接线，由部署脚本静态断言校验。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-236 entrypoint wait_for_es 带超时并拉起 es-watch.sh 看门狗"
+    status: bound
   - id: BUG-237
     batch: T11
     module: infra_ops
@@ -3254,8 +3260,10 @@ bugs:
       - "doc:deploy/docker/api/Dockerfile#L57-L102"
     classification: gate_canary
     non_property_reason: "基础镜像包来源与上游 `mariadb-dump` 参数兼容性，由 Dockerfile wrapper 静态断言与 shell 行为测试守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-237 api Dockerfile mysqldump wrapper 摘除 --skip-opt 且 river 保留 skip_master_data false"
+      - "scripts/verify-deploy.sh#verdict_ok"
+    status: bound
   - id: BUG-238
     batch: T11
     module: infra_ops
@@ -3266,8 +3274,9 @@ bugs:
       - "doc:deploy/docker/api/Dockerfile#L29-L36"
     classification: gate_canary
     non_property_reason: "Dockerfile 构建目标错误，由 Dockerfile 静态断言（只编 `./cmd/server`）守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-238 api Dockerfile 仅编译 main 包 ./cmd/server 不单独编译 ./cmd/cli"
+    status: bound
   - id: BUG-239
     batch: T11
     module: infra_ops
@@ -3277,8 +3286,9 @@ bugs:
       - "doc:deploy/docker/nginx/nginx.conf.tmpl#L93-L125"
     classification: gate_canary
     non_property_reason: "Nginx 静态缓存响应头规则顺序与指令，由 nginx 模板配置断言校验。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-239 nginx 模板对 _nuxt 长缓存 immutable 且对 HTML 入口设 no-cache"
+    status: bound
   - id: BUG-240
     batch: T11
     module: infra_ops
@@ -3290,8 +3300,9 @@ bugs:
       - "doc:deploy/docker/nginx/nginx.conf.tmpl#L127-L135"
     classification: gate_canary
     non_property_reason: "Nginx location 路由配置，由模板配置断言守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-240 nginx 模板暴露 /health 存活代理且不对外暴露 /health/ready"
+    status: bound
   - id: BUG-241
     batch: T11
     module: infra_ops
@@ -3307,8 +3318,10 @@ bugs:
       - "doc:AGENTS.md#L40-L60"
     classification: gate_canary
     non_property_reason: "物理主机 3.6G 内存上限下的 Docker 构建 OOM 运维事故，无代码随机输入域，以部署文档/编排 `resources.limits` 静态断言与 OCI 预构建流程守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-241 生产 compose 全服务声明内存上限且 OCI 预构建规避 3.6G 主机 OOM"
+      - "scripts/deploy-config/publish-images.test.mjs#publish-images.yml 存在且配置主分支 push 与 workflow_dispatch 三服务布尔开关"
+    status: bound
   - id: BUG-242
     batch: T11
     module: infra_ops
@@ -3320,8 +3333,9 @@ bugs:
       - "doc:deploy/docker/clickhouse/config/system-log-ttl.xml"
     classification: gate_canary
     non_property_reason: "ClickHouse XML 配置文件语义与 `.gitignore` 规则，由 XML/配置静态断言校验。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-242 ClickHouse XML 遵守 TTL 无 engine、线程池下限与 profiler 位置且忽略 default-user.xml"
+    status: bound
   - id: BUG-243
     batch: T11
     module: infra_ops
@@ -3332,8 +3346,9 @@ bugs:
       - "doc:deploy/docker/clickhouse/config/README.md#L58-L81"
     classification: gate_canary
     non_property_reason: "Docker compose volume 逐文件挂载与读写标志约束，由 compose 配置静态断言校验。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-243 ClickHouse 逐文件挂载 config.d 且 users.d 保持可写不加 ro"
+    status: bound
   - id: BUG-244
     batch: T11
     module: infra_ops
@@ -3343,8 +3358,9 @@ bugs:
       - "pr:#179"
     classification: gate_canary
     non_property_reason: "Dockerfile 基础镜像版本与 `tool-versions.env` / CI 版本一致性，由配置断言守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-244 前端双端 Dockerfile 基础镜像 Node 主版本与 CI NODE_VERSION 对齐"
+    status: bound
   - id: BUG-245
     batch: T11
     module: infra_ops
@@ -3355,8 +3371,9 @@ bugs:
       - "doc:AGENTS.md#L61-L63"
     classification: gate_canary
     non_property_reason: "Nginx 静态 upstream DNS 缓存运维行为，无随机输入域，由部署脚本/runbook 断言守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-245 生产部署流程先 down 再 up 刷新 nginx upstream 解析且 nginx 等待三服务 healthy"
+    status: bound
   - id: BUG-246
     batch: T11
     module: infra_ops
@@ -3367,8 +3384,9 @@ bugs:
       - "doc:AGENTS.md#L79-L83"
     classification: gate_canary
     non_property_reason: "部署 CLI 命令顺序与容器网络就绪前提，无随机输入域，由部署脚本/文档断言守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-246 数据库迁移命令在 up -d 后通过 exec 执行而不使用 run --no-deps"
+    status: bound
   - id: BUG-247
     batch: T11
     module: infra_ops
@@ -3379,8 +3397,9 @@ bugs:
       - "doc:deploy/compose/production/docker-compose.yml#L280-L282"
     classification: gate_canary
     non_property_reason: "Docker compose 环境变量透传漏项，由 compose 静态断言检查。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-247 production compose 将 BLOGX_CONFIG_SECRET_KEY 透传给 blogx_server"
+    status: bound
   - id: BUG-248
     batch: T11
     module: infra_ops
@@ -3391,8 +3410,9 @@ bugs:
       - "doc:deploy/docker/nginx/nginx.conf.tmpl#L74-L79"
     classification: gate_canary
     non_property_reason: "Nginx TLS 重定向模板与 shell 参数展开转义，由 nginx 渲染配置测试校验。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-248 nginx render-config.sh 对 TLS 形态生成合法 HTTP 跳 HTTPS 重定向且右花括号正确转义"
+    status: bound
   - id: BUG-249
     batch: T11
     module: infra_ops
@@ -3403,8 +3423,9 @@ bugs:
       - "doc:deploy/docker/api/Dockerfile#L10-L17"
     classification: gate_canary
     non_property_reason: "构建期外部代理 HTTP/2 断流规避配置，由 Dockerfile 静态断言检查 `ENV GODEBUG=http2client=0`。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-249 api Dockerfile 在 go mod download 前设置 GODEBUG=http2client=0"
+    status: bound
   - id: BUG-250
     batch: T11
     module: infra_ops
@@ -3416,8 +3437,10 @@ bugs:
       - "doc:GLOSSARY.md#L401-L404"
     classification: gate_canary
     non_property_reason: "升级漏跑幂等补列命令 `-db`；配合真 MySQL `migrate_roundtrip_test` 校验 `ddl.columnAdditions` 与 `schema.sql` 一致性。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/mysql/ddl/migrate_roundtrip_test.go#TestColumnAdditionsMatchSchemaSQL"
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-250 entrypoint 仅在空库自举建表，升级补列由 -db 幂等通道与文档守卫"
+    status: bound
   - id: BUG-251
     batch: T11
     module: gates_contract
@@ -3426,9 +3449,11 @@ bugs:
       - "commit:be2bc553"
       - "doc:docs/architecture/governance.md#L135-L138"
     classification: gate_canary
-    non_property_reason: "静态架构守卫失效风险，由 `backend/tools/archcheck/rules_test.go`（`TestEveryRuleDetectsViolation`）人造违规自检守卫。"
-    test_ref: null
-    status: pending
+    non_property_reason: "静态架构守卫失效风险，由 `backend/tools/archcheck/rules_test.go`（`TestAllRulesHaveSelfCheck`）人造违规自检守卫。"
+    test_ref:
+      - "backend/tools/archcheck/rules_test.go#TestAllRulesHaveSelfCheck"
+      - "scripts/verify-gates.sh#L292-L295"
+    status: bound
   - id: BUG-252
     batch: T11
     module: gates_contract
@@ -3440,8 +3465,11 @@ bugs:
       - "doc:docs/architecture/governance.md#L169-L172"
     classification: gate_canary
     non_property_reason: "CI 流水线配置与基线单一来源约束，由 `scripts/gates/` 与 `verify-gates.sh` §2/§3 守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/tools/archcheck/rules_test.go#TestProductionOnlySkipsTests"
+      - "scripts/verify-gates.sh#L270-L289"
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-252 archcheck 基线单一来源且 gates.json 执行含测试文件的两遍扫描"
+    status: bound
   - id: BUG-253
     batch: T11
     module: gates_contract
@@ -3451,8 +3479,10 @@ bugs:
       - "doc:docs/architecture/governance.md#L68"
     classification: deterministic_regression
     non_property_reason: "多进程测试容器资源竞争，属测试基建与 CI 编排参数问题，无随机业务输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/ci/workflow.test.mjs#scripts/ci/run-backend-shard.sh 语法合法且 --dry-run 可覆盖竞态分片并拒绝非法参数"
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-253 集成测试通过 BLOGX_MYSQL_ADDR 复用共享 MySQL 实例"
+    status: bound
   - id: BUG-254
     batch: T11
     module: gates_contract
@@ -3461,8 +3491,12 @@ bugs:
       - "commit:d8241838"
     classification: gate_canary
     non_property_reason: "静态 Go struct ↔ MySQL `schema.sql` 列名一致性，由真 MySQL 列名契约测试守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/testkit/schema/columns_integration_test.go#TestProjectionRowsMatchDatabase"
+      - "backend/internal/testkit/schema/columns_integration_test.go#TestColumnsDiffCatchesDrift"
+      - "backend/internal/testkit/schema/columns_static_test.go#TestColumnNamesAgreeWithSchemaSQL"
+      - "backend/internal/testkit/schema/columns_static_test.go#TestColumnNamesGuardCatchesDrift"
+    status: bound
   - id: BUG-255
     batch: T11
     module: gates_contract
@@ -3472,8 +3506,10 @@ bugs:
       - "commit:f39da9e7"
     classification: gate_canary
     non_property_reason: "OpenAPI 契约生成质量与新鲜度约束，由 `contract-freshness` 与路由对账门禁守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/http/router/contract_routes_test.go#TestContractMatchesRoutes"
+      - "scripts/test-contract-freshness.mjs#已提交契约写歪（新增结构不在场）→ 必须变红"
+    status: bound
   - id: BUG-256
     batch: T11
     module: gates_contract
@@ -3485,8 +3521,10 @@ bugs:
       - "doc:docs/architecture/governance.md#L280"
     classification: gate_canary
     non_property_reason: "测试运行器配置门禁防空转，由 `verify-gates.sh` §11 演练守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/verify-gates.sh#L539-L577"
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-256 双端 vitest 显式关闭 passWithNoTests 且配置覆盖率门槛"
+    status: bound
   - id: BUG-257
     batch: T11
     module: gates_contract
@@ -3496,8 +3534,10 @@ bugs:
       - "doc:docs/architecture/governance.md#L105"
     classification: gate_canary
     non_property_reason: "CI 与本地自检脚本口径漂移，由 `gate-wiring` 测试与 `verify-gates.sh` 守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-257 CI gates-canary 统一调用 scripts/verify-gates.sh"
+      - "frontend/test/design/gate-wiring.test.ts#门禁接线：本地脚本与 CI 是同一口径"
+    status: bound
   - id: BUG-258
     batch: T11
     module: gates_contract
@@ -3508,8 +3548,10 @@ bugs:
       - "doc:docs/architecture/governance.md#L71-L72"
     classification: gate_canary
     non_property_reason: "CI runner 环境时区、依赖下载顺序与 1ms 退避测试时机，属流水线与测试确定性配置。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/cdc/outboxrelay/relay_integration_test.go#TestRelayRetryThenDeadLetter"
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-258 CI 前端固定 Asia/Shanghai 时区且 contract 先下载 Go 依赖"
+    status: bound
   - id: BUG-259
     batch: T11
     module: gates_contract
@@ -3523,8 +3565,11 @@ bugs:
       - "doc:docs/architecture/governance.md#L106"
     classification: gate_canary
     non_property_reason: "门禁自检自身注入方法与 CI 触发路径配置，由 `verify-gates.sh` §11（抬阈值到 100）与 `ci.yml` paths 触发守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/verify-gates.sh#L554-L576"
+      - "scripts/ci/workflow.test.mjs#gates-canary 仅在命中门禁改动或 [canary] 时才安装 Go/Node/pnpm，避免常规 PR 空转"
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-259 gates-canary 按路径改动自动触发且 §11 临时抬阈值到 100"
+    status: bound
   - id: BUG-260
     batch: T11
     module: gates_contract
@@ -3534,8 +3579,10 @@ bugs:
       - "commit:28beb78f"
     classification: deterministic_regression
     non_property_reason: "测试夹具过时与跨 app 导入边界修复，无随机输入域。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/design/editorial-hero.test.ts#面板固定 16:9（所有断点同一比例）并占左栏过半宽度"
+      - "frontend/test/utils/image-shaping-parity.test.ts#两份 imageShaping.ts 逐字节一致，且真的读到了内容"
+    status: bound
   - id: BUG-261
     batch: T11
     module: gates_contract
@@ -3544,8 +3591,10 @@ bugs:
       - "commit:b11b353f"
     classification: gate_canary
     non_property_reason: "门禁脚本自身正则缺陷（旧脚本后于 `2aec6836` 退役为生成器 `--check`），由 §14 负向演练守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/verify-gates.sh#L674-L711"
+      - "frontend/test/design/gate-wiring.test.ts#生成式装饰参数校验按 #287 AC4 不进清单，由 check.sh、CI 与自检直接执行（#286 / #287）"
+    status: bound
   - id: BUG-262
     batch: T11
     module: gates_contract
@@ -3557,8 +3606,9 @@ bugs:
       - "pr:#175"
     classification: gate_canary
     non_property_reason: "CI workflow 依赖安装步骤遗漏（阶段③待根治隐性跨包依赖）。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-262 CI 后台 lint/typecheck/test 与 nightly 均安装读者站依赖"
+    status: bound
   - id: BUG-263
     batch: T11
     module: gates_contract
@@ -3569,8 +3619,10 @@ bugs:
       - "pr:#227"
     classification: gate_canary
     non_property_reason: "静态 AST ID 类型规则（R12），由两遍 `archcheck` 守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/tools/archcheck/rules_id_test.go#TestR12_ID字段必须用ctype"
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-252 archcheck 基线单一来源且 gates.json 执行含测试文件的两遍扫描"
+    status: bound
   - id: BUG-264
     batch: T11
     module: gates_contract
@@ -3579,8 +3631,14 @@ bugs:
       - "commit:d9fb2820"
     classification: gate_canary
     non_property_reason: "路由表鉴权覆盖完整性守卫，由 `admin_gate_scan_test.go` + 自带 canary（verify-gates §8）拦截。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/platform/http/router/admin_gate_scan_test.go#TestEveryRegisteredRouteIsClassified"
+      - "backend/internal/platform/http/router/admin_gate_scan_test.go#TestAdminTemplatesHaveBehaviourProbes"
+      - "backend/internal/platform/http/router/admin_gate_scan_test.go#TestClassificationGateIsNotAlwaysGreen"
+      - "backend/internal/platform/http/router/admin_gate_test.go#TestAdminRoutesRejectOrdinaryUser"
+      - "backend/internal/platform/http/router/admin_gate_test.go#TestProbeDistinguishesUnprotectedRoute"
+      - "backend/internal/platform/http/router/admin_gate_test.go#TestAdminOnlyListCoversContract"
+    status: bound
   - id: BUG-265
     batch: T11
     module: gates_contract
@@ -3594,8 +3652,11 @@ bugs:
       - "doc:docs/architecture/contracts.md#L20-L50"
     classification: gate_canary
     non_property_reason: "契约生成器静默跳过与判定逻辑缺陷，由 `scripts/test-contract-freshness.mjs` 8 条行为用例与 `verify-gates.sh` §5 守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/test-contract-freshness.mjs#L78-L132"
+      - "scripts/test-contract-freshness.mjs#工具版本单一来源：写歪安装 ref → 判红，恢复 → 判绿"
+      - "scripts/verify-gates.sh#L324-L430"
+    status: bound
   - id: BUG-266
     batch: T11
     module: gates_contract
@@ -3605,8 +3666,11 @@ bugs:
       - "commit:a09b6b3a"
     classification: gate_canary
     non_property_reason: "门禁清单与自检节号双向覆盖校验，由 `run.mjs --check-coverage` 与 `test-gate-runner.mjs` 守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/gates/test-gate-runner.mjs#L115-L135"
+      - "scripts/gates/test-gate-runner.mjs#L167-L194"
+      - "frontend/test/design/gate-wiring.test.ts#生成式装饰参数校验按 #287 AC4 不进清单，由 check.sh、CI 与自检直接执行（#286 / #287）"
+    status: bound
   - id: BUG-267
     batch: T11
     module: gates_contract
@@ -3617,8 +3681,12 @@ bugs:
       - "doc:AGENTS.md#L27-L30"
     classification: gate_canary
     non_property_reason: "三项均为 CI 静态门禁基线/AST/生成物逐字一致性违规，由 `contract-freshness`、`archcheck`、`generate-deco-parameters --check` 守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/test-contract-freshness.mjs#L105-L109"
+      - "backend/tools/archcheck/rules_id_test.go#TestR12_ID字段必须用ctype"
+      - "scripts/verify-gates.sh#L674-L711"
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-267 contract-structures minimumEntries 为正且不超过当前 swagger 规模"
+    status: bound
   - id: BUG-268
     batch: T11
     module: gates_contract
@@ -3628,8 +3696,12 @@ bugs:
       - "pr:#358"
     classification: gate_canary
     non_property_reason: "DDL 解析分隔符与门禁文案/正则契约，由迁移测试与 `verify-gates.sh` 守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "backend/internal/testkit/schema/table_names_test.go#TestTableNamesAgreeWithSchemaSQL"
+      - "frontend/test/gates/design-tokens.test.ts#不把 CSS ID 选择器与页面锚点当成颜色（避免误红）"
+      - "scripts/verify-gates.sh#L607-L671"
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-268 schema.sql 每条 CREATE TABLE 间保留空行分隔"
+    status: bound
   - id: BUG-269
     batch: T11
     module: gates_contract
@@ -3639,8 +3711,9 @@ bugs:
       - "pr:#445"
     classification: gate_canary
     non_property_reason: "测试未接入 CI/本地门禁（假绿），由 `ci.yml` / `check.sh` 接线检查守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-269 scripts 下 content-filter/deploy-config/ci 单测均接入 CI 与 check.sh"
+    status: bound
   - id: BUG-270
     batch: T11
     module: gates_contract
@@ -3650,8 +3723,10 @@ bugs:
       - "pr:#518"
     classification: gate_canary
     non_property_reason: "门禁失败标题字符串与 canary 断言一致性，由 `verify-gates.sh` §13 守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/verify-gates.sh#L607-L671"
+      - "frontend/test/design/gate-wiring.test.ts#两端同源副本门禁接进了 check.sh、verify-gates.sh 与 CI（票 200；票 225 扩到裁剪窗）"
+    status: bound
   - id: BUG-271
     batch: T11
     module: gates_contract
@@ -3660,8 +3735,9 @@ bugs:
       - "commit:e509edad"
     classification: deterministic_regression
     non_property_reason: "静态 `robots.txt` 规则行与文档口径，固定 SEO 文本断言即可覆盖。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "frontend/test/gates/seo-foundation.test.ts#sitemap 虽在 /api/ 下，但被显式 Allow 放行（否则等于关掉自己让去取的清单）"
+    status: bound
   - id: BUG-272
     batch: T11
     module: gates_contract
@@ -3670,8 +3746,9 @@ bugs:
       - "doc:docs/architecture/governance.md#L459"
     classification: gate_canary
     non_property_reason: "`.gitignore` 路径锚定规则缺陷（同时静默关闭 git 追踪与 ESLint），由仓库静态配置断言校验 `frontend_admin/.gitignore` 使用 `/logs`。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-272 frontend_admin gitignore 使用锚定 /logs 而非裸 logs"
+    status: bound
   - id: BUG-273
     batch: T11
     module: gates_contract
@@ -3680,5 +3757,7 @@ bugs:
       - "doc:docs/architecture/governance.md#L65-L75"
     classification: gate_canary
     non_property_reason: "Shell 门禁脚本执行语义缺陷，由 `scripts/gates/test-gate-runner.mjs` 与 `verify-gates.sh` 守卫。"
-    test_ref: null
-    status: pending
+    test_ref:
+      - "scripts/gates/test-gate-runner.mjs#L368-L392"
+      - "scripts/deploy-config/infra-regressions.test.mjs#BUG-273 check.sh 子 shell 透传失败码且 verify-gates.sh 不使用 git checkout 恢复"
+    status: bound

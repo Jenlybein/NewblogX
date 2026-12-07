@@ -55,13 +55,13 @@
     },
     {
       "id": "verification",
-      "label": "形式化验证台账与有界 TLA+ 模型检验（#562）",
+      "label": "形式化验证台账与有界 TLA+ 模型检验（#562 / #571）",
       "group": "backend",
       "canaries": [3],
       "steps": [
         { "cwd": ".", "command": ["node", "scripts/gates/install.mjs", "tla"] },
         { "cwd": ".", "command": ["node", "scripts/check-verification.mjs", "--self-test", "--tla"] },
-        { "cwd": ".", "command": ["node", "scripts/check-verification.mjs", "--tla"] }
+        { "cwd": ".", "command": ["node", "scripts/check-verification.mjs", "--tla", "--strict-bugs"] }
       ]
     },
     {

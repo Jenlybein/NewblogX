@@ -14,7 +14,7 @@
     - backend/internal/article/app/publish_judge.go         (JudgePendingPublish, retry, deferral)
     - backend/internal/article/app/compliance_transition.go (judgeRevision-guarded transitions)
     - backend/internal/article/app/compliance_sweep.go      (SweepDeferredCompliance, EscalateForReview)
-    - backend/app/outbox_wiring.go                          (notifySubscriber lacking visibility check)
+    - backend/app/outbox_wiring.go                          (notifySubscriber guarded by FixNotifyVisibilityGuard)
     - backend/app/publish_judge.go                          (redisQualityFailureCounter returning (0, nil))
     - backend/app/moderation_wiring.go                      (LatestScores dropping content_hash)
     - backend/internal/ai/app/service.go                    (EnsureScoreIfMissing skipping existing/unpublished)
@@ -26,7 +26,8 @@ CONSTANTS
     AllowSnapshotSkew,      \* FALSE in serialized model; TRUE reproduces MySQL RR write-skew (INV-PUB-007)
     FailureCounterDown,     \* FALSE when Redis healthy; TRUE reproduces (0, nil) swallow liveness bug (INV-PUB-011)
     FixSystemRejectGuard,   \* TRUE in committed fixed code (INV-PUB-004); FALSE reproduces pre-fix draft bypass
-    FixStaleVerdictGuard    \* TRUE in committed fixed code (INV-PUB-005); FALSE reproduces pre-fix TOCTOU
+    FixStaleVerdictGuard,   \* TRUE in committed fixed code (INV-PUB-005); FALSE reproduces pre-fix TOCTOU
+    FixNotifyVisibilityGuard \* TRUE in committed fixed code (INV-PUB-010, T4); FALSE reproduces pre-fix premature notice
 
 (* ---- Pure Combinational Domain Functions (Exhaustively Checked via ASSUME) ---- *)
 
@@ -426,7 +427,7 @@ JudgeQualityDemote ==
         /\ scoreFailCount' = 0
         /\ outbox' = "done"
         /\ updatedDay' = day
-        /\ falseNoticeSent' = TRUE
+        /\ falseNoticeSent' = IF FixNotifyVisibilityGuard THEN falseNoticeSent ELSE TRUE
         /\ UNCHANGED <<rev, lastDisp, aiRanForRev, quality, sysRejectTask, everSysRejected,
                        manualTasks, clearance, judgedCleanRev, day, schedDay, outboxAttempts,
                        judgePc, judgeRev, judgeClearance, sweepPc, quotaUsed,
@@ -451,17 +452,17 @@ JudgeScoreUnavailable ==
                 /\ outbox' = "done"
                 /\ outboxAttempts' = nextAtt
                 /\ updatedDay' = day
-                /\ falseNoticeSent' = TRUE
+                /\ falseNoticeSent' = IF FixNotifyVisibilityGuard THEN falseNoticeSent ELSE TRUE
            ELSE IF nextAtt >= MaxOutboxAttempts THEN
                 /\ scoreFailCount' = nextFail
                 /\ outboxAttempts' = nextAtt
                 /\ outbox' = "dlq"
-                /\ falseNoticeSent' = TRUE
+                /\ falseNoticeSent' = IF FixNotifyVisibilityGuard THEN falseNoticeSent ELSE TRUE
                 /\ UNCHANGED <<status, vis, manualTasks, updatedDay>>
            ELSE
                 /\ scoreFailCount' = nextFail
                 /\ outboxAttempts' = nextAtt
-                /\ falseNoticeSent' = TRUE
+                /\ falseNoticeSent' = IF FixNotifyVisibilityGuard THEN falseNoticeSent ELSE TRUE
                 /\ UNCHANGED <<status, vis, manualTasks, outbox, updatedDay>>
     /\ UNCHANGED <<rev, lastDisp, aiRanForRev, quality, scoreVal, scoreRev, sysRejectTask,
                    everSysRejected, clearance, judgedCleanRev, day, schedDay,
@@ -511,7 +512,7 @@ JudgeCommitAutoReject ==
                 /\ manualTasks' = 0
                 /\ updatedDay' = day
                 /\ outbox' = IF rev = judgeRev THEN "done" ELSE outbox
-                /\ falseNoticeSent' = TRUE
+                /\ falseNoticeSent' = IF FixNotifyVisibilityGuard THEN falseNoticeSent ELSE TRUE
            ELSE
                 /\ outbox' = IF rev = judgeRev THEN "done" ELSE outbox
                 /\ UNCHANGED <<status, vis, sysRejectTask, everSysRejected, manualTasks,
@@ -532,7 +533,7 @@ JudgeCommitFailDraft ==
             /\ vis' = "visible"
             /\ updatedDay' = day
             /\ outbox' = IF rev = judgeRev THEN "done" ELSE outbox
-            /\ falseNoticeSent' = TRUE
+            /\ falseNoticeSent' = IF FixNotifyVisibilityGuard THEN falseNoticeSent ELSE TRUE
         ELSE
             /\ outbox' = IF rev = judgeRev THEN "done" ELSE outbox
             /\ UNCHANGED <<status, vis, updatedDay, falseNoticeSent>>
@@ -556,7 +557,7 @@ JudgeCommitManualAtomic ==
             /\ manualTasks' = manualTasks + 1
             /\ updatedDay' = day
             /\ outbox' = IF rev = judgeRev THEN "done" ELSE outbox
-            /\ falseNoticeSent' = TRUE
+            /\ falseNoticeSent' = IF FixNotifyVisibilityGuard THEN falseNoticeSent ELSE TRUE
         ELSE
             /\ outbox' = IF rev = judgeRev THEN "done" ELSE outbox
             /\ UNCHANGED <<status, vis, manualTasks, updatedDay, falseNoticeSent>>
@@ -589,7 +590,7 @@ JudgeManualSnapshotInsert ==
     /\ judgeClearance' = "none"
     /\ manualTasks' = manualTasks + 1
     /\ outbox' = "done"
-    /\ falseNoticeSent' = TRUE
+    /\ falseNoticeSent' = IF FixNotifyVisibilityGuard THEN falseNoticeSent ELSE TRUE
     /\ UNCHANGED <<status, vis, rev, lastDisp, aiRanForRev, quality, scoreVal, scoreRev,
                    sysRejectTask, everSysRejected, clearance, judgedCleanRev, day,
                    updatedDay, schedDay, outboxAttempts, scoreFailCount, sweepPc,
@@ -612,12 +613,12 @@ JudgeCommitDeferQuota ==
             /\ updatedDay' = day
             /\ outbox' = "scheduled"
             /\ schedDay' = day + 1
-            /\ falseNoticeSent' = TRUE
+            /\ falseNoticeSent' = IF FixNotifyVisibilityGuard THEN falseNoticeSent ELSE TRUE
         ELSE IF revOk /\ status = "examining" /\ manualTasks = 0 THEN
             \* Day 2 consecutive deferral: updatedDay stays stale! (INV-PUB-008)
             /\ outbox' = "scheduled"
             /\ schedDay' = day + 1
-            /\ falseNoticeSent' = TRUE
+            /\ falseNoticeSent' = IF FixNotifyVisibilityGuard THEN falseNoticeSent ELSE TRUE
             /\ UNCHANGED <<status, vis, manualTasks, updatedDay>>
         ELSE
             /\ outbox' = IF rev = judgeRev THEN "done" ELSE outbox
@@ -802,8 +803,8 @@ HealthyMultiDayDeferralNotSwept ==
 ScoreFreshnessAcrossEdits ==
     ~scoreMisjudged
 
-\* INV-PUB-010 (FALSIFIED):
-\* outbox_wiring.go notifySubscriber fires "已发布!" without checking Status=Published /\ Visibility=visible.
+\* INV-PUB-010 (fixed in T4 when FixNotifyVisibilityGuard = TRUE; FALSIFIED when FALSE):
+\* outbox_wiring.go notifySubscriber checks StatusPublished /\ VisibilityVisible before sending "已发布!".
 PublishNoticeOnlyWhenTrulyVisible ==
     ~falseNoticeSent
 

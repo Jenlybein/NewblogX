@@ -5,7 +5,7 @@
 
 关联 ADR：
 - [ADR-0039：两端 `openapi.d.ts` 改构建期派生](../adr/0039-build-time-openapi-ts-types.md)（`提议`）
-- [ADR-0040：分层形式化验证、历史缺陷属性测试与双档门禁](../adr/0040-formal-verification-and-dual-tier-property-testing.md)（`提议`）
+- [ADR-0040：分层形式化验证、历史缺陷属性测试与双档门禁](../adr/0040-formal-verification-and-dual-tier-property-testing.md)（`已交付`）
 - [ADR-0041：生产镜像改由 CI 预构建推送国内 OCI 仓库](../adr/0041-ci-prebuilt-production-images-via-oci-registry.md)（`已交付`）
 
 ---
@@ -50,10 +50,12 @@
 ```text
 docs/verification/
 ├── README.md           # 本文：总路线图与口径契约
-├── invariants.yaml     # 三态隐式不变量台账（阶段①创建）
-├── bug-ledger.yaml     # 去重历史缺陷台账（阶段②创建）
-├── benchmarks.md       # 基准环境、基线数据与优化前后 benchstat/压测对比（阶段④创建）
-└── tla/                # TLA+ 规约（*.tla）与 TLC 有界模型配置（*.cfg）（阶段①创建）
+├── invariants.yaml     # 三态隐式不变量台账（已交付：82 条，64 已证明 / 18 已证伪）
+├── bug-ledger.yaml     # 去重历史缺陷台账（已交付：273/273 bound，--strict-bugs 硬门禁）
+├── proofs/             # 纯领域逻辑结构归纳与演绎证明
+├── counterexamples/    # 最小可复现反例归档（含修复前历史反例与未决边界项）
+├── benchmarks.md       # 基准环境、基线数据与优化前后 benchstat/压测对比
+└── tla/                # 9 份 TLA+ 规约（*.tla）与 TLC 有界模型配置（*.cfg，tla2tools.jar v1.7.4）
 ```
 
 ---

@@ -494,7 +494,7 @@ function validateRepoRef(rawRef, repoRoot, label, problems, opts = {}) {
       }
     } else if (fileRel.endsWith('.go')) {
       const escaped = escapeRegExp(anchor);
-      const goRe = new RegExp(`^\\s*(?:func\\s+(?:\\([^)]*\\)\\s*)?|type\\s+|var\\s+|const\\s+)${escaped}\\b`, 'm');
+      const goRe = new RegExp(`^\\s*(?:func\\s+(?:\\([^)]*\\)\\s*)?|type\\s+|var\\s+|const\\s+)${escaped}(?![\\p{L}\\p{N}_])`, 'mu');
       if (!goRe.test(src)) {
         problems.push(`${label} 悬空符号引用：${fileRel} 中未定义 ${anchor}`);
         return null;
@@ -1037,7 +1037,9 @@ bugs:
       - commit:abc1234
     classification: property
     non_property_reason: null
-    test_ref: backend/demo_test.go#TestDemoProp
+    test_ref:
+      - backend/demo_test.go#TestDemoProp
+      - backend/demo_test.go#TestR8_禁止中文错误
     status: bound
   - id: BUG-DEMO-002
     batch: T10
@@ -1061,7 +1063,11 @@ function makeTempFixtureRoot() {
   writeFileSync(join(root, 'docs', 'verification', 'tla', 'demo_spec.tla'), SAMPLE_TLA, 'utf8');
   writeFileSync(join(root, 'docs', 'verification', 'demo_note.md'), '# note\n', 'utf8');
   writeFileSync(join(root, 'docs', 'verification', 'counterexamples', 'demo_cex.md'), '# cex\n', 'utf8');
-  writeFileSync(join(root, 'backend', 'demo_test.go'), 'package demo\n\nfunc TestDemoProp() {}\n', 'utf8');
+  writeFileSync(
+    join(root, 'backend', 'demo_test.go'),
+    'package demo\n\nfunc TestDemoProp() {}\nfunc TestR8_禁止中文错误() {}\n',
+    'utf8',
+  );
   writeFileSync(join(root, 'frontend', 'demo.test.ts'), 'it("demo prop", () => {});\n', 'utf8');
   return root;
 }
@@ -1220,6 +1226,24 @@ const BUG_FAIL_CASES = [
     expect: 'status=bound',
   },
   {
+    name: 'bug-ledger --strict-bugs 删除 test_ref 字段',
+    yaml: SAMPLE_BUG_LEDGER_ALL_BOUND_YAML.replace(
+      '    test_ref:\n      - backend/demo_test.go#TestDemoProp\n      - backend/demo_test.go#TestR8_禁止中文错误\n',
+      '',
+    ),
+    strict: true,
+    expect: '缺少必填字段 test_ref',
+  },
+  {
+    name: 'bug-ledger --strict-bugs 删除 non_property_reason 字段',
+    yaml: SAMPLE_BUG_LEDGER_ALL_BOUND_YAML.replace(
+      '    non_property_reason: "CSS 溢出无有意义随机输入域"\n',
+      '',
+    ),
+    strict: true,
+    expect: '缺少必填字段 non_property_reason',
+  },
+  {
     name: 'bug-ledger pending 残留 test_ref',
     yaml: SAMPLE_BUG_LEDGER_YAML.replace('    test_ref: null\n    status: pending', '    test_ref: docs/verification/demo_note.md\n    status: pending'),
     expect: 'status=pending',
@@ -1232,6 +1256,16 @@ const BUG_FAIL_CASES = [
   {
     name: 'bug-ledger 悬空 Go 符号引用',
     yaml: SAMPLE_BUG_LEDGER_YAML.replace('backend/demo_test.go#TestDemoProp', 'backend/demo_test.go#TestMissing'),
+    expect: '悬空符号引用',
+  },
+  {
+    name: 'bug-ledger Go 中文符号前缀误匹配拒绝',
+    yaml: SAMPLE_BUG_LEDGER_YAML.replace('backend/demo_test.go#TestDemoProp', 'backend/demo_test.go#TestR8_禁止中文'),
+    expect: '悬空符号引用',
+  },
+  {
+    name: 'bug-ledger Go ASCII 符号前缀误匹配拒绝',
+    yaml: SAMPLE_BUG_LEDGER_YAML.replace('backend/demo_test.go#TestDemoProp', 'backend/demo_test.go#TestDemo'),
     expect: '悬空符号引用',
   },
   {
@@ -1305,7 +1339,18 @@ export function runSelfTest({ withTla = false, versionsFile = DEFAULT_VERSIONS_F
     if (!passBugStrict.ok || passBugStrict.count !== 2) {
       lines.push({ ok: false, text: `全绑定 bug-ledger 在 --strict-bugs 下被误杀：${passBugStrict.problems.join('; ')}` });
     } else {
-      lines.push({ ok: true, text: '合规 bug-ledger 对照用例通过（--strict-bugs 全绑定）' });
+      lines.push({ ok: true, text: '合规 bug-ledger 对照用例通过（--strict-bugs 全绑定，含 Go 中文函数名）' });
+    }
+    const missingBugStrict = checkBugLedger({
+      file: join(root, 'docs', 'verification', 'missing-bug-ledger.yaml'),
+      repoRoot: root,
+      required: true,
+      strict: true,
+    });
+    if (missingBugStrict.ok || !missingBugStrict.problems.join('\n').includes('历史缺陷台账不存在')) {
+      lines.push({ ok: false, text: `人造违规「--strict-bugs 缺失台账文件」未判红：${missingBugStrict.problems.join('; ') || '意外通过'}` });
+    } else {
+      lines.push({ ok: true, text: '人造违规「--strict-bugs 缺失台账文件」正确判红（含「历史缺陷台账不存在」）' });
     }
 
     // 4. TLA+ jar SHA256 篡改必红（无需联网）

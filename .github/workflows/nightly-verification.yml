@@ -107,7 +107,7 @@ jobs:
           fi
           mapfile -t targets < <(
             grep -rnE '^func (Fuzz[A-Za-z0-9_]+)\(' --include='*_test.go' . \
-              | sed -E 's|^([^:]+):[0-9]+:func (Fuzz[A-Za-z0-9_]+)\(.*|\1|\2|' \
+              | sed -E 's#^([^:]+):[0-9]+:func (Fuzz[A-Za-z0-9_]+)\(.*#\1|\2#' \
               | sort -u
           )
           if [ "${#targets[@]}" -eq 0 ]; then

@@ -300,7 +300,7 @@ expect_pass "运行时策略 skill 门禁（--self-test 自带人造违规用例
   node scripts/check-skills.mjs --self-test
 # 同一节号还登记着形式化验证台账与有界 TLA+ 门禁（verification，#562）：
 # 复用 tool-versions.env 幂等安装并核验 tla2tools.jar，再由 --self-test --tla
-# 证明非法台账、悬空引用、缺失反例、SHA256 篡改与合成 TLA+ 违例全部会红。
+# 证明非法台账、悬空/缺失引用、缺失理由、--strict-bugs pending、SHA256 篡改与合成 TLA+ 违例全部会红。
 expect_pass "TLA+ 工具包安装与 SHA256 校验（单一版本来源）" \
   node scripts/gates/install.mjs tla
 expect_pass "形式化验证台账与 TLA+ 门禁（--self-test --tla 自带人造违规用例）" \

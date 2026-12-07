@@ -1,6 +1,6 @@
 # ADR-0040：分层形式化验证、历史缺陷属性测试与双档门禁
 
-- 状态：提议
+- 状态：已交付
 - 日期：2026-12-07
 - 来源：父 Spec [#560](https://github.com/Jenlybein/NewblogX/issues/560) · `/grill-with-docs` 设计访谈（2026-12-07，Q1 / Q6–Q11 / Q17–Q19）
 
@@ -19,16 +19,17 @@
 
 所有验证资产收敛于 `docs/verification/`，供 `scripts/gates/` 机械校验完整性（杜绝「口头覆盖」与「假绿」）：
 
-- `docs/verification/invariants.yaml`：**不变量台账（Invariant Ledger）**，三态枚举 `已证明` / `已证伪` / `不可判定`，每条必须登记唯一 ID、所属模块、验证层级、前置假设与模型边界，以及证据引用（`.tla` 模型 / 证明节 / `archcheck` 规则 / 测试名 / 最小反例）。
-- `docs/verification/bug-ledger.yaml`：**历史缺陷台账（Bug Ledger）**，基于 v2 全部 767 条提交（含混带修复的 `feat`/`refactor`）、84 条已关闭 GitHub Issue（**按标题与正文语义筛查**，不依赖 `label:bug`）、已合并 PR 与 [AGENTS.md](../../AGENTS.md) 线上事故去重生成；**未关闭的 open Issue 属未修复缺陷，不纳入本台账**。
-- `docs/verification/tla/*.tla` 与 `*.cfg`：TLA+ 规约与 TLC 模型配置。
+- `docs/verification/invariants.yaml`：**不变量台账（Invariant Ledger）**，三态枚举 `已证明` / `已证伪` / `不可判定`，每条必须登记唯一 ID、所属模块、验证层级、前置假设与模型边界，以及证据引用（`.tla` 模型 / 证明节 / `archcheck` 规则 / 测试名 / 最小反例）。当前已登记 **82 条**（`已证明 64 / 已证伪 18 / 不可判定 0`；按层级：`tla 67` / `deductive+property 10` / `static 5`），已证伪项与修复前反例 trace 均归档于 `docs/verification/counterexamples/`。
+- `docs/verification/bug-ledger.yaml`：**历史缺陷台账（Bug Ledger）**，基于 v2 全部 767 条提交（含混带修复的 `feat`/`refactor`）、84 条已关闭 GitHub Issue（**按标题与正文语义筛查**，不依赖 `label:bug`）、已合并 PR 与 [AGENTS.md](../../AGENTS.md) 线上事故去重生成；**未关闭的 open Issue 属未修复缺陷，不纳入本台账**。当前 **273/273 条全部 `bound`（0 `pending`）**（`T8=57 / T9=76 / T10=97 / T11=43`；`property 118` / `fuzz 9` / `deterministic_regression 88` / `gate_canary 58`）。
+- `docs/verification/tla/*.tla` 与 `*.cfg`：**9 份** TLA+ 规约与有界 TLC 模型配置（第 ⑧ 组拆分为 `captcha_getdel` 与 `chat_dual_channel`）。
+- `docs/verification/proofs/`：纯领域逻辑结构归纳/演绎证明文档。
 - `docs/verification/benchmarks.md`：性能基线与优化前后对比归档。
 
 ### 2. 隐式不变量三层验证与反例分级处置
 
 按不变量性质匹配最强的工程可落地证明手段，**禁止把普通单测包装成「形式化证明」**：
 
-1. **并发协议与跨模块状态机 → TLA+ / TLC 模型检验**：采用单文件 `tla2tools.jar`（版本统一钉在 `scripts/tool-versions.env`），复用 OpenJDK / CI Java 做有界显式状态穷举与确定性反例 trace 生成。首批纳入 **8 组**核心协议（分 PR 按风险从高到低交付）：
+1. **并发协议与跨模块状态机 → TLA+ / TLC 模型检验**：采用单文件 `tla2tools.jar`（已钉版本 **`v1.7.4`** 与 SHA256 于 `scripts/tool-versions.env`），复用 OpenJDK / CI Java 做有界显式状态穷举与确定性反例 trace 生成。8 组核心协议落地为 **9 份** TLA+ / TLC 模型（全部 0 违例通过）：
    - ① 文章发布合规链 + `quota-deferred review` + 24h 兜底扫描（ADR-0023 / 0025 / 0028 / 0030 / 0037）
    - ② `outbox` 同事务落库 + `outboxrelay` 重试退避 + `cdc_dead_letter` 人工重投（ADR-0008）
    - ③ `CountLedger` 增量并账 + `PUT /articles/{id}/digg` 幂等目标态 + 30s SWR/匿名 SSR 私有态隔离（ADR-0016）
@@ -50,8 +51,8 @@
 
 ### 4. 双档 CI 执行（PR 有界 / Nightly 深度）
 
-- **PR 门禁档（增量目标 ≤ 30s，100% 可复现）**：跑固定 seed 的有界属性测试（如 `rapid` / `fast-check` 100 次）、`testdata/fuzz` 语料库确定性回放、有界状态空间 TLC 检验，以及 `invariants.yaml` / `bug-ledger.yaml` 完整性校验。
-- **Nightly 深度档（定时 workflow + `workflow_dispatch`）**：跑高样本随机 seed 属性测试、长时 `go test -fuzz` 与更大状态边界的 TLC 检验；一旦发现新反例，须将最小化输入固化回仓库语料库后再修复。
+- **PR 门禁档（增量目标 ≤ 30s，100% 可复现）**：跑固定 seed 的有界属性测试（`rapid` / `fast-check`）、`testdata/fuzz` 语料库确定性回放、9 份有界状态空间 TLC 检验，以及 `node scripts/check-verification.mjs --tla --strict-bugs`（100% 绑定、零 `pending`、零悬空符号引用硬门槛，由 `scripts/gates/gates.json` 的 `verification` 门禁与 `scripts/verify-gates.sh` §3 人造违规自检守卫）。
+- **Nightly 深度档（[`.github/workflows/nightly-verification.yml`](../../.github/workflows/nightly-verification.yml) 定时 + `workflow_dispatch`）**：跑高样本随机 seed 属性测试、长时 `go test -fuzz` 与统一 `verification` 门禁；一旦发现新反例，须将最小化输入固化回仓库语料库后再修复。
 
 ## 理由与已否决方案
 
@@ -64,22 +65,21 @@
 ## 代价 / 不做什么
 
 - **代价**：引入 `tla2tools.jar`、`pgregory.net/rapid`、`fast-check` 三项验证依赖；TLA+ 模型与 Go 实现之间仍需通过人工评审和对应属性/状态机测试维持一致性；两份 YAML 台账需随 PR 维护。
-- **不做什么**：**本决策尚处 `提议` 状态**，具体依赖、工具钉版本与门禁登记随阶段①/②实施 PR 落地。不追溯已销毁的 v1 旧 `.git` 历史；不把尚未修复的 open Issue 塞入 `bug-ledger.yaml` 阻塞合入；不在阶段①用无界状态空间卡死 TLC。
+- **不做什么**：不追溯已销毁的 v1 旧 `.git` 历史；不把尚未修复的 open Issue 塞入 `bug-ledger.yaml` 阻塞合入；不在 PR 档用无界状态空间或高样本随机 seed 拖慢反馈循环；对 18 条已证伪且无当期安全/数据损坏风险的边界项保留显式反例与前提说明，不强行静默掩盖。
 
 ## 当前生效约束
 
-> 以下约束在阶段①/②对应实施 PR 合并并切换为 `已交付` 后生效：
-
-1. `tla2tools.jar` 版本必须登记在 `scripts/tool-versions.env`（单一来源），禁止在 CI 与本地脚本各写一份版本字面量。
-2. `docs/verification/invariants.yaml` 中每条不变量只能取 `已证明` / `已证伪` / `不可判定` 三态之一，必须声明前置假设、模型边界与证据引用。
-3. `docs/verification/bug-ledger.yaml` 必须 100% 绑定可执行测试或门禁 canary；标记为 `不可属性化` 的条目必须给出明确理由，禁止空壳属性测试。
-4. PR 门禁中的属性测试必须固定 seed、有界迭代，`go test -fuzz` 只做语料回放；高样本随机探索与长时 fuzz 只放 nightly workflow。
+1. `tla2tools.jar` 版本（当前 `v1.7.4`）与 SHA256 必须登记在 `scripts/tool-versions.env`（单一来源），禁止在 CI 与本地脚本各写一份版本字面量。
+2. `docs/verification/invariants.yaml` 中每条不变量只能取 `已证明` / `已证伪` / `不可判定` 三态之一，必须声明前置假设、模型边界与证据引用；`已证伪` 必填真实存在的 `counterexample_ref`，`已证明` 必须为 `null`（修复前历史反例归档在 `evidence_ref`）。
+3. `docs/verification/bug-ledger.yaml` 必须保持 100% 绑定可执行测试、部署配置断言或门禁 canary（`--strict-bugs` 硬门禁禁止任何 `pending`、缺失/悬空引用或缺失 `non_property_reason`），禁止空壳属性测试。
+4. PR 门禁中的属性测试必须固定 seed、有界迭代，`go test -fuzz` 只做语料回放；高样本随机探索与长时 fuzz 只放 [nightly-verification.yml](../../.github/workflows/nightly-verification.yml)。
 5. 涉及数据库行为的属性测试仍须跑真 MySQL（`//go:build integration` + testcontainers），禁止用 SQLite 冒充（硬约束 D6）。
 6. 凡新增或调整 CI job 名/分片数，必须同步更新 GitHub 分支保护必过状态检查列表（[AGENTS.md](../../AGENTS.md)）。
 
 ## 相关代码与文档
 
-- 路线图：[验证与提速路线图](../verification/README.md)
+- 路线图与台账：[验证与提速路线图](../verification/README.md) · [invariants.yaml](../verification/invariants.yaml) · [bug-ledger.yaml](../verification/bug-ledger.yaml)
+- 门禁与工作流：[check-verification.mjs](../../scripts/check-verification.mjs) · [infra-regressions.test.mjs](../../scripts/deploy-config/infra-regressions.test.mjs) · [nightly-verification.yml](../../.github/workflows/nightly-verification.yml)
 - 词汇表：[GLOSSARY · 质量与门禁](../../GLOSSARY.md)
 - 治理与工具版本：[governance.md](../architecture/governance.md) · [scripts/tool-versions.env](../../scripts/tool-versions.env) · [scripts/gates/gates.json](../../scripts/gates/gates.json)
 - 核心建模协议 ADR：[ADR-0008](./0008-dead-letter-replay.md) · [ADR-0016](./0016-reader-rendering-and-cache-strategy.md) · [ADR-0018](./0018-chat-dual-channel-http-write-ws-notify.md) · [ADR-0020](./0020-config-section-registry-and-named-sections.md) · [ADR-0028](./0028-ai-daily-quota.md) · [ADR-0030](./0030-async-quality-gate.md) · [ADR-0033](./0033-captcha-configurable-and-redis-store.md) · [ADR-0034](./0034-image-display-styles-and-audit-gate.md) · [ADR-0037](./0037-publish-chain-gates-and-serial-filtering.md) · [ADR-0038](./0038-ai-agent-multi-model-routing-and-resumable-runs.md)

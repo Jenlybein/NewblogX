@@ -68,18 +68,16 @@ func emitPipelineEvent(deps Options, eventType string, kind platformlog.Kind, de
 	base.ErrorCode = input.ErrorCode
 	base.ErrorMessage = input.ErrorMessage
 
-	extra := make(map[string]any, len(input.Extra)+4)
-	for key, value := range input.Extra {
-		extra[key] = value
-	}
+	var extraArr [4]extraKV
+	extraOverrides := extraArr[:0]
 	if input.ErrorType != "" {
-		extra["error.type"] = input.ErrorType
+		extraOverrides = append(extraOverrides, extraKV{key: "error.type", strVal: input.ErrorType})
 	}
 	if stack := strings.TrimSpace(input.ErrorStack); stack != "" && shouldCaptureStack(deps.LogConfig, level) {
 		clipped, truncated := truncateByBytes(stack, stackMaxBytes(deps.LogConfig))
-		extra["error.stack"] = clipped
+		extraOverrides = append(extraOverrides, extraKV{key: "error.stack", strVal: clipped})
 		if truncated {
-			extra["error_stack_truncated"] = true
+			extraOverrides = append(extraOverrides, extraKV{key: "error_stack_truncated", isBool: true, boolVal: true})
 		}
 	}
 	if len(input.CauseChain) > 0 {
@@ -88,11 +86,13 @@ func emitPipelineEvent(deps Options, eventType string, kind platformlog.Kind, de
 		if len(chain) > depth {
 			chain = chain[:depth]
 		}
-		extra["error.cause_chain"] = strings.Join(chain, "->")
+		extraOverrides = append(extraOverrides, extraKV{key: "error.cause_chain", strVal: strings.Join(chain, "->")})
 	}
-	base.ExtraJSON = marshalExtra(extra)
+	if len(input.Extra) > 0 || len(extraOverrides) > 0 {
+		base.ExtraJSON = encodeStringExtraJSON(input.Extra, extraOverrides...)
+	}
 
-	emitRow(deps, kind, parseLevel(base.Level), CdcEvent{
+	emitEncodedRow(deps, kind, parseLevel(base.Level), &CdcEvent{
 		baseEvent:   base,
 		CdcJobID:    input.CdcJobID,
 		Stream:      input.Stream,

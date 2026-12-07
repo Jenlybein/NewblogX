@@ -27,16 +27,38 @@ func RebuildFavoriteRefs(tx *gorm.DB, qiNiuConfig conf.QiNiu, favoriteID ctype.I
 }
 
 func RebuildFavoriteRefsByRow(tx *gorm.DB, qiNiuConfig conf.QiNiu, snapshot rowSnapshot) error {
-	favoriteID, err := snapshot.ID()
+	plan, err := extractFavoriteRefPlan(snapshot)
 	if err != nil {
 		return err
 	}
+	if tx == nil {
+		return gorm.ErrInvalidDB
+	}
+	if len(plan.Candidates) == 0 && snapshot.IsDeleted() {
+		return DeleteOwnerRefs(tx, image_ref_enum.RefTypeFavorite, plan.OwnerID)
+	}
+	return replaceOwnerRefs(tx, qiNiuConfig, image_ref_enum.RefTypeFavorite, plan.OwnerID, plan.Candidates)
+}
+
+func extractFavoriteRefPlan(snapshot rowSnapshot) (ownerRefPlan, error) {
+	favoriteID, err := snapshot.ID()
+	if err != nil {
+		return ownerRefPlan{}, err
+	}
 	if snapshot.IsDeleted() {
-		return DeleteOwnerRefs(tx, image_ref_enum.RefTypeFavorite, favoriteID)
+		return ownerRefPlan{OwnerID: favoriteID}, nil
 	}
 	cover, err := snapshot.RequireString("cover")
 	if err != nil {
-		return err
+		return ownerRefPlan{}, err
 	}
-	return RebuildFavoriteRefs(tx, qiNiuConfig, favoriteID, cover)
+	var candidates []refCandidate
+	if trimmed := strings.TrimSpace(cover); trimmed != "" {
+		candidates = []refCandidate{{
+			Field:    image_ref_enum.RefFieldFavoriteCover,
+			Position: 0,
+			URL:      trimmed,
+		}}
+	}
+	return ownerRefPlan{OwnerID: favoriteID, Candidates: candidates}, nil
 }

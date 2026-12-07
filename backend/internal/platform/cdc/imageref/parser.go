@@ -9,7 +9,26 @@ import (
 	"github.com/yuin/goldmark/text"
 )
 
-var htmlImageSrcRegexp = regexp.MustCompile(`(?i)<img[^>]+src=["']([^"']+)["']`)
+var (
+	htmlImageSrcRegexp  = regexp.MustCompile(`(?i)<img[^>]+src=["']([^"']+)["']`)
+	markdownImageParser = goldmark.New().Parser()
+)
+
+// containsHTMLImgTag 以零分配 ASCII 大小写无关扫描判断是否包含 "<img"。
+func containsHTMLImgTag(s string) bool {
+	if len(s) < 4 {
+		return false
+	}
+	for i := 0; i <= len(s)-4; i++ {
+		if s[i] != '<' {
+			continue
+		}
+		if (s[i+1]|0x20) == 'i' && (s[i+2]|0x20) == 'm' && (s[i+3]|0x20) == 'g' {
+			return true
+		}
+	}
+	return false
+}
 
 // ParseMarkdownImageURLs 解析 Markdown 内的图片 URL
 func ParseMarkdownImageURLs(content string) []string {
@@ -17,13 +36,11 @@ func ParseMarkdownImageURLs(content string) []string {
 	if content == "" {
 		return nil
 	}
-	lowerContent := strings.ToLower(content)
-	if !strings.Contains(content, "![") && !strings.Contains(lowerContent, "<img") {
+	hasMDImg := strings.Contains(content, "![")
+	hasHTMLImg := containsHTMLImgTag(content)
+	if !hasMDImg && !hasHTMLImg {
 		return nil
 	}
-
-	source := []byte(content)
-	doc := goldmark.New().Parser().Parse(text.NewReader(source))
 
 	result := make([]string, 0, 8)
 	appendURL := func(raw string) {
@@ -34,20 +51,26 @@ func ParseMarkdownImageURLs(content string) []string {
 		result = append(result, raw)
 	}
 
-	_ = gast.Walk(doc, func(node gast.Node, entering bool) (gast.WalkStatus, error) {
-		if !entering {
+	if hasMDImg {
+		source := []byte(content)
+		doc := markdownImageParser.Parse(text.NewReader(source))
+		_ = gast.Walk(doc, func(node gast.Node, entering bool) (gast.WalkStatus, error) {
+			if !entering {
+				return gast.WalkContinue, nil
+			}
+			imageNode, ok := node.(*gast.Image)
+			if ok {
+				appendURL(string(imageNode.Destination))
+			}
 			return gast.WalkContinue, nil
-		}
-		imageNode, ok := node.(*gast.Image)
-		if ok {
-			appendURL(string(imageNode.Destination))
-		}
-		return gast.WalkContinue, nil
-	})
+		})
+	}
 
-	for _, matches := range htmlImageSrcRegexp.FindAllStringSubmatch(content, -1) {
-		if len(matches) > 1 {
-			appendURL(matches[1])
+	if hasHTMLImg {
+		for _, matches := range htmlImageSrcRegexp.FindAllStringSubmatch(content, -1) {
+			if len(matches) > 1 {
+				appendURL(matches[1])
+			}
 		}
 	}
 	return result

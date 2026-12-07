@@ -59,22 +59,19 @@ func EmitRuntimeLog(rootDir, appName string, entry *logrus.Entry) {
 		return
 	}
 
-	line, err := json.Marshal(buildRuntimeRow(entry))
-	if err != nil {
-		// 此时 logger 正在初始化，没有可用的上报通道，只能放弃这一条。
-		return
-	}
+	row := buildRuntimeRow(entry)
 
 	pipelineMu.RLock()
 	p := activePipe
 	pipelineMu.RUnlock()
 
 	if p != nil {
-		p.emit(platformlog.KindRuntime, parseLevel(entry.Level.String()), line)
+		p.emitEncoded(platformlog.KindRuntime, parseLevel(entry.Level.String()), &row)
 		return
 	}
 
 	// 管道未就绪：直写每日文件，保持与初始化前一致的行为。
+	line := row.AppendJSON(make([]byte, 0, row.EstimateSize()))
 	_ = fallbackRuntimeSink(rootDir, appName).WriteBatch(context.Background(), [][]byte{line})
 }
 
@@ -88,21 +85,23 @@ func EmitRuntimeLog(rootDir, appName string, entry *logrus.Entry) {
 // 这正是 JSONEachRow 会「跳过未知字段」时最需要的一层：去重靠这里，
 // 而不是指望 ClickHouse 报错。
 func buildRuntimeRow(entry *logrus.Entry) RuntimeLogEvent {
+	tsTime := entry.Time
+	if tsTime.IsZero() {
+		tsTime = time.Now()
+	}
+	var tsBuf [24]byte
 	row := RuntimeLogEvent{
 		Level:   entry.Level.String(),
 		Message: entry.Message,
 		LogKind: "runtime",
-		TS:      entry.Time.Format(clickhouseTimeLayout),
-	}
-	if entry.Time.IsZero() {
-		row.TS = time.Now().Format(clickhouseTimeLayout)
+		TS:      string(tsTime.AppendFormat(tsBuf[:0], clickhouseTimeLayout)),
 	}
 	if entry.HasCaller() {
 		row.File = entry.Caller.File
 		row.Func = entry.Caller.Function
 	}
 
-	leftover := make(map[string]any, len(entry.Data))
+	var leftover map[string]any
 	for key, value := range entry.Data {
 		switch key {
 		case "event_id":
@@ -160,6 +159,9 @@ func buildRuntimeRow(entry *logrus.Entry) RuntimeLogEvent {
 		case "extra_json":
 			row.ExtraJSON = asString(value)
 		default:
+			if leftover == nil {
+				leftover = make(map[string]any, 4)
+			}
 			leftover[key] = value
 		}
 	}

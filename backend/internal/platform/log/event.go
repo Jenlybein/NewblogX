@@ -204,11 +204,34 @@ func (e *Event) size() int64 {
 	return n
 }
 
+// LineEncoder 表示能在写协程中直接把结构化行追加编码为单行 JSON（不含换行符）的封闭行类型。
+//
+// 用于表格式日志（runtime / audit / login / cdc / replay / ai_call），将 JSON 序列化
+// 从请求路径移至后台单写协程的复用字节竞技场，同时保持零 any / 零反射。
+type LineEncoder interface {
+	AppendJSON(dst []byte) []byte
+	EstimateSize() int64
+}
+
+// AppendJSONString 把字符串编码为 JSON 字符串字面量（带首尾引号）并追加到 dst。
+//
+// 对不含转义字符的连续字节段一次性拷贝，减少逐字节追加开销。
+func AppendJSONString(dst []byte, s string) []byte {
+	return quote(dst, s)
+}
+
 // quote 把字符串编码为 JSON 字符串字面量。仅用于写协程，不在 Emit 路径上。
 func quote(dst []byte, s string) []byte {
 	dst = append(dst, '"')
+	start := 0
 	for i := 0; i < len(s); i++ {
 		c := s[i]
+		if c >= 0x20 && c != '"' && c != '\\' {
+			continue
+		}
+		if i > start {
+			dst = append(dst, s[start:i]...)
+		}
 		switch c {
 		case '"':
 			dst = append(dst, '\\', '"')
@@ -221,12 +244,12 @@ func quote(dst []byte, s string) []byte {
 		case '\t':
 			dst = append(dst, '\\', 't')
 		default:
-			if c < 0x20 {
-				dst = append(dst, '\\', 'u', '0', '0', hexDigit(c>>4), hexDigit(c&0xF))
-			} else {
-				dst = append(dst, c)
-			}
+			dst = append(dst, '\\', 'u', '0', '0', hexDigit(c>>4), hexDigit(c&0xF))
 		}
+		start = i + 1
+	}
+	if start < len(s) {
+		dst = append(dst, s[start:]...)
 	}
 	return append(dst, '"')
 }

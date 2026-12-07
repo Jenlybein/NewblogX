@@ -1,7 +1,6 @@
 package writer
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -10,6 +9,8 @@ import (
 
 	platformlog "myblogx/internal/platform/log"
 )
+
+const maxRetainedDailyBufBytes = 512 << 10
 
 // 编译期确认满足平台日志的 Sink 契约。
 var _ platformlog.Sink = (*dailyFileSink)(nil)
@@ -30,6 +31,7 @@ type dailyFileSink struct {
 	// lastRoot/lastApp 记录上次解析出的落点，配置变更时触发切换。
 	lastRoot string
 	lastApp  string
+	buf      []byte
 	closed   bool
 }
 
@@ -57,14 +59,26 @@ func (s *dailyFileSink) WriteBatch(_ context.Context, lines [][]byte) error {
 		return err
 	}
 
-	var buf bytes.Buffer
-	buf.Grow(len(lines) * 256)
+	total := 0
 	for _, line := range lines {
-		buf.Write(line)
-		buf.WriteByte('\n')
+		total += len(line) + 1
 	}
 
-	_, err = file.Write(buf.Bytes())
+	buf := s.buf[:0]
+	if cap(buf) < total {
+		buf = make([]byte, 0, total)
+	}
+	for _, line := range lines {
+		buf = append(buf, line...)
+		buf = append(buf, '\n')
+	}
+
+	_, err = file.Write(buf)
+	if cap(buf) > maxRetainedDailyBufBytes {
+		s.buf = nil
+	} else {
+		s.buf = buf[:0]
+	}
 	return err
 }
 
@@ -77,6 +91,7 @@ func (s *dailyFileSink) Close() error {
 		return nil
 	}
 	s.closed = true
+	s.buf = nil
 	if s.file != nil {
 		err := s.file.Close()
 		s.file = nil

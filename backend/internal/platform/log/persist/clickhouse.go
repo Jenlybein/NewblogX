@@ -80,9 +80,13 @@ func (s *ClickHouseSink) WriteBatch(ctx context.Context, lines [][]byte) error {
 		return fmt.Errorf("log/persist: ClickHouse 未初始化")
 	}
 
-	// 1000 行 × 数百字节 ≈ 数百 KB，一次拼接的开销可接受，且只有一批。
+	// 按精确总字节预分配，避免审计大 body 批次在 strings.Builder 中反复扩容拷贝。
+	total := len("INSERT INTO ") + len(s.table) + len(" FORMAT JSONEachRow\n")
+	for _, line := range lines {
+		total += len(line) + 1
+	}
 	var b strings.Builder
-	b.Grow(len(lines) * 256)
+	b.Grow(total)
 	b.WriteString("INSERT INTO ")
 	b.WriteString(s.table)
 	b.WriteString(" FORMAT JSONEachRow\n")

@@ -137,7 +137,7 @@ func collectRowsIDs(e *canal.RowsEvent, columnName string) []ctype.ID {
 	for id := range idSet {
 		result = append(result, id)
 	}
-	sort.Slice(result, func(i, j int) bool { return result[i] < result[j] })
+	sort.Slice(result, func(i, j int) bool { return result[i].Uint64() < result[j].Uint64() })
 	return result
 }
 

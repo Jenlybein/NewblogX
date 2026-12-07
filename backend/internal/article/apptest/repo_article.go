@@ -226,7 +226,7 @@ func (r *ArticleRepo) IDs() []domain.ArticleID {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := append([]domain.ArticleID(nil), r.seq...)
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	sort.Slice(out, func(i, j int) bool { return out[i].Uint64() < out[j].Uint64() })
 	return out
 }
 

@@ -146,13 +146,6 @@ func (s *Service) Update(ctx context.Context, cmd UpdateArticleCmd) (*UpdateResu
 
 		intent := resolveUpdateIntent(a, flags, cmd.TargetStatus, policy.SkipExamining)
 
-		// 系统直接拒是终局（同步风险 / 关键词 reject / 合规自动拒都留有复盘任务）。
-		if intent.IsSubmit && check.HitDisposition != HitReject {
-			if err := rejectSystemRejectedResubmit(ctx, r, a.ID()); err != nil {
-				return err
-			}
-		}
-
 		landing = resolveSubmitLanding(submitLandingInput{
 			IsCreate:       false,
 			IsSubmit:       intent.IsSubmit,
@@ -162,6 +155,14 @@ func (s *Service) Update(ctx context.Context, cmd UpdateArticleCmd) (*UpdateResu
 			RiskRejected:   check.RiskRejected,
 			GateRejected:   check.GateRejected,
 		})
+
+		// 系统直接拒是终局（同步风险 / 关键词 reject / 合规自动拒都留有复盘任务）：
+		// 除直接重投外，同样禁止借显式退草稿或 HitDraft 编辑撤销复盘任务后绕道重投（INV-PUB-004）。
+		if check.HitDisposition != HitReject && (intent.IsSubmit || landing.ToDraft || landing.CancelTasksReason != "") {
+			if err := rejectSystemRejectedResubmit(ctx, r, a.ID()); err != nil {
+				return err
+			}
+		}
 
 		if landing.ApplyTransition {
 			if landing.ToDraft {

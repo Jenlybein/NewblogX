@@ -102,6 +102,15 @@ func BuyActionQuota(ctx context.Context, aiConf conf.AI, scene string, userID ct
 	return reserveQuota(ctx, aiConf, scene, userID, isAdmin)
 }
 
+// quotaBucketScene 把共享同一份日额度的子场景归一到统一计数桶（ADR-0028 决策 1，INV-QUOTA-004）。
+// 调用日志（reportCall）仍保留原始 CallMeta.Scene，便于后台按场景拆分统计。
+func quotaBucketScene(scene string) string {
+	if scene == SceneArticleCompanion {
+		return SceneAgentChat
+	}
+	return scene
+}
+
 // reserveQuota 是两条入口共用的预占实现。
 func reserveQuota(ctx context.Context, aiConf conf.AI, scene string, userID ctype.ID, isAdmin bool) (QuotaLease, error) {
 	if isAdmin || userID.IsZero() || quotaGate == nil {
@@ -112,7 +121,7 @@ func reserveQuota(ctx context.Context, aiConf conf.AI, scene string, userID ctyp
 		// 0 = 不限：连计数都不写，避免给不限的场景白写一个键。
 		return nil, nil
 	}
-	lease, allowed, err := quotaGate.Reserve(ctx, scene, userID, limit)
+	lease, allowed, err := quotaGate.Reserve(ctx, quotaBucketScene(scene), userID, limit)
 	if err != nil {
 		// 失败关闭：额度服务不可用时拒绝这次调用，但错误码要与"用完了"分开。
 		return nil, apperr.Wrap(apperr.CodeAIQuotaUnavailable, err)

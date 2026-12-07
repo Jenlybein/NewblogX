@@ -1,0 +1,3200 @@
+# 历史缺陷全量去重台账（Bug Ledger，ADR-0040 / #560 / #567）
+#
+# 语料基线：main @ 921b68c7（2026-10-24 6ceb4213 .. 2026-12-06 921b68c7，共 767 条 v2 Git 提交）。
+#   - Git 提交覆盖：283 个独立短 SHA（含 201/201 明确 `^fix|修复` 提交 100% 覆盖 + 82 条混带修复提交）
+#   - 已合并 PR：146 个独立 PR（范围 #15..#559）
+#   - 已关闭 Issue：56 个语义筛查缺陷 Issue（全量 84 条已关闭 Issue 中 label:bug=0，纯按标题与正文筛查）
+#   - 运维/门禁文档记录事故：41 条带 doc 引用（不含已排除的未决项）
+#   - 总条数：273 条（T8=57 / T9=76 / T10=97 / T11=43；property=121 / fuzz=9 / deterministic_regression=85 / gate_canary=58）
+#
+# 严格排除（不录入本台账）：
+#   1. 全部 44 条未关闭 open GitHub Issue（含 < #560 待修/遗留票与 #560-#580 路线图票），零条进入 sources。
+#   2. 已销毁的 v1 旧 .git 历史（见 docs/architecture/overview.md §四.8）。
+#   3. 原语料候选 temp_id BUG-251（doc:docs/architecture/governance.md#L483，MySQL 从库 slave/init.sh 在临时初始化
+#      阶段执行 SET GLOBAL read_only = 1 导致正式启动后复位为 0）：经核验 deploy/docker/mysql/slave/my.cnf 仍未
+#      配置 read_only，且 governance.md §6.2 明确归类为「未修 / 未决」；按仅录已修复历史缺陷口径排除，后续
+#      temp_id BUG-252..BUG-274 顺次重排为 BUG-251..BUG-273。
+#   4. commit 99481ff7（`revert: 回退误触的 gofmt 格式改动（范围外）`）：纯格式回退，非行为缺陷。
+#   5. 8 个纯视觉/触控/无障碍打磨 PR（无独立运行时故障）：d8b830d5 (#523), c04fbe8e (#524), aabace41 (#526),
+#      2b0aca40 (#528), 6b55d62c (#530), 99280da4 (#531), f54fb38f (#532), e289c310 (#533)。
+#   6. 28 条纯需求/视觉设计/架构/子票已关闭 Issue：#1, #17, #35, #44, #90, #91, #92, #93, #138, #272,
+#      #395, #398, #399, #403, #410, #411, #412, #413, #418, #419, #424, #425, #426, #427, #428, #429, #432, #437。
+#
+# 边界/混合项复核结论（13 条中排除上述 BUG-251，保留其余 12 条）：
+#   - 保留 BUG-033 (b928f6c4)、BUG-034 (0be81170)、BUG-035 (04cdd57f)、BUG-037 (ba8dfe27)、
+#     BUG-040 (36d353f2)、BUG-066 (2f1cf547)、BUG-197 (864c327e)、BUG-230 (e1d049af)：均含真实已修复缺陷/防绕过不变量。
+#   - 保留 BUG-094 (bcfb875c)：T7 明确指定的运行时配置深度合并（merge.go）属性测试曳光弹基线。
+#   - 保留 BUG-146 (41f0e27b/b6198ac9)、BUG-199 (37c9f7d4)、BUG-200 (7759bbf9)：命中 `^fix|修复` 提交，
+#     保留以确保 201/201 明确修复提交零漏记（诚实归类为 deterministic_regression）。
+#
+# 字段契约（由 scripts/check-verification.mjs 机械校验；T11 合闸启用 --strict-bugs）：
+#   - id                  唯一编号（BUG-001..BUG-273，按 batch/ID 递增）
+#   - batch               交付批次：T8 | T9 | T10 | T11
+#   - module              所属模块
+#   - summary             缺陷与根因摘要
+#   - sources             非空来源标签列表（commit:<sha> / pr:#<n> / issue:#<n> / doc:<path>）
+#   - classification      property | fuzz | deterministic_regression | gate_canary
+#   - non_property_reason property/fuzz 必须为 null；非属性类必须填写具体理由
+#   - test_ref            status=bound 时为仓库相对路径或 path#Symbol（列表）；status=pending 时为 null
+#   - status              bound | pending
+
+version: 1
+
+bugs:
+
+  # ── Batch T8：后端核心批（article / comment / moderation / filter / search） ──
+  - id: BUG-001
+    batch: T8
+    module: article
+    summary: "列表项内缩进块级公式 `$$...$$` 经 `MdToSafe` 替换裸文本后丢失缩进并在 `MdToText` 二次解析时因 `goldmark-mathjax` nil context 键 panic 报 500（且可能写出空正文）"
+    sources:
+      - "commit:921b68c7"
+      - "pr:#559"
+    classification: fuzz
+    non_property_reason: null
+    test_ref:
+      - "backend/utils/markdown/math_blocks_prop_test.go#TestMdToSafeMathBlocksSafetyProperty"
+      - "backend/utils/markdown/math_blocks_prop_test.go#TestMdToSafeListNestedMathPreservesIndentProperty"
+      - "backend/utils/markdown/math_blocks_prop_test.go#FuzzMdToSafeAndText"
+      - "backend/utils/markdown/testdata/fuzz/FuzzMdToSafeAndText/seed_list_nested_math"
+    status: bound
+  - id: BUG-002
+    batch: T8
+    module: article
+    summary: "`MdToSafe` 复用 `goldmark-markdown` `mdrenderer` 实例导致并发下继承脏状态（`previousLineBlank`/`wasAtNL`），偶发多输出前导换行"
+    sources:
+      - "commit:41074a0d"
+      - "commit:ad2a7876"
+    classification: property
+    non_property_reason: null
+    test_ref:
+      - "backend/utils/markdown/math_blocks_prop_test.go#TestMdToSafeOrderAndConcurrencyIndependentProperty"
+      - "backend/utils/markdown/md_concurrency_test.go#TestMdToSafeConcurrentDeterministic"
+    status: bound
+  - id: BUG-003
+    batch: T8
+    module: article
+    summary: "`article_tag_models` 使用 `Table+map` 插入时遗漏雪花主键 `id`（`autoIncrement:false` 且无默认值），触发 MySQL `Field id doesn't have a default value`"
+    sources:
+      - "commit:ad2a7876"
+    classification: deterministic_regression
+    non_property_reason: "单点 SQL 插入漏写 `id` 列，固定真 MySQL 写入契约用例即可 100% 锁死，无额外随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-004
+    batch: T8
+    module: article
+    summary: "文章正文内联 `<svg>` 被入库 `bluemonday` 消毒整块删除且前端未按白名单解析，导致图示丢失或显示为源码文本"
+    sources:
+      - "commit:eca797c1"
+      - "pr:#141"
+      - "issue:#134"
+    classification: fuzz
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-005
+    batch: T8
+    module: article
+    summary: "`CategoryOptions` 复用 `Categories` handler 但 query 绑定类型不同，触发 `GetBindQuery` 类型断言 panic"
+    sources:
+      - "commit:05c8a9d6"
+    classification: deterministic_regression
+    non_property_reason: "路由与 handler query 泛型类型不匹配的固定接线缺陷，HTTP 回归用例即可覆盖。"
+    test_ref: null
+    status: pending
+  - id: BUG-006
+    batch: T8
+    module: article
+    summary: "article 7 个子域读接口直接序列化含私有字段的 domain 实体，返回 `[{}]` 空对象数组"
+    sources:
+      - "commit:05c8a9d6"
+    classification: deterministic_regression
+    non_property_reason: "DTO 结构体字段可见性与读模型投影缺失问题，由 20×12 逐字节 golden 快照精确守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-007
+    batch: T8
+    module: article
+    summary: "`FavoriteModel`/`TagModel` `BeforeDelete` 钩子对空切片直接执行 `DELETE`，触发 GORM `WHERE conditions required` 报错"
+    sources:
+      - "commit:05c8a9d6"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-008
+    batch: T8
+    module: article
+    summary: "文章 `Delete` 用例先 `SoftDelete` 再调 `Update`，但 `Update` 列清单不含 `deleted_at` 导致软删完全未生效"
+    sources:
+      - "commit:05c8a9d6"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-009
+    batch: T8
+    module: article
+    summary: "article 持久化 row 内嵌结构未导出时 GORM 反射无法写入，导致主键与时间列静默为零"
+    sources:
+      - "commit:630a46a0"
+    classification: deterministic_regression
+    non_property_reason: "Go 结构体导出性与 GORM 反射约定缺陷，真 MySQL 写入契约测试即可确定捕获。"
+    test_ref: null
+    status: pending
+  - id: BUG-010
+    batch: T8
+    module: article
+    summary: "首页热门置顶 `GET /articles/top` 返回纯 ID 字符串数组而非卡片对象，导致首页精选区块链接 `/article/undefined`、标题封面全空并引发 N+1"
+    sources:
+      - "commit:5de05632"
+      - "doc:docs/architecture/governance.md#L432"
+    classification: deterministic_regression
+    non_property_reason: "API 响应 DTO 形状与前端消费契约失配，由 golden 测试与 OpenAPI 派生类型静态锁定。"
+    test_ref: null
+    status: pending
+  - id: BUG-011
+    batch: T8
+    module: article
+    summary: "文章页作者卡 `/articles/author_info` 缺少 `user_stat_models` 三项统计（恒为 0）；列表主页三项未建模统计撤除 UI 避免假零"
+    sources:
+      - "commit:5de05632"
+      - "doc:docs/architecture/governance.md#L433"
+    classification: deterministic_regression
+    non_property_reason: "固定读投影缺字段与非零夹具断言问题，无复杂随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-012
+    batch: T8
+    module: article
+    summary: "取消点赞走 GORM 软删后行仍占唯一索引 `uk_article_user`，再次点赞报 `duplicated key not allowed`（改为恢复式写入）"
+    sources:
+      - "commit:d88670e5"
+      - "pr:#133"
+      - "issue:#89"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-013
+    batch: T8
+    module: article
+    summary: "关闭「允许非管理员发布/建草稿」站点开关后管理员自身也被锁死无法编辑文章"
+    sources:
+      - "commit:d2cb5fa0"
+      - "pr:#184"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-014
+    batch: T8
+    module: article
+    summary: "编辑并更新已发布文章时后端错误拦截并提示「文章已发布」，导致已发布文章无法修改"
+    sources:
+      - "commit:07488123"
+      - "pr:#183"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-015
+    batch: T8
+    module: article
+    summary: "删除（软删）文章后未通过 `outbox` 同步清理 ES 文档，造成 MySQL 与 ES 索引不一致"
+    sources:
+      - "commit:9a3dbead"
+      - "pr:#206"
+      - "issue:#189"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-016
+    batch: T8
+    module: article
+    summary: "合集/项目目录树写入路径幂等保存误报节点不存在、错误被吞噬、重复装配与 `kind` 静默猜测"
+    sources:
+      - "commit:97d0a387"
+      - "pr:#222"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-017
+    batch: T8
+    module: article
+    summary: "点赞切换在匿名 SSR 预热下误删真实点赞（改为幂等目标态 `PUT /articles/{id}/digg`）；收藏移除未尊重目标收藏夹与批量语义"
+    sources:
+      - "commit:cbcc284c"
+      - "pr:#248"
+      - "issue:#229"
+      - "issue:#234"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-018
+    batch: T8
+    module: article
+    summary: "文章计数双账本仅做增量加减不可自愈，且收藏内容列表直读库列不并 Redis 增量（出现详情 6 / 收藏 5），收敛至 `CountLedger` 单一权威读路径"
+    sources:
+      - "commit:42f09382"
+      - "pr:#259"
+      - "issue:#250"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-019
+    batch: T8
+    module: article
+    summary: "项目目录树端点管理员可见性判定与合集/规则漂移"
+    sources:
+      - "commit:c3533336"
+      - "commit:8cad216f"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-020
+    batch: T8
+    module: article
+    summary: "文章审核驳回理由在通知链路中被写成空串，作者无法获知驳回原因（改为必填 + 空白落兜底文案）"
+    sources:
+      - "commit:8dd29e0a"
+      - "issue:#302"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-021
+    batch: T8
+    module: article
+    summary: "每日投稿配额窗口存在泄漏、启动期场景校验与运行时 `skills` 版本漂移"
+    sources:
+      - "commit:72764b4e"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-022
+    batch: T8
+    module: article
+    summary: "停用标签对非管理员泄漏；分类/标签软删后唯一索引永久占名无法同名重建，且删分类未先解除文章归属（改为读-改-写与软删恢复）"
+    sources:
+      - "commit:a0a10c24"
+      - "pr:#326"
+      - "issue:#319"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-023
+    batch: T8
+    module: article
+    summary: "质量闸门开启时事务外评分先于 `article_models` 插入，评分落库锁行失败导致无法发布新文章"
+    sources:
+      - "commit:96201856"
+      - "pr:#341"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-024
+    batch: T8
+    module: article
+    summary: "收藏链路三根因：本人读非默认收藏夹走匿名 403 被吞、`has_article` 未计算、`article_count` 未维护；另补删夹级联软删、删文重算与软删同名夹复活"
+    sources:
+      - "commit:74568987"
+      - "pr:#358"
+      - "issue:#343"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-025
+    batch: T8
+    module: article
+    summary: "公开主页与文章作者卡「累计被阅读」读取无人维护的冗余列 `article_visited_count` 恒为 0，改为实时汇总已发布文章 `SUM(view_count)`"
+    sources:
+      - "commit:5d46eef9"
+      - "commit:7d522cee"
+      - "pr:#370"
+      - "pr:#386"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-026
+    batch: T8
+    module: article
+    summary: "文章发布路径同步执行 AI 质量评分耗时 5–30s，触发前端 15s 超时报错而服务端已 200 落库（改为异步发布质量闸门）"
+    sources:
+      - "commit:43879abb"
+      - "pr:#387"
+    classification: deterministic_regression
+    non_property_reason: "同步外部 LLM 耗时超过 HTTP 超时的架构流程缺陷，需通过异步状态机用例确认提交立即返回 `pending_review` 并入 `outbox`。"
+    test_ref: null
+    status: pending
+  - id: BUG-027
+    batch: T8
+    module: article
+    summary: "线上事故（2026-11-27）：6 分文章（放行线 52）被放行公开——`outboxrelay` 对失败订阅者 `errors.Join` 继续执行，质量闸门拿不到分报错重试但合规订阅者仍将文章推成 `visible`（合并为单一 `publishJudge`）"
+    sources:
+      - "commit:11321c73"
+      - "pr:#481"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-028
+    batch: T8
+    module: article
+    summary: "发布链路三道闸门串行化中的聚合端点重复绑定、`block` 类型错误、`reject` 落点与 D9 退回草稿通知缺陷"
+    sources:
+      - "commit:702e3cfa"
+      - "pr:#506"
+      - "issue:#497"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-029
+    batch: T8
+    module: article
+    summary: "拦截词命中处置设为 `reject` 时文章落成终局已拒绝（`publish_status=4`），但接口静默返回成功误导作者以为已提交审核"
+    sources:
+      - "commit:2c843836"
+      - "pr:#513"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-030
+    batch: T8
+    module: article
+    summary: "双轴审查 CRITICAL：额度延迟重审（`quota-deferred review` / `AIFailureHold`）次日重投时被 `publishJudge.run` 静默丢弃（未放行 `StatusExamining` 且无人工任务的文章）"
+    sources:
+      - "commit:79a5cf3e"
+      - "pr:#521"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-031
+    batch: T8
+    module: article
+    summary: "文章 `Update` 提交在 `EnsureCanPublish` 之前执行内容过滤，导致被禁言/封禁作者仍触发 `content_filter_hit` 与违规计分"
+    sources:
+      - "commit:79a5cf3e"
+      - "pr:#521"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-032
+    batch: T8
+    module: article
+    summary: "`TagInUseError` 缺少受控 `apperr` 文案通道与校验协议码"
+    sources:
+      - "commit:79a5cf3e"
+      - "pr:#521"
+    classification: deterministic_regression
+    non_property_reason: "单个错误类型映射遗漏，固定协议码与文案断言即可验证。"
+    test_ref: null
+    status: pending
+  - id: BUG-033
+    batch: T8
+    module: article
+    summary: "旧「站点模式」开关从未生效且受限访客（`guest/role=0`）未按未登录处理，替换为 `site.article` 发布/草稿/展示三开关并收口评审修复"
+    sources:
+      - "commit:b928f6c4"
+      - "pr:#69"
+      - "issue:#54"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-034
+    batch: T8
+    module: article
+    summary: "文章标签数量此前仅靠前端约束或无上限，后端未强制校验 `MaxArticleTags` 上限"
+    sources:
+      - "commit:0be81170"
+      - "pr:#485"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-035
+    batch: T8
+    module: article
+    summary: "右栏热门文章未在 SQL 查询层排除仍在架的热门置顶文章，导致重复展示或占掉热门配额"
+    sources:
+      - "commit:04cdd57f"
+      - "pr:#162"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-036
+    batch: T8
+    module: article
+    summary: "合集收录管理存在重复注册路由 `GET /collections/{id}/admin/items` 及失效行状态判定分散问题"
+    sources:
+      - "commit:e98801b1"
+      - "pr:#171"
+    classification: deterministic_regression
+    non_property_reason: "路由重复注册与 e2e 路径对齐为固定接线问题，路由守卫与契约对账可确定验证。"
+    test_ref: null
+    status: pending
+  - id: BUG-037
+    batch: T8
+    module: article
+    summary: "正文内嵌图 HTML 重写器需仅改本站域名 `<img src>`、未过审图替换占位且外链/带参 URL 原样放过，不污染编辑回填正文"
+    sources:
+      - "commit:ba8dfe27"
+      - "pr:#422"
+      - "issue:#409"
+      - "issue:#414"
+    classification: fuzz
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-038
+    batch: T8
+    module: comment
+    summary: "发表根评论时父评论外键字段写入 0 而非 `NULL`，触发 MySQL 外键约束报错 `violates foreign key constraint`"
+    sources:
+      - "commit:d88670e5"
+      - "pr:#133"
+      - "issue:#89"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-039
+    batch: T8
+    module: comment
+    summary: "评论命中敏感词处置此前被迫跟随文章 `block_action` 连坐（评论无草稿态与申诉通道），独立拆为 `comment_action` 可配"
+    sources:
+      - "commit:6faef4a3"
+      - "pr:#511"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-040
+    batch: T8
+    module: comment
+    summary: "2026-11-27 线上广告评论刷屏事件：后台缺少评论管理与批量软删/计数恢复入口，只能手工改库"
+    sources:
+      - "commit:36d353f2"
+      - "pr:#490"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-041
+    batch: T8
+    module: filter
+    summary: "2026-11 域名违规事故：词表两份口径不一致且 `GET /api/site/site` 匿名暴露词表；匹配仅转小写可被全角/零宽字符/插空格绕过；昵称/简介/私信/合集未过滤（另含保留期/词云统计/暴恐词表出仓/禁言口径修复）"
+    sources:
+      - "commit:3988c7a5"
+      - "pr:#404"
+      - "issue:#393"
+      - "issue:#394"
+      - "issue:#396"
+      - "issue:#397"
+      - "issue:#400"
+      - "issue:#401"
+      - "issue:#402"
+    classification: fuzz
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-042
+    batch: T8
+    module: filter
+    summary: "生产首轮内容过滤双字通用词大面积误报，按类目收紧词表"
+    sources:
+      - "commit:697840df"
+      - "pr:#405"
+    classification: deterministic_regression
+    non_property_reason: "特定中文词表运营误报语料收紧，无随机算法公式，以固定词表回归语料与过滤测试守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-043
+    batch: T8
+    module: filter
+    summary: "生产库 `politics`/`violence` 词条均为 0 且无任何环节报错，导致六个文本面对涉政/暴恐内容完全不拦"
+    sources:
+      - "commit:d7f28935"
+      - "pr:#441"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-044
+    batch: T8
+    module: filter
+    summary: "词表仅收录「主干+后缀」变体（如 `仿真气枪出售`）而缺失主干（`仿真气枪`）导致子串匹配覆盖漏洞"
+    sources:
+      - "commit:c6aaac05"
+      - "pr:#442"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-045
+    batch: T8
+    module: filter
+    summary: "开源词库无标签裸词文件未被纳入导入流程导致裸词覆盖缺失"
+    sources:
+      - "commit:0854bdaa"
+      - "pr:#443"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-046
+    batch: T8
+    module: filter
+    summary: "词表默认 30,000 条截断导致约一半敏感词被静默丢弃（实测全量 6 万词内存与耗时极低）"
+    sources:
+      - "commit:2e1c5254"
+      - "pr:#444"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-047
+    batch: T8
+    module: filter
+    summary: "内容过滤体检命令误调 `InitRuntimeConfig` 触发 `seedMissing` 写库（非只读），且清洗报告 `len(hit.Snippets)` 混入白名单与重叠计数不自洽"
+    sources:
+      - "commit:99a7c29d"
+      - "pr:#445"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-048
+    batch: T8
+    module: filter
+    summary: "正常词组含敏感子串被误打星（`安全套接层`、`现代开发`、`fork 炸弹`、`瑞士军刀`），拆分词级与短语级两层白名单"
+    sources:
+      - "commit:090caa6d"
+      - "pr:#446"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-049
+    batch: T8
+    module: filter
+    summary: "`-filter-import` 回写时手写 `conf.ContentFilter{Words, Whitelist}` 清空 `WhitelistPhrases` 与 `RetainDays`；体检总数去重与分项未去重三口径不自洽"
+    sources:
+      - "commit:18029311"
+      - "pr:#447"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-050
+    batch: T8
+    module: filter
+    summary: "昵称与用户名命中敏感词后此前打星变成 `**` 并保存成功，未拦截违规改名（新增 `username` 面并改为命中即拒绝）"
+    sources:
+      - "commit:6462060a"
+      - "pr:#458"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-051
+    batch: T8
+    module: filter
+    summary: "拦截档自动处置两轴评审问题（时间区/标签上限/重复卡/文档编号）收口"
+    sources:
+      - "commit:95566447"
+      - "pr:#493"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-052
+    batch: T8
+    module: moderation
+    summary: "评论此前无词表机审与 AI 合规判定（仅 `skip_examining` 直发开关），补齐先词表后 AI 判定与 8s 超时安全降级（后于 #400 随全局内容过滤演进退场）"
+    sources:
+      - "commit:fe2cea6e"
+      - "pr:#360"
+      - "issue:#359"
+    classification: deterministic_regression
+    non_property_reason: "原评论独立审核系统已由 #400（`3988c7a5`）正式退场，仅保留历史演变记录与现行过滤/违规计分状态机回归。"
+    test_ref: null
+    status: pending
+  - id: BUG-053
+    batch: T8
+    module: moderation
+    summary: "违规事件账本 `score` 列与 GORM 默认 `bigint` 漂移导致 integration 列比对失败，且 `schema.sql` 新表间缺空行"
+    sources:
+      - "commit:ba8dfe27"
+      - "pr:#422"
+      - "issue:#409"
+      - "issue:#415"
+      - "issue:#416"
+      - "issue:#417"
+    classification: gate_canary
+    non_property_reason: "DDL 列类型与 SQL 语句分隔格式属于静态 schema 契约不变量，由真 MySQL 列比对测试与迁移往返测试守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-054
+    batch: T8
+    module: search
+    summary: "`search` 模块自行声明单值 `VisibilityStatus`（仅 `\"visible\"`）导致 OpenAPI 契约收窄，前端被迫手写 `Omit` 放宽并误判「恢复已隐藏文章」不可达（别名至 `kernel/enum`）"
+    sources:
+      - "commit:5de05632"
+      - "doc:docs/architecture/governance.md#L435"
+    classification: gate_canary
+    non_property_reason: "Go 枚举词表重复声明导致 OpenAPI 契约收窄，属于编译期/契约枚举一致性守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-055
+    batch: T8
+    module: search
+    summary: "ES 搜索查询 `_source` 白名单漏掉 `crop` 字段，导致文章列表封面丢失取景参数"
+    sources:
+      - "commit:a6b68520"
+      - "commit:d2cb5fa0"
+      - "pr:#184"
+      - "pr:#185"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-056
+    batch: T8
+    module: search
+    summary: "文章搜索关键词未匹配作者昵称"
+    sources:
+      - "commit:75646fcc"
+      - "pr:#363"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-057
+    batch: T8
+    module: search
+    summary: "搜索结果命中词未真正高亮展示（补 ES highlight 与文章/用户页签）"
+    sources:
+      - "commit:13b7ec70"
+      - "pr:#383"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+
+  # ── Batch T9：后端平台与协作批（ai / platform / site / user / auth / media / chat / notification / analytics / kernel） ──
+  - id: BUG-058
+    batch: T9
+    module: ai
+    summary: "旧 `ai_service.BaseRequest` 使用裸 `&http.Client{}`（无超时、无 `ctx`、无重试、无连接池），上游卡死会永久挂起请求协程"
+    sources:
+      - "commit:c866dc83"
+    classification: deterministic_regression
+    non_property_reason: "HTTP 客户端超时与连接池配置为固定基础设施参数，重试退避边界由确定性单测守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-059
+    batch: T9
+    module: ai
+    summary: "`platform/llm/chat.go` 丢弃 `reply.ResponseMeta.Usage` 与流式用量，token 账单口径从未落日志"
+    sources:
+      - "commit:70642f7e"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-060
+    batch: T9
+    module: ai
+    summary: "后台添加 AI 模型配置返回 200 但 `GET /api/ai/providers` 列表恒空——写后立刻 `reload` 命中主从延迟的从库（改为强制读主库）"
+    sources:
+      - "commit:6438a266"
+    classification: deterministic_regression
+    non_property_reason: "主从复制读延迟导致的读写分离路由选择问题，固定主库 `dbresolver.Write` 断言用例即可覆盖。"
+    test_ref: null
+    status: pending
+  - id: BUG-061
+    batch: T9
+    module: ai
+    summary: "AI 评分记录未按文章覆盖写，重新评分后结果仍停留在首次评分分数"
+    sources:
+      - "commit:0a1fd5e8"
+      - "issue:#302"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-062
+    batch: T9
+    module: ai
+    summary: "后台「AI 每日配额（`daily_quota`）」输入框从上线起后端从未生效，且异步合规/补评分缺少用户归属计量（重构为按场景 `ai daily quota` + 动作级预扣）"
+    sources:
+      - "commit:ae2377d7"
+      - "pr:#337"
+      - "issue:#336"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-063
+    batch: T9
+    module: ai
+    summary: "文章质量发布判定仅看总分放行偏科文章，改为木桶原则（六项维度均须过线）并将评分口径迁入运行时 skill"
+    sources:
+      - "commit:af82a66c"
+      - "pr:#338"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-064
+    batch: T9
+    module: ai
+    summary: "评分器将 ``` 代码块替换为「代码示例已省略」后仍按完整性扣分，导致教程类文章 `completeness` 集体误跌至 26 分"
+    sources:
+      - "commit:4bad0566"
+      - "pr:#342"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-065
+    batch: T9
+    module: ai
+    summary: "站点关闭文章质量评分后调用 `POST /api/ai/scoring/article` 误报 `code:1001`「读取文章评分失败」，应返回「站点已关闭文章质量评分」"
+    sources:
+      - "commit:0d2d1329"
+      - "commit:d7ff68c8"
+      - "pr:#508"
+      - "pr:#509"
+    classification: deterministic_regression
+    non_property_reason: "单一业务开关关闭分支的错误码映射错误，固定 handler 响应码与文案用例即可锁死。"
+    test_ref: null
+    status: pending
+  - id: BUG-066
+    batch: T9
+    module: ai
+    summary: "AI 智能体平台（Spec #534）双轴代码审查修复（模型路由降级、`RunHub` 补流并发、工具校验与额度预扣）"
+    sources:
+      - "commit:2f1cf547"
+      - "pr:#541"
+      - "issue:#534"
+      - "issue:#535"
+      - "issue:#536"
+      - "issue:#537"
+      - "issue:#538"
+      - "issue:#539"
+      - "issue:#540"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-067
+    batch: T9
+    module: ai
+    summary: "阅读页伴读模式未正确触发已挂载的 `client_actions`（口头拒绝滚动/切主题）；及 Spec #542 审查发现的 DOM 安全护栏与 KV Cache 前缀问题"
+    sources:
+      - "commit:90c3d1f9"
+      - "pr:#551"
+      - "issue:#542"
+      - "issue:#543"
+      - "issue:#550"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-068
+    batch: T9
+    module: ai
+    summary: "挂载 DOM 操控工具时 `CallMeta.Scene` 未记录为 `ai.SceneAgentDOM`；且文章跨篇对比时旧历史提问易与当前 `<article_context>` 串味"
+    sources:
+      - "commit:a34c8b3e"
+      - "pr:#552"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-069
+    batch: T9
+    module: ai
+    summary: "开启 PageAgent 页面操控时后端仍同时挂载 `client_actions`，导致「收藏」等操作被后端确认卡片截胡打断多步 DOM 执行"
+    sources:
+      - "commit:d894c929"
+      - "pr:#553"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-070
+    batch: T9
+    module: ai
+    summary: "`dom_policy.authoritativeElementLabel` 对纯计数/符号按钮（如 `\"0\"`、`\"1.2k\"`、`\"×\"`）未优先取 `aria-label`，确认卡显示「点击高危按钮：0」；长文章 DOM 快照未压缩超长"
+    sources:
+      - "commit:647bef26"
+      - "pr:#554"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-071
+    batch: T9
+    module: platform
+    summary: "domain 层新增 27 处 `errors.New(\"中文\")` 及装配期 `errNilDB` 中文错误文案导致 archcheck R8 棘轮回归（318→345）"
+    sources:
+      - "commit:38433b01"
+      - "commit:c7e64fef"
+    classification: gate_canary
+    non_property_reason: "静态代码规范（禁止裸中文 `errors.New`），由 `archcheck` R8 AST 规则与 `rules_test.go` 人造违规守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-072
+    batch: T9
+    module: platform
+    summary: "清理 6 处裸 `go` 语句（改走 `safego.Go` 防 panic 崩进程）与 36 处中文 `errors.New`（改走 `apperr.New/Wrap`）"
+    sources:
+      - "commit:df120cdd"
+    classification: gate_canary
+    non_property_reason: "裸 goroutine 与裸中文错误由 `archcheck` R7/R8 AST 规则静态拦截并带人造违规自检。"
+    test_ref: null
+    status: pending
+  - id: BUG-073
+    batch: T9
+    module: platform
+    summary: "`apperr` `protocols` 与 `messages` 同键双表漏登记协议类别时静默回落 `ProtocolService`，导致前端按协议码分支失效"
+    sources:
+      - "commit:0f98ef0e"
+    classification: gate_canary
+    non_property_reason: "错误码目录完整性不变量（后已于 `f1fe07a1` 收口为单目录 `catalog`），表驱动目录遍历测试可 100% 穷举校验。"
+    test_ref: null
+    status: pending
+  - id: BUG-074
+    batch: T9
+    module: platform
+    summary: "残留私有 `fail()` 包装与裸 `err.Error()` 透出 HTTP 响应，绕过 `res.Fail` 统一出口（同步移除废弃 `FailWithError`/`FailWithValidError`）"
+    sources:
+      - "commit:79a5cf3e"
+      - "pr:#521"
+    classification: gate_canary
+    non_property_reason: "HTTP 适配器错误出口约束由 `archcheck` R8 静态守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-075
+    batch: T9
+    module: platform
+    summary: "`outbox_event_models` 缺少已终结行（`done` 7d / `dead` 30d）保留期清理导致表无限膨胀"
+    sources:
+      - "commit:948a7b6d"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-076
+    batch: T9
+    module: platform
+    summary: "`core.InitIPDB` 零调用导致 `ipv4Searcher/ipv6Searcher` 恒为 `nil`，登录日志与用户列表 `addr` 恒显示「未知地址」"
+    sources:
+      - "commit:3a05015d"
+      - "doc:docs/architecture/governance.md#L431"
+    classification: deterministic_regression
+    non_property_reason: "启动装配漏调用单次初始化函数，固定集成测试调用 `InitIPDB()` 并断言公网 IP 非「未知地址」即可。"
+    test_ref: null
+    status: pending
+  - id: BUG-077
+    batch: T9
+    module: platform
+    summary: "DLQ 死信重投三处缺陷：`es_river` 改文档 ID 拆出的删除半条（无 `data`）永远重投失败、`image_ref_river` 删除类被一刀切拒为不支持、重投缺少单批上限 100"
+    sources:
+      - "commit:5e9ca581"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-078
+    batch: T9
+    module: platform
+    summary: "DLQ 重投将「不支持（`ErrUnsupported`）」与「失败」混为一谈导致 `retry_count+1` 误导运维；写入与重投各写一份 payload 且 `update` 被折叠为 `index`"
+    sources:
+      - "commit:ee4f0e0e"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-079
+    batch: T9
+    module: platform
+    summary: "`river` 投影单篇文章报错时调用 `h.r.cancel()` 且无重启监督，导致整条 MySQL→ES 同步永久停摆而 API 照常 200"
+    sources:
+      - "commit:318f8010"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-080
+    batch: T9
+    module: platform
+    summary: "`river` 增量投影写入硬编码 `DefaultArticleESIndex = \"article_index\"`，与配置项 `es.index` 漂移导致写入错索引"
+    sources:
+      - "commit:dad61bd1"
+    classification: deterministic_regression
+    non_property_reason: "单一配置项读取与硬编码常量不一致，注入非默认索引名即可确定性验证。"
+    test_ref: null
+    status: pending
+  - id: BUG-081
+    batch: T9
+    module: platform
+    summary: "ES `IndexBulk` 只看 HTTP 200 不检查响应 `errors`，部分文档因 mapping 冲突失败被静默当成功丢出索引（改为只重发 429/5xx 失败项）"
+    sources:
+      - "commit:6b2964f9"
+    classification: fuzz
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-082
+    batch: T9
+    module: platform
+    summary: "删除 ES 中不存在的文档返回 `status:404, result:\"not_found\"`（无 `error` 对象），未命中 `document_missing_exception` 豁免导致反复重试 5 次进死信（8 条历史死信）"
+    sources:
+      - "commit:4376e7e2"
+      - "pr:#484"
+    classification: fuzz
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-083
+    batch: T9
+    module: platform
+    summary: "ES 索引 mapping 未设 `auto_expand_replicas`（单节点默认 1 副本永久 yellow/unassigned）且含非法 `date` `null_value`"
+    sources:
+      - "commit:2682dd12"
+    classification: deterministic_regression
+    non_property_reason: "静态 ES 索引模板 JSON 字段定义缺陷，schema 断言单测即可锁死。"
+    test_ref: null
+    status: pending
+  - id: BUG-084
+    batch: T9
+    module: platform
+    summary: "后台 worker 组件（`river` / `image-ref`）退出后 `/health` 仍返回 200 全绿，引入 `health.Registry` 与 `/health/ready` 503 判定及 `verify-deploy.sh` 验收"
+    sources:
+      - "commit:014d043b"
+      - "commit:5a477cec"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-085
+    batch: T9
+    module: platform
+    summary: "`BLOGX_APP_ENV` 生产判断硬编码 `Env == \"prod\"` 与规范值 `production` 不一致，存在 refresh Cookie 静默丢失 `Secure` 属性风险"
+    sources:
+      - "commit:65e6c990"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-086
+    batch: T9
+    module: platform
+    summary: "GORM 查询缓存键未包含目标结构体形状，不同投影复用同一 SQL 缓存键导致字段静默归零"
+    sources:
+      - "commit:d88670e5"
+      - "pr:#133"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-087
+    batch: T9
+    module: platform
+    summary: "`runtime_config_models` 的 `mail`/`storage`/`oauth` 密钥以明文落库（新增 `platform/secretbox` AES-256-GCM 密封落库，无主密钥时拒绝保存密钥不退回明文）"
+    sources:
+      - "commit:fe2cea6e"
+      - "pr:#360"
+      - "issue:#359"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-088
+    batch: T9
+    module: platform
+    summary: "死信重投线上报 `Error 1292 (22007): Truncated incorrect INTEGER value: ''`——生产结构体 `deadletter.Record` 漏 `BeforeCreate` 雪花主键钩子（`id` 恒为 0）而测试夹具 `CdcDeadLetterRow` 有"
+    sources:
+      - "commit:e6f4e114"
+      - "pr:#381"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-089
+    batch: T9
+    module: platform
+    summary: "图形验证码旧默认字符集含 5 个重复字符（`H`/`I`/`J`/`K`/`L`）；生成与 middleware 校验原耦合 `DefaultMemStore` 且重启丢失；两轮评审补齐 `register` 闸门/失败文案/降级 TTL/零值保留语义"
+    sources:
+      - "commit:a5d4d99c"
+      - "commit:913b83c1"
+      - "pr:#407"
+      - "issue:#406"
+      - "doc:GLOSSARY.md#L130-L138"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-090
+    batch: T9
+    module: platform
+    summary: "`role=all` 下启动先跑 `WireWorker`（含 `WireCron`）再跑 `WireHTTP`（含 `WireMedia`），审核超时扫描因 `infra.MediaService == nil` 静默永不注册"
+    sources:
+      - "commit:c7279215"
+      - "pr:#421"
+    classification: deterministic_regression
+    non_property_reason: "进程装配顺序（`WireWorker` vs `WireHTTP`）的单一启动依赖缺陷，装配集成测试断言任务已注册即可。"
+    test_ref: null
+    status: pending
+  - id: BUG-091
+    batch: T9
+    module: platform
+    summary: "`-migrate-runtime-config -apply` 写库后运行中 `blogx_server` 内存缓存不感知且报告重复打印"
+    sources:
+      - "commit:47c71477"
+      - "pr:#482"
+    classification: deterministic_regression
+    non_property_reason: "CLI 独立进程输出文案与重复打印控制，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-092
+    batch: T9
+    module: platform
+    summary: "HTTP 请求体采集中间件用 `io.LimitReader(1MB)` 读后直接截断下游业务请求体，导致 4MB（6 万条）关键词词表 `PUT /api/site/content_filter` 必报 JSON 不完整"
+    sources:
+      - "commit:bde4e0df"
+      - "pr:#488"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-093
+    batch: T9
+    module: platform
+    summary: "`PUT /site/article-review` 局部补丁只传 `comment_action` 时整块覆盖 `current.AutoDispose` 抹掉 `block_action`/`watch_action`；双段无锁分两次写非原子；密钥清单五处重复枚举"
+    sources:
+      - "commit:8fbfef9b"
+      - "commit:34b8c3df"
+      - "pr:#512"
+      - "pr:#515"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-094
+    batch: T9
+    module: platform
+    summary: "运行时配置深度合并（`merge.go`）规则基线：防 `null` 覆盖默认值与数组逐元素合并导致白名单删不掉（T7 首批属性测试曳光弹）"
+    sources:
+      - "commit:bcfb875c"
+      - "doc:GLOSSARY.md#L145-L148"
+    classification: property
+    non_property_reason: null
+    test_ref:
+      - "backend/internal/platform/config/merge_prop_test.go#TestMergeMapsSpecificationProperty"
+      - "backend/internal/platform/config/merge_prop_test.go#TestMergeMapsAlgebraicLawsProperty"
+      - "backend/internal/platform/config/merge_prop_test.go#TestMergeJSONRoundTripProperty"
+    status: bound
+  - id: BUG-095
+    batch: T9
+    module: site
+    summary: "`banner` 列表查询手写 `Where(\"show = ?\", ...)` 未给 MySQL 保留字 `show` 加反引号，触发 1064 语法错误"
+    sources:
+      - "commit:d39eea01"
+    classification: deterministic_regression
+    non_property_reason: "SQL 保留字反引号转义缺失，真 MySQL 列表查询契约测试即可确定捕获。"
+    test_ref: null
+    status: pending
+  - id: BUG-096
+    batch: T9
+    module: site
+    summary: "更新轮播图不传 `crop` 取景参数时静默抹掉运营已调好的构图（且契约注释与实现语义相反）"
+    sources:
+      - "commit:9962857b"
+      - "commit:361f7c5a"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-097
+    batch: T9
+    module: site
+    summary: "后台轮播运营列表恒为空——轮播查询缺少三态筛选（全部/展示/隐藏）"
+    sources:
+      - "commit:d88670e5"
+      - "pr:#133"
+      - "issue:#89"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-098
+    batch: T9
+    module: site
+    summary: "`deco.charm` 归一化层未将 JSON `null` 与缺键等同回落默认值（显式 `0` 须保留），并补 4ms 帧率容差与钳位去重"
+    sources:
+      - "commit:7020e7d1"
+      - "commit:e1dc91fd"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-099
+    batch: T9
+    module: site
+    summary: "`site/domain` 反向依赖 `internal/platform`（将 `RuntimeConfig` 端口迁回 `site/app/port.go`）"
+    sources:
+      - "commit:79a5cf3e"
+      - "pr:#521"
+    classification: gate_canary
+    non_property_reason: "模块分层依赖方向约束，由 Go import/archcheck 静态守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-100
+    batch: T9
+    module: user
+    summary: "`user/adapter/http/handler.go` 存在 6 个带 swag 注解的零调用死方法导致契约含 6 个 404 幽灵端点，并掩盖 admin `UserDetailResponseData` 错接 `domain.User`"
+    sources:
+      - "commit:5de05632"
+      - "doc:docs/architecture/governance.md#L445-L446"
+    classification: gate_canary
+    non_property_reason: "死代码 swag 注解与路由表脱节，由路由↔契约双向对账测试（verify-gates §7）静态拦截。"
+    test_ref: null
+    status: pending
+  - id: BUG-101
+    batch: T9
+    module: user
+    summary: "管理端清空用户头像传空 `avatar_image_id` 时语义含糊误查图片表 `id=0`（改为显式清空）"
+    sources:
+      - "commit:e6f4e114"
+      - "pr:#381"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-102
+    batch: T9
+    module: auth
+    summary: "管理后台登录未收窄 `scope=admin`，普通用户账号可直接登录管理后台且响应未返回角色供前端拦截"
+    sources:
+      - "commit:648a3d6a"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-103
+    batch: T9
+    module: auth
+    summary: "邮箱验证码静默发送失败——读者站注册/登录/绑定传入错误 `type`（2/1/4 错位为 1/4/3），且后端遇到邮箱状态不匹配时吞错返回「已发送」"
+    sources:
+      - "commit:9ba29ed9"
+      - "commit:04174cf6"
+      - "commit:28f16782"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-104
+    batch: T9
+    module: auth
+    summary: "刷新令牌签发的新访问令牌版本未与会话账号当前 `token_version` 同步，导致刷新后立刻误报「登录状态已过期」"
+    sources:
+      - "commit:d88670e5"
+      - "pr:#133"
+      - "issue:#89"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-105
+    batch: T9
+    module: auth
+    summary: "同设备重复登录未吊销旧活会话，导致库中残留多条等价可换令牌凭证"
+    sources:
+      - "commit:e4babb03"
+      - "pr:#148"
+      - "issue:#95"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-106
+    batch: T9
+    module: auth
+    summary: "短信未配置（`runtime_config_models` 无 `sms` 行）时 `smsCodeBridge.Send` 无条件改写为 `user.sms_send_failed`「稍后重试」，掩盖真实未配置原因"
+    sources:
+      - "commit:f1be55c1"
+      - "commit:564ae27f"
+      - "pr:#369"
+      - "pr:#371"
+    classification: deterministic_regression
+    non_property_reason: "错误透传分支将 `user.sms_not_configured` 吞为通用发送失败，固定错误码映射测试即可覆盖。"
+    test_ref: null
+    status: pending
+  - id: BUG-107
+    batch: T9
+    module: auth
+    summary: "阿里云 PNVS 发短信漏传必填 `TemplateParam` JSON、缺少 `min` 模板参数且 `ValidTime` 单位误用非秒"
+    sources:
+      - "commit:0dc5d6dd"
+      - "commit:f197461a"
+      - "pr:#373"
+      - "pr:#374"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-108
+    batch: T9
+    module: auth
+    summary: "短信发送失败日志曾先吞掉阿里云真实原因（#372），改为打印完整响应体（#375）后导致验证码明文泄露进日志，#376 紧急移除完整响应体打印"
+    sources:
+      - "commit:3f4423b2"
+      - "commit:76b99e35"
+      - "commit:e53010cd"
+      - "pr:#372"
+      - "pr:#375"
+      - "pr:#376"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-109
+    batch: T9
+    module: media
+    summary: "后台删除已被 `audit_auto_delete_block` 自动清理过 CDN 对象的违规图时，七牛回 612（no such file）导致删除失败不幂等，block 行永久清不掉"
+    sources:
+      - "commit:0648c045"
+      - "pr:#457"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-110
+    batch: T9
+    module: media
+    summary: "图片删除接口 `RemoveRequest.IDList` 定义为 `[]uint64` 而非 `[]ctype.ID`，前端传字符串雪花 ID（>2^53）绑定失败报「参数错误」"
+    sources:
+      - "commit:a6969be8"
+      - "pr:#462"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-111
+    batch: T9
+    module: media
+    summary: "七牛内容审核 API 使用旧 `QBox` 令牌签名导致线上全部 401 `bad token`，所有新图永久卡在待审核（应改 `SignRequestV2` + `Qiniu ` 前缀）"
+    sources:
+      - "commit:f960a60b"
+      - "pr:#465"
+    classification: deterministic_regression
+    non_property_reason: "第三方 HTTP 鉴权头前缀固定为 `Qiniu `，本地假服务签名测试即可 100% 验证。"
+    test_ref: null
+    status: pending
+  - id: BUG-112
+    batch: T9
+    module: media
+    summary: "七牛图片审核场景名误传 `ad`/`behaviour` 及不存在的 `abnormal`，导致整次审核请求 400 作废（仅 5 类合法 code）"
+    sources:
+      - "commit:ed6a91a3"
+      - "commit:f98da08a"
+      - "pr:#467"
+      - "pr:#468"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-113
+    batch: T9
+    module: media
+    summary: "七牛图片审核 `data.uri` 误用 `bucket:key` 旧格式被拒 `400 not support`（必须为 `qiniu:///<bucket>/<key>`）"
+    sources:
+      - "commit:a8b506e2"
+      - "pr:#469"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-114
+    batch: T9
+    module: media
+    summary: "线上头像上传报 `invalid character '\\u0089'`——`&imageInfo` 拼在签名 query 后被七牛忽略直接返回原图 PNG 字节，JSON 解码报错并透出英文原文（改为首个 fop 参数 + `sniffImage` 文件头兜底）"
+    sources:
+      - "commit:5231dfd6"
+      - "pr:#474"
+    classification: fuzz
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-115
+    batch: T9
+    module: media
+    summary: "`CreateTaskResponse` 秒传响应缺 `audit_status` 且混用 `Status` 存图片状态，漏处理 `orphaned`/`unknown` 状态导致违规/已删图仍报「未返回 URL」"
+    sources:
+      - "commit:ca384225"
+      - "commit:e1844bea"
+      - "pr:#476"
+      - "pr:#477"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-116
+    batch: T9
+    module: media
+    summary: "上传任务状态轮询返回的是入库时快照而非图片实时审核状态，导致 `block` 违规图被客户端读成 `unknown`"
+    sources:
+      - "commit:b0673519"
+      - "pr:#478"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-117
+    batch: T9
+    module: media
+    summary: "`media/app/{audit,service,violation}.go` 对字符串底层 `ctype.ID` 误用 `%d` 格式化"
+    sources:
+      - "commit:79a5cf3e"
+      - "pr:#521"
+    classification: gate_canary
+    non_property_reason: "格式化动词类型错误（`%d` vs `%s`），由 `go vet` / `printf` 静态检查与回归单测捕获。"
+    test_ref: null
+    status: pending
+  - id: BUG-118
+    batch: T9
+    module: media
+    summary: "media 集成测试未按 `*string` 传用途参数导致 `-tags integration` 编译失败"
+    sources:
+      - "commit:97d0a387"
+      - "pr:#222"
+    classification: deterministic_regression
+    non_property_reason: "历史测试签名编译错误，已被 CI `backend (integration)` 编译保证。"
+    test_ref: null
+    status: pending
+  - id: BUG-119
+    batch: T9
+    module: chat
+    summary: "删除 `chat` 表不兼容零 DDL / 演进的假外键约束"
+    sources:
+      - "commit:de2a30ae"
+    classification: deterministic_regression
+    non_property_reason: "一次性 DDL 约束清理，由 `schema.sql` 契约测试固定。"
+    test_ref: null
+    status: pending
+  - id: BUG-120
+    batch: T9
+    module: chat
+    summary: "私信 WebSocket Origin 白名单未从站点配置派生，生产域名握手被拒 403"
+    sources:
+      - "commit:97d0a387"
+      - "pr:#222"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-121
+    batch: T9
+    module: chat
+    summary: "私信未读数缺乏基于消息行/水位/软删的重算自愈机制；图片私信未校验是否本站上传产物（`ImageURLVerifier` 失败关闭）"
+    sources:
+      - "commit:d9fb2820"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-122
+    batch: T9
+    module: chat
+    summary: "私信 `GET /chat/messages` `offset` 分页在上滑时来新消息会重复/漏条；`POST /chat/read` `msg_id_list` 用 `[]uint64` 丢雪花精度（>2^53）；`ClearBefore` 用 `id > ?` 在非单调 FNV hash ID 下导致已清除会话未读复活"
+    sources:
+      - "commit:b2660e60"
+      - "issue:#270"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-123
+    batch: T9
+    module: chat
+    summary: "私信清空水位生产者未按 `send_time` 取最晚消息，在非单调 ID 下水位推进错位"
+    sources:
+      - "commit:a5ddbb80"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-124
+    batch: T9
+    module: chat
+    summary: "私信发送资格判定分散且依赖缺失时未失败关闭；拉黑过滤未下推查库层"
+    sources:
+      - "commit:2e2ae295"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-125
+    batch: T9
+    module: chat
+    summary: "私信并发 `Send`（会话→消息→会话）与 `MarkRead`（消息→会话）加锁顺序相反，引发 InnoDB `Error 1213` 死锁"
+    sources:
+      - "commit:e18a101e"
+      - "commit:a09b6b3a"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-126
+    batch: T9
+    module: chat
+    summary: "`ReconcileAllChatUnread` 分页仍按雪花主键 `WHERE id > ? ORDER BY id ASC` 推进，改为 `session_id` 游标避免读主键大小"
+    sources:
+      - "commit:dfd44174"
+      - "commit:a09b6b3a"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-127
+    batch: T9
+    module: notification
+    summary: "通知 HTTP 适配器按错误码手工改写响应，同一领域错误 `notif.user_missing` 在两分支分别产出协议码 `1001` 与 `1002`；公告可见性 `expire_time > now` SQL 与内存实现分家"
+    sources:
+      - "commit:78bdd4bb"
+      - "commit:dc86cbb3"
+      - "commit:b092adda"
+      - "commit:388a21e9"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-128
+    batch: T9
+    module: analytics
+    summary: "管理端首页「访问量」恒为 0——S4.7 迁移 `site` 模块时漏搬 `redis_site.SetFlow` 调用"
+    sources:
+      - "commit:5de05632"
+      - "doc:docs/architecture/governance.md#L437"
+    classification: deterministic_regression
+    non_property_reason: "迁移漏调一行统计回调，`TestPublicSiteRecordsVisit` 确定性断言即可守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-129
+    batch: T9
+    module: analytics
+    summary: "站点概览两项趋势恒为 0：ClickHouse AI 用量桶键把分钟错写成 `%M`（输出英文月份如 `08:November:00` 而非 `%i`）；MySQL 用户注册趋势日期键与 Go 侧形状不一致"
+    sources:
+      - "commit:74568987"
+      - "pr:#358"
+      - "issue:#343"
+      - "issue:#357"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-130
+    batch: T9
+    module: analytics
+    summary: "线上 `GET /api/data/sum?range=today` 持续 500——路由漏挂 `mw.BindQuery[SumRequest]` 致 `GetBindQuery` `MustGet` panic；且自然周/月窗口周一仅 1 个点（改滚动窗口 + `year` 按月出桶）"
+    sources:
+      - "commit:39dfd6d2"
+      - "pr:#367"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-131
+    batch: T9
+    module: analytics
+    summary: "个人中心活跃热力图恒为 0——ClickHouse `toDate(ts, tz)` 返回 `Date` 列无法直接扫入 Go `string`，且读取失败错误被完全静默吞掉"
+    sources:
+      - "commit:128afe9e"
+      - "commit:75646fcc"
+      - "pr:#363"
+      - "pr:#391"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-132
+    batch: T9
+    module: analytics
+    summary: "ClickHouse 日志模糊检索在起止时间同时为空时缺少默认 7 天窗口自动补齐及全维度过滤字段"
+    sources:
+      - "commit:90c3d1f9"
+      - "pr:#551"
+      - "issue:#542"
+      - "issue:#545"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-133
+    batch: T9
+    module: kernel
+    summary: "全仓 149 处裸整型 ID 字段（`uint64`）在 JS 侧超过 `2^53` 丢精度，且业务前端 38 处绕过 `openapi.d.ts` 手写类型静默拿 `undefined`（统一收编 `ctype.ID` string + R12）"
+    sources:
+      - "commit:a27d01d4"
+      - "commit:e52f5422"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+
+  # ── Batch T10：双端前端批（frontend / frontend_admin） ──
+  - id: BUG-134
+    batch: T10
+    module: frontend
+    summary: "读者站邮箱验证码登录/注册/绑定全部失效（读 `payload.email_id` 而后端返回 `{id}`）；「创建并收藏」读 `created.id` 而后端返回 `EmptyData` 导致误收藏进默认夹"
+    sources:
+      - "commit:522513c4"
+    classification: deterministic_regression
+    non_property_reason: "手写 API 响应字段名错误，改为 `openapi.d.ts` 派生类型编译期守卫 + 服务层回归用例。"
+    test_ref: null
+    status: pending
+  - id: BUG-135
+    batch: T10
+    module: frontend
+    summary: "mermaid 运行时直接 import `dist/chunks` 带内容哈希的内部文件，升级 11.14→11.17.2 后 `nuxt build` Rollup 报错"
+    sources:
+      - "commit:b0dc79eb"
+    classification: deterministic_regression
+    non_property_reason: "第三方包内部 chunk 路径变更导致的构建失败，改用公开 API 并由构建/单测固定。"
+    test_ref: null
+    status: pending
+  - id: BUG-136
+    batch: T10
+    module: frontend
+    summary: "读者站 HTTP 请求层无超时兜底，对端连接停顿时 Promise 永久挂起致按钮一直转圈且误触刷新令牌"
+    sources:
+      - "commit:d0c62452"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-137
+    batch: T10
+    module: frontend
+    summary: "读者站刷新令牌存在 Promise 自等待死锁（`refresh` 等自己），导致点赞等写按钮永久转圈且请求未发出"
+    sources:
+      - "commit:34013951"
+      - "commit:02582416"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-138
+    batch: T10
+    module: frontend
+    summary: "读者站结构件残留 28/24px `rounded-2xl` 圆角与聊天面旧 markdown 主题未收口"
+    sources:
+      - "commit:87db4efe"
+    classification: deterministic_regression
+    non_property_reason: "纯 CSS 视觉样式与圆角 token 规范修正，无随机输入域，由设计门禁断言。"
+    test_ref: null
+    status: pending
+  - id: BUG-139
+    batch: T10
+    module: frontend
+    summary: "读者站暗色主题首屏刷新闪白且无法跟随系统 `prefers-color-scheme` 偏好"
+    sources:
+      - "commit:10c30f7f"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-140
+    batch: T10
+    module: frontend
+    summary: "mermaid 图表硬编码第三方默认配色，切换明暗主题不跟随"
+    sources:
+      - "commit:1c6987ca"
+      - "commit:cfe1f1f8"
+    classification: deterministic_regression
+    non_property_reason: "图表主题 CSS token 接线问题，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-141
+    batch: T10
+    module: frontend
+    summary: "SEO 占位图标覆盖品牌 favicon（收敛 `siteIcon` 取值优先级规则）"
+    sources:
+      - "commit:ea2840b4"
+      - "commit:b105b68c"
+      - "pr:#16"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-142
+    batch: T10
+    module: frontend
+    summary: "暗色页头 Logo 出现白底瓷砖（`logo-512-white.png` 为 24bppRgb 无 alpha 通道）"
+    sources:
+      - "commit:3801440a"
+      - "commit:fd625988"
+    classification: deterministic_regression
+    non_property_reason: "静态 PNG 位图资产缺少 alpha 通道，无随机输入域，由品牌资产测试守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-143
+    batch: T10
+    module: frontend
+    summary: "读者站 CI 红：mermaid 配置类型非可选、未用/重复导入与右栏进场目标未绑定"
+    sources:
+      - "commit:4bbc00bf"
+    classification: deterministic_regression
+    non_property_reason: "一次性 TS/ESLint 编译与模板绑定修复，由 `typecheck`/`lint` 门禁守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-144
+    batch: T10
+    module: frontend
+    summary: "创作页顶栏保留了已移除站点页头的 60px 空隙形成顶部白带"
+    sources:
+      - "commit:8458af7e"
+      - "commit:6536ed01"
+      - "pr:#30"
+    classification: deterministic_regression
+    non_property_reason: "纯 CSS `top`/sticky 布局偏移，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-145
+    batch: T10
+    module: frontend
+    summary: "首屏 `h1` 标题进入错峰动画导致 SSR 内联 `opacity:0`、标题整块消失"
+    sources:
+      - "commit:16efd205"
+      - "commit:461cecd2"
+      - "pr:#34"
+    classification: deterministic_regression
+    non_property_reason: "SSR 首屏动画初始不透明度样式缺陷，由渲染/设计门禁静态断言 `h1` 初始可见。"
+    test_ref: null
+    status: pending
+  - id: BUG-146
+    batch: T10
+    module: frontend
+    summary: "首屏轮播面板尺寸/空态字幕与右栏线条布局返工修正"
+    sources:
+      - "commit:41f0e27b"
+      - "commit:b6198ac9"
+    classification: deterministic_regression
+    non_property_reason: "纯首屏视觉排版与 CSS 几何调整，无随机输入域（线条场后于 `2a4f7d0b` 退役）。"
+    test_ref: null
+    status: pending
+  - id: BUG-147
+    batch: T10
+    module: frontend
+    summary: "读者站站点运行时配置投影与后端 `SiteInfo` 漂移（残留不存在的 `subtitle`/`project.abstract`，漏 `logo`/`beian`）"
+    sources:
+      - "commit:3c829199"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-148
+    batch: T10
+    module: frontend
+    summary: "首页公告卡登录方式 chips 恒不显示——前端 `login` 投影未按后端真实 json tag 读取"
+    sources:
+      - "commit:511fafa4"
+      - "commit:5fc7d26c"
+      - "pr:#59"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-149
+    batch: T10
+    module: frontend
+    summary: "轮播取景在读者站与后台渲染几何不一致（`transform-origin+scale` vs `object-position`）及视差外扩比例偏离 16:9"
+    sources:
+      - "commit:9ebc479a"
+      - "commit:14d60e0f"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-150
+    batch: T10
+    module: frontend
+    summary: "光标挂件轻晃加速度未按自由端加权、`idle_sway_hz=0` 仍排 20fps 空帧无法收敛停帧"
+    sources:
+      - "commit:102c3389"
+      - "commit:98fc00bf"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-151
+    batch: T10
+    module: frontend
+    summary: "光标挂件指针端硬赋值导致快速甩动整条瞬直、低帧率台阶明显（且旧自适应降速车道停住 100ms 后掉帧顿挫）"
+    sources:
+      - "commit:9bddc693"
+      - "pr:#165"
+      - "issue:#71"
+      - "issue:#94"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-152
+    batch: T10
+    module: frontend
+    summary: "线上 P0 站内跳转崩溃：`useParallax` 卸载调用 `motion-v` `MotionValue` 上不存在的 `off()`，抛 `TypeError: n.off is not a function`，URL 变化但视图永远停在原页"
+    sources:
+      - "commit:edf7b8d2"
+      - "commit:2ddf82c3"
+      - "commit:936800d2"
+      - "commit:5ca24862"
+      - "issue:#79"
+    classification: deterministic_regression
+    non_property_reason: "第三方 `MotionValue` API 误用（`off()` 不存在，应调 `on()` 返回的取消订阅函数），固定生命周期挂载/卸载单测即可锁死。"
+    test_ref: null
+    status: pending
+  - id: BUG-153
+    batch: T10
+    module: frontend
+    summary: "`/articles` 误设为 SPA（`ssr: false`）丢失旧链接 301 权重，恢复为 `routeRules.redirect` 服务端 301 到 `/search`"
+    sources:
+      - "commit:b2c79267"
+    classification: deterministic_regression
+    non_property_reason: "单条 Nuxt `routeRules` 路由配置项，由渲染边界门禁断言。"
+    test_ref: null
+    status: pending
+  - id: BUG-154
+    batch: T10
+    module: frontend
+    summary: "读者站渲染与 30s SWR/匿名 SSR 缓存复审修复（口径/夹具/白名单单一来源与私有态剥离缺口）"
+    sources:
+      - "commit:ca56583e"
+      - "commit:3d385b7b"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-155
+    batch: T10
+    module: frontend
+    summary: "`useReaderSwrAsyncData` 泛型与 `routeRules` 状态字触发 `nuxi typecheck` 类型报错"
+    sources:
+      - "commit:ff435855"
+      - "commit:755fbd69"
+    classification: deterministic_regression
+    non_property_reason: "TS 类型签名错误，由 `pnpm typecheck` 编译期门禁保证。"
+    test_ref: null
+    status: pending
+  - id: BUG-156
+    batch: T10
+    module: frontend
+    summary: "读者站写请求因刷新令牌被自动重放；已登录判定仅看本地令牌字符串误判；并发 401 时令牌失效校验重复打接口"
+    sources:
+      - "commit:d88670e5"
+      - "pr:#133"
+      - "issue:#89"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-157
+    batch: T10
+    module: frontend
+    summary: "窄屏文章页目录跟随滚动整页导致页面自己不断向下跳（改为只滚自身容器且窄屏不渲染目录）"
+    sources:
+      - "commit:d88670e5"
+      - "pr:#133"
+      - "issue:#89"
+    classification: deterministic_regression
+    non_property_reason: "浏览器 DOM 滚动容器（`scrollIntoView` vs 容器 `scrollTop`）与窄屏断点条件缺陷，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-158
+    batch: T10
+    module: frontend
+    summary: "首页控制台报 `Hydration completed but contains mismatches`——`useSectionReveal` 在水合前直接读取客户端偏好生成内联样式"
+    sources:
+      - "commit:86c90178"
+      - "pr:#142"
+    classification: deterministic_regression
+    non_property_reason: "Nuxt SSR 与客户端水合时机差异（首帧读 `window`/`matchMedia`），固定 SSR vs client 挂载用例即可验证。"
+    test_ref: null
+    status: pending
+  - id: BUG-159
+    batch: T10
+    module: frontend
+    summary: "首屏轮播底部渐黑遮罩未按内容撑高且底图未铺满面板"
+    sources:
+      - "commit:ece190d6"
+      - "pr:#182"
+    classification: deterministic_regression
+    non_property_reason: "纯 CSS 布局与覆盖定位问题，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-160
+    batch: T10
+    module: frontend
+    summary: "读者站三处体验缺陷：编辑页「发布信息」弹窗样式作用域错位铺满全屏、首屏高度随窗口无限变高、合集页排版错乱"
+    sources:
+      - "commit:07488123"
+      - "pr:#183"
+    classification: deterministic_regression
+    non_property_reason: "CSS 作用域与响应式高度布局问题，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-161
+    batch: T10
+    module: frontend
+    summary: "首页轮播不会自动播放；首屏右栏装饰线条拦截指针事件挡住轮播点击"
+    sources:
+      - "commit:d2cb5fa0"
+      - "pr:#184"
+    classification: deterministic_regression
+    non_property_reason: "轮播定时器启停与 CSS `pointer-events: none` 穿透问题，固定行为/样式用例即可验证。"
+    test_ref: null
+    status: pending
+  - id: BUG-162
+    batch: T10
+    module: frontend
+    summary: "读者站多处互动与样式修复：裁剪弹窗未限宽铺满窗口；`FavoriteFolderModal` 移除分支误发 `POST` 必撞 `ErrItemExists`；`useReaderSwrAsyncData` 对 `refresh` 短路导致刷新拿不到用户态；子评论点赞/回复目标与 WS 断线退避重连"
+    sources:
+      - "commit:cbcc284c"
+      - "pr:#248"
+      - "issue:#229"
+      - "issue:#234"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-163
+    batch: T10
+    module: frontend
+    summary: "≥1280px 文章正文列单独收窄居中导致与 hero/右栏脱节留白过多"
+    sources:
+      - "commit:172b8d90"
+      - "commit:393766bb"
+    classification: deterministic_regression
+    non_property_reason: "纯 CSS 网格列宽与 `max-width` 视觉布局调整，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-164
+    batch: T10
+    module: frontend
+    summary: "点赞/收藏后硬刷新命中 30s 匿名 SSR 仅回填 `is_digg`/`is_favor` 丢弃计数导致「新状态 + 旧数字」；1280px 下底部与右栏同时出现双互动条；历史菜单断点与胶囊冲突"
+    sources:
+      - "commit:42f09382"
+      - "pr:#259"
+      - "issue:#250"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-165
+    batch: T10
+    module: frontend
+    summary: "合并重复类型 import 并去掉注释中触发裸色值 token 门禁的 `#NNN` 编号"
+    sources:
+      - "commit:bac65c60"
+    classification: gate_canary
+    non_property_reason: "静态 lint 与 `check:tokens` 正则门禁命中修复，无业务输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-166
+    batch: T10
+    module: frontend
+    summary: "阅读页目录轨道几何对齐/空值守卫、沟槽圆点坐标派生、合集文件夹卡尺寸与消息中心分段条颈部圆角漏色（最终去除颈部与激活竖条）"
+    sources:
+      - "commit:3de64856"
+      - "commit:397c9320"
+      - "commit:e34994ac"
+      - "commit:0ba749ce"
+      - "pr:#298"
+      - "pr:#299"
+      - "pr:#300"
+      - "pr:#301"
+      - "issue:#289"
+    classification: deterministic_regression
+    non_property_reason: "视觉几何与 SVG 样式返工（目录轨道折线/颈部连接已随迭代移除），以固定几何单测与设计门禁覆盖。"
+    test_ref: null
+    status: pending
+  - id: BUG-167
+    batch: T10
+    module: frontend
+    summary: "文章页加载失败/404 时 OG `article:author` / `article:tag` 输出空值 meta 标签"
+    sources:
+      - "commit:3376a33d"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-168
+    batch: T10
+    module: frontend
+    summary: "补齐作者侧质量拒绝详情展示、驳回必选原因码与后台闸门/配额设置修复"
+    sources:
+      - "commit:0044eaad"
+    classification: deterministic_regression
+    non_property_reason: "表单必填校验与结果展示接线，固定组件/交互用例即可验证。"
+    test_ref: null
+    status: pending
+  - id: BUG-169
+    batch: T10
+    module: frontend
+    summary: "读者站 `app/` 跨出 `srcDir` 的相对导入导致 `nuxt build` 解析失败（改用 `#shared` 别名并补门禁拦住）"
+    sources:
+      - "commit:93f19353"
+      - "commit:2f7c604f"
+    classification: gate_canary
+    non_property_reason: "静态 import 路径规范违规，由前端源码路径门禁拦截。"
+    test_ref: null
+    status: pending
+  - id: BUG-170
+    batch: T10
+    module: frontend
+    summary: "发布页分类与标签下拉永远为空且不报错——未按后端 `{list, count}` 映射列表响应，导致新建分类成功却提示列表加载失败"
+    sources:
+      - "commit:a0a10c24"
+      - "pr:#326"
+      - "issue:#319"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-171
+    batch: T10
+    module: frontend
+    summary: "个人中心粉丝/关注列表操作按钮放进 `NListItem #suffix`（`flex:0`）导致排版挤压错乱"
+    sources:
+      - "commit:e6080d46"
+    classification: deterministic_regression
+    non_property_reason: "Naive UI 列表插槽 flex 布局缺陷，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-172
+    batch: T10
+    module: frontend
+    summary: "仅 1 张轮播图时圆点/箭头不渲染导致底部渐黑区短一行、标题掉到最下沿"
+    sources:
+      - "commit:b9e8b00d"
+      - "pr:#332"
+    classification: deterministic_regression
+    non_property_reason: "单张/多张轮播 CSS 占位高度差异，固定 1 张与 >=2 张渲染快照用例即可。"
+    test_ref: null
+    status: pending
+  - id: BUG-173
+    batch: T10
+    module: frontend
+    summary: "`visibleOutlineRows` 强制展开当前文章祖先文件夹导致用户无法折叠当前所在目录"
+    sources:
+      - "commit:605bf475"
+      - "pr:#334"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-174
+    batch: T10
+    module: frontend
+    summary: "阅读页作者卡与个人资料页头像被拉成椭圆（缺 `object-fit: cover` 且被 flex 压缩）"
+    sources:
+      - "commit:af82a66c"
+      - "pr:#338"
+    classification: deterministic_regression
+    non_property_reason: "纯 CSS 纵横比与 `flex-shrink` 样式缺陷，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-175
+    batch: T10
+    module: frontend
+    summary: "全局 `.folder-card` 类名与读者站 `FolderCard.vue` scoped 样式撞车导致合集/项目卡片被压成灰板（并新增 `global-class-collision` 门禁）"
+    sources:
+      - "commit:fe2cea6e"
+      - "pr:#360"
+      - "issue:#359"
+    classification: gate_canary
+    non_property_reason: "CSS 全局与 scoped 类名碰撞属于静态样式表冲突，由 `global-class-collision` 设计门禁拦截。"
+    test_ref: null
+    status: pending
+  - id: BUG-176
+    batch: T10
+    module: frontend
+    summary: "公开主页信息重复展示、收藏夹文字可读性差与合集分组不可折叠修复"
+    sources:
+      - "commit:75646fcc"
+      - "pr:#363"
+    classification: deterministic_regression
+    non_property_reason: "UI 信息排版、对比度与折叠交互修缮，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-177
+    batch: T10
+    module: frontend
+    summary: "搜索高亮将 `<em>` 当纯文本显示（新增安全 `utils/highlight` 切片渲染 `<mark>` 禁用 `v-html`）；另修公开主页 `grid-cols-3` 空单元格、分类卡溢出与关系按钮误露"
+    sources:
+      - "commit:5d46eef9"
+      - "pr:#370"
+    classification: fuzz
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-178
+    batch: T10
+    module: frontend
+    summary: "公开主页文章卡按视口宽度而非容器宽度铺列导致列数错乱"
+    sources:
+      - "commit:56144d54"
+      - "pr:#377"
+    classification: deterministic_regression
+    non_property_reason: "CSS Container Queries / 栅格媒体查询布局问题，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-179
+    batch: T10
+    module: frontend
+    summary: "文章页右栏互动条新增第 6 个「到顶」按钮后仍为五等分网格，第 6 个按钮溢出 320px 侧栏被裁切"
+    sources:
+      - "commit:7d522cee"
+      - "pr:#386"
+    classification: deterministic_regression
+    non_property_reason: "纯 CSS 网格列数（5→6）溢出问题，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-180
+    batch: T10
+    module: frontend
+    summary: "首屏像素尾迹一阶 lerp 跟随快速甩动顿挫，改用真弹簧链半隐式欧拉积分"
+    sources:
+      - "commit:b1026717"
+      - "pr:#389"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-181
+    batch: T10
+    module: frontend
+    summary: "文章公式渲染因 `markdown-it-katex@2.0.3` 锁定 `katex@^0.6.0` 导致 `$$...$$` 泄漏 LaTeX 源码、行内 `$...$` 塌成散字"
+    sources:
+      - "commit:b846a36a"
+      - "pr:#392"
+    classification: fuzz
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-182
+    batch: T10
+    module: frontend
+    summary: "日期格式化未固定站点时区 `Asia/Shanghai` 导致晚 8 点发布文章在 UTC SSR/浏览器显示成前一天及水合不一致（#436）"
+    sources:
+      - "commit:1fbf881e"
+      - "pr:#438"
+      - "issue:#423"
+      - "issue:#436"
+    classification: property
+    non_property_reason: null
+    test_ref:
+      - "frontend/test/utils/format.prop.test.ts#BUG-182: Asia/Shanghai fixed-timezone formatting properties"
+      - "frontend/test/utils/chatTimeline.test.ts"
+    status: bound
+  - id: BUG-183
+    batch: T10
+    module: frontend
+    summary: "读者站无障碍与视觉缺陷：合集/项目页双 `<main>`、隐藏页头仍可聚焦（补 `inert`）、发布弹窗 6 个 label 未关联控件、破坏性删除缺确认、正文左边缘未对齐摘要、CI 3 类 typecheck 错误"
+    sources:
+      - "commit:1fbf881e"
+      - "pr:#438"
+      - "issue:#423"
+      - "issue:#430"
+      - "issue:#431"
+      - "issue:#433"
+      - "issue:#434"
+      - "issue:#435"
+    classification: deterministic_regression
+    non_property_reason: "HTML 语义/无障碍属性与 CSS 对齐问题，由 DOM/设计门禁与确定性组件用例覆盖。"
+    test_ref: null
+    status: pending
+  - id: BUG-184
+    batch: T10
+    module: frontend
+    summary: "首屏墨流碰撞盒未贴合元素可见外框（含圆角）且轮播图四周留黑边"
+    sources:
+      - "commit:ff8517b4"
+      - "pr:#439"
+    classification: deterministic_regression
+    non_property_reason: "Canvas/WebGL 视觉边界与 CSS 外框样式问题，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-185
+    batch: T10
+    module: frontend
+    summary: "无封面文章仍渲染空白封面占位框"
+    sources:
+      - "commit:e97128e1"
+      - "pr:#440"
+    classification: deterministic_regression
+    non_property_reason: "条件渲染展示分支（有/无封面二态），固定组件用例即可覆盖。"
+    test_ref: null
+    status: pending
+  - id: BUG-186
+    batch: T10
+    module: frontend
+    summary: "读者站窄屏右栏抽屉、互动条吸顶偏移与断点、页头隐藏时右栏吸顶、写作页选区浮层定位与预览栏窄屏抽屉连续修复"
+    sources:
+      - "commit:422ac261"
+      - "commit:4e393aa5"
+      - "commit:032f6436"
+      - "commit:f8d7578b"
+      - "commit:2235bf92"
+      - "pr:#449"
+      - "pr:#453"
+      - "pr:#454"
+      - "pr:#455"
+      - "pr:#456"
+    classification: deterministic_regression
+    non_property_reason: "纯 CSS 吸顶偏移、响应式断点与浮层贴边样式问题，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-187
+    batch: T10
+    module: frontend
+    summary: "读者站图片上传客户端（含秒传 `skip_upload`）遇到未过审（`pending`/`review`）或违规（`block`/`deleted`/`orphaned`/`unknown`）空 URL 时误报「未返回图片 URL」失败；头像上传缺兜底超时"
+    sources:
+      - "commit:f960a60b"
+      - "commit:1336c30c"
+      - "commit:8c576e73"
+      - "commit:ca384225"
+      - "commit:e1844bea"
+      - "pr:#465"
+      - "pr:#466"
+      - "pr:#475"
+      - "pr:#476"
+      - "pr:#477"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-188
+    batch: T10
+    module: frontend
+    summary: "首屏信息流首批 SSR 内联 `opacity:0` 导致正文延迟 0.56s 才可见；轮播面板未显式挡墨且遮罩未随几何重烘"
+    sources:
+      - "commit:d05aba36"
+      - "commit:3d68af95"
+      - "pr:#471"
+      - "pr:#473"
+    classification: deterministic_regression
+    non_property_reason: "首屏动画不透明度与 WebGL 遮罩几何重烘，属于视觉/动效规范与确定性门禁测试。"
+    test_ref: null
+    status: pending
+  - id: BUG-189
+    batch: T10
+    module: frontend
+    summary: "写作页封面上传进入 `pending_audit` 后未调用 `clearLocalCoverPreview()`，残留本地定形预览误导作者"
+    sources:
+      - "commit:79a5cf3e"
+      - "pr:#521"
+    classification: deterministic_regression
+    non_property_reason: "单个状态回调遗漏清理调用，`useStudioArticle.test.ts` 固定状态转换用例即可覆盖。"
+    test_ref: null
+    status: pending
+  - id: BUG-190
+    batch: T10
+    module: frontend
+    summary: "捏捏收起态提示「我先躲起来」仍停在 `top: 45%` 飘到屏幕中部；首页右栏多张卡片缺少 `gap` 上下边框紧贴"
+    sources:
+      - "commit:5e5d72b9"
+      - "pr:#522"
+    classification: deterministic_regression
+    non_property_reason: "纯 CSS 定位与 flex 间距样式缺陷，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-191
+    batch: T10
+    module: frontend
+    summary: "搜索页分页按钮 `:disabled` 传入未解包的 Vue `Ref`（`hasPreviousPage`/`hasNextPage`），导致禁用态判定恒真/失效"
+    sources:
+      - "commit:fdd31862"
+      - "pr:#525"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-192
+    batch: T10
+    module: frontend
+    summary: "个人中心资料页漏显式 import `ChipSelect`/`LoadingSkeleton`；`layouts/studio.vue` 路由壳 `useSectionReveal()` 引发子页切换闪烁"
+    sources:
+      - "commit:4cae2d02"
+      - "pr:#527"
+    classification: deterministic_regression
+    non_property_reason: "组件导入缺失与布局壳过渡动画闪烁，由组件门禁与固定渲染测试覆盖。"
+    test_ref: null
+    status: pending
+  - id: BUG-193
+    batch: T10
+    module: frontend
+    summary: "`useArticleComments` 漏 import `ref`、未 watch `articleId`、提交失败误清空 `CommentComposer` 草稿；评论/点赞/关注缺少并发在途锁且未禁用关注自己"
+    sources:
+      - "commit:d4e779fd"
+      - "pr:#529"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-194
+    batch: T10
+    module: frontend
+    summary: "读者站 5 项 UI 缺陷：创作页捏捏浮球遮挡编辑器底栏、420px 面板内多列 Markdown 表格挤成竖排、顶栏登录态首屏水合错配与白底闪屏、800px 文章页浮球与右栏贴片重叠、登录弹窗验证码行未撑满"
+    sources:
+      - "commit:90c3d1f9"
+      - "pr:#551"
+      - "issue:#542"
+      - "issue:#543"
+    classification: deterministic_regression
+    non_property_reason: "CSS 避让/滚动/对齐与 Nuxt SSR 首帧登录态水合时机问题，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-195
+    batch: T10
+    module: frontend
+    summary: "`@page-agent/page-controller` 三大底层坑（满屏调试高亮编号、`enableMask` 关闭无虚拟指针、`data-page-agent-not-interactive` 不继承导致捏捏自点）；跨页切桶丢历史/掐断流；首页水合错配"
+    sources:
+      - "commit:a34c8b3e"
+      - "commit:d894c929"
+      - "pr:#552"
+      - "pr:#553"
+      - "doc:docs/architecture/ai-agent-design.md"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-196
+    batch: T10
+    module: frontend
+    summary: "暗色模式下 `/` 与 `/article/[id]` SSR 水合错配——Nuxt 4 `app:mounted` 早于 `<Suspense>` 解析异步页，`uiStore.theme` 提前翻转（推迟至 `app:suspense:resolve`）"
+    sources:
+      - "commit:647bef26"
+      - "commit:68d3e5a6"
+      - "pr:#554"
+      - "pr:#555"
+    classification: deterministic_regression
+    non_property_reason: "Nuxt 4 `<Suspense>` 水合生命周期钩子时序缺陷，固定 hook 触发顺序单测（`ui.test.ts`）即可锁死。"
+    test_ref: null
+    status: pending
+  - id: BUG-197
+    batch: T10
+    module: frontend
+    summary: "PageAgent AI 面板与浮球防遮挡修正（附带后台可配置页面操作能力矩阵）"
+    sources:
+      - "commit:864c327e"
+      - "pr:#557"
+    classification: deterministic_regression
+    non_property_reason: "纯 UI 遮挡定位与层叠顺序调整，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-198
+    batch: T10
+    module: frontend
+    summary: "文章正文内联 SVG 未限制最大宽度，宽图突破正文列撑破版面"
+    sources:
+      - "commit:921b68c7"
+      - "pr:#559"
+    classification: deterministic_regression
+    non_property_reason: "纯 CSS `max-width: 100%` 溢出约束，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-199
+    batch: T10
+    module: frontend
+    summary: "合集最小闭环中读者站合集页类型键与两条设计门禁违规修复"
+    sources:
+      - "commit:37c9f7d4"
+      - "pr:#157"
+    classification: deterministic_regression
+    non_property_reason: "一次性合集页类型键对齐与设计门禁修正。"
+    test_ref: null
+    status: pending
+  - id: BUG-200
+    batch: T10
+    module: frontend
+    summary: "废弃手写配置视图模型时读者站 `api.ts` 丢失 `Nullable` import 导致 typecheck 与 site-config 门禁失败"
+    sources:
+      - "commit:7759bbf9"
+    classification: deterministic_regression
+    non_property_reason: "一次性 TS import 遗漏修复，已由 `typecheck` 守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-201
+    batch: T10
+    module: frontend_admin
+    summary: "高危提权缺陷：管理后台用户列表缺少 `role`/`status` 且前后端角色数值完全相反（后端 `RoleAdmin=1 / RoleUser=2`，前端 `1=普通用户 / 2=管理员`），选「普通用户」反而把对方设为管理员"
+    sources:
+      - "commit:5de05632"
+      - "doc:docs/architecture/governance.md#L434"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-202
+    batch: T10
+    module: frontend_admin
+    summary: "管理后台媒体库「下一页」按钮永久 disabled——后端返回 `{list, count}` 而前端手写期待 `has_more`"
+    sources:
+      - "commit:5de05632"
+      - "doc:docs/architecture/governance.md#L436"
+    classification: property
+    non_property_reason: null
+    test_ref:
+      - "frontend_admin/test/unit/pagination.prop.test.ts#BUG-202: hasNextPage page/count pagination properties"
+    status: bound
+  - id: BUG-203
+    batch: T10
+    module: frontend_admin
+    summary: "后台「模型配置」整块不渲染——`components/settings/AiProviderList.vue` 在 Nuxt 自动注册名为 `SettingsAiProviderList`，模板误写 `<AiProviderList>`（并新增 `check:components` 门禁）"
+    sources:
+      - "commit:5d5e9af6"
+    classification: gate_canary
+    non_property_reason: "Nuxt 自动导入组件名拼写错误，由 `scripts/check-components.mjs` 静态模板解析门禁拦截。"
+    test_ref: null
+    status: pending
+  - id: BUG-204
+    batch: T10
+    module: frontend_admin
+    summary: "管理后台弹窗与全局消息的 warning/error 警示图标在奶油白纸面上对比度不足 3:1"
+    sources:
+      - "commit:70dac1bc"
+    classification: deterministic_regression
+    non_property_reason: "固定主题色值 WCAG 对比度问题，由主题单测断言具体对比度。"
+    test_ref: null
+    status: pending
+  - id: BUG-205
+    batch: T10
+    module: frontend_admin
+    summary: "后台 AI Tab 保存按钮文案误写为「站点级设置」，易误解为保存 `site` 段"
+    sources:
+      - "commit:422bb2f5"
+    classification: deterministic_regression
+    non_property_reason: "固定 UI 按钮文案校正，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-206
+    batch: T10
+    module: frontend_admin
+    summary: "后台轮播封面合规图选完未立即上传、重复上传及上传失败丢本地文件修复"
+    sources:
+      - "commit:d1747a08"
+    classification: deterministic_regression
+    non_property_reason: "单页表单上传交互流程状态断言，无复杂随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-207
+    batch: T10
+    module: frontend_admin
+    summary: "合并冲突修复：后台菜单「站点配置」纯分组子项与页面计数统一"
+    sources:
+      - "commit:e4f198f7"
+      - "pr:#161"
+    classification: gate_canary
+    non_property_reason: "菜单树与页面文件双向对账由 `verify-gates.sh` §9 门禁守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-208
+    batch: T10
+    module: frontend_admin
+    summary: "后台右栏预览跨包 import 读者站模块导致 `frontend_admin` Docker 镜像独立构建失败（改用本地渲染模型恢复镜像自洽）"
+    sources:
+      - "commit:e416317a"
+      - "pr:#177"
+    classification: gate_canary
+    non_property_reason: "跨 app 目录依赖破坏独立容器构建上下文，属于构建/导入边界守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-209
+    batch: T10
+    module: frontend_admin
+    summary: "后台两处体验缺陷：右栏富文本卡写了正文却进不了预览；菜单纯分组父项可被点击跳转"
+    sources:
+      - "commit:07488123"
+      - "pr:#183"
+    classification: deterministic_regression
+    non_property_reason: "单页预览草稿字段接线与纯分组菜单节点 `path` 判定。"
+    test_ref: null
+    status: pending
+  - id: BUG-210
+    batch: T10
+    module: frontend_admin
+    summary: "管理后台同源共享 `localStorage`，复制读者站普通用户 token 即可渲染后台壳（三处校验 `role === 1`）；开启图形验证码后后台无法登录"
+    sources:
+      - "commit:6d15f4bb"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-211
+    batch: T10
+    module: frontend_admin
+    summary: "后台登录/初始化页 hero 误用会随主题翻转的 `--color-ink`/`--color-on-strong`，亮暗色均导致字标隐身"
+    sources:
+      - "commit:907fa231"
+      - "commit:d9fb2820"
+    classification: deterministic_regression
+    non_property_reason: "CSS 语义 token 误选（应使用固定 `--color-surface-inverse`/`--color-on-inverse`），由设计门禁断言。"
+    test_ref: null
+    status: pending
+  - id: BUG-212
+    batch: T10
+    module: frontend_admin
+    summary: "后台未识别文章可见性中间态 `pending_review`（待可见），将其误显示为「公开」"
+    sources:
+      - "commit:8d9abfc9"
+      - "pr:#328"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-213
+    batch: T10
+    module: frontend_admin
+    summary: "后台右栏富文本卡编辑器插入链接硬编码 `https://example.com`，读者站点击全部跳去 example.com"
+    sources:
+      - "commit:aed494fb"
+      - "pr:#329"
+    classification: deterministic_regression
+    non_property_reason: "编辑器工具栏硬编码 URL 常量，固定组件交互测试验证传入用户输入 URL 即可。"
+    test_ref: null
+    status: pending
+  - id: BUG-214
+    batch: T10
+    module: frontend_admin
+    summary: "后台轮播弹窗宽度写在 `<style scoped>` 中，因 Naive UI `preset=\"card\"` teleport 到 body 匹配不到，弹窗仍铺满全屏"
+    sources:
+      - "commit:3f548bc6"
+      - "pr:#331"
+    classification: deterministic_regression
+    non_property_reason: "Naive UI Teleport 节点与 Vue `scoped` CSS 选择器作用范围不匹配，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-215
+    batch: T10
+    module: frontend_admin
+    summary: "三级菜单缩进 CSS 写了 `//` 单行注释导致生产 `nuxt build` PostCSS 报 `Unexpected '/'`（本地 lint/typecheck/vitest 均未拦下）"
+    sources:
+      - "commit:3efaf549"
+      - "pr:#339"
+    classification: gate_canary
+    non_property_reason: "非法 CSS 注释仅在 PostCSS 生产打包暴露，需由 CSS lint / 生产构建检查守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-216
+    batch: T10
+    module: frontend_admin
+    summary: "后台侧栏二/三/四级分组行与链接行使用两套缩进样式，导致子分组与一级菜单齐平及选中态错位"
+    sources:
+      - "commit:b6d8efe6"
+      - "commit:d7ff68c8"
+      - "pr:#340"
+      - "pr:#509"
+    classification: deterministic_regression
+    non_property_reason: "纯 CSS 侧栏缩进层级与选中态样式问题，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-217
+    batch: T10
+    module: frontend_admin
+    summary: "后台 `AdminAvatar` 仅在 `src` 为空时回退，图片 404 留破图标；合集/项目弹窗目录树用 `v-if` 收起再保存会返回空数组清空整棵树（必须 `v-show`）"
+    sources:
+      - "commit:e6f4e114"
+      - "pr:#381"
+    classification: deterministic_regression
+    non_property_reason: "Vue `on-error` 图像回退事件与 `v-show` vs `v-if` 挂载生命周期，固定组件用例即可覆盖。"
+    test_ref: null
+    status: pending
+  - id: BUG-218
+    batch: T10
+    module: frontend_admin
+    summary: "后台「内容过滤」页打不开——6 万条词表原始响应 4.1MB 撑破传输与前端渲染（补 nginx gzip→0.40MB 与前端分页/渲染收敛）"
+    sources:
+      - "commit:517ded9a"
+      - "commit:8a6ae354"
+      - "pr:#450"
+      - "pr:#451"
+    classification: deterministic_regression
+    non_property_reason: "大列表传输压缩与分页渲染性能阈值问题，由 `nginx-gzip.test.mjs` 与大词表组件测试覆盖。"
+    test_ref: null
+    status: pending
+  - id: BUG-219
+    batch: T10
+    module: frontend_admin
+    summary: "后台图片页 `onPositiveClick` 删除未 `try/catch` 吞错致按钮无反应；且拆分资源库/审核页后均不列 `block` 状态导致违规行永远删不掉"
+    sources:
+      - "commit:0648c045"
+      - "commit:4d3eb70c"
+      - "commit:4d4c8757"
+      - "pr:#457"
+      - "pr:#459"
+      - "pr:#461"
+    classification: deterministic_regression
+    non_property_reason: "前端异常捕获遗漏与审核页状态筛选 tab 缺失，固定组件交互用例即可覆盖。"
+    test_ref: null
+    status: pending
+  - id: BUG-220
+    batch: T10
+    module: frontend_admin
+    summary: "后台关键词风险详情抽屉将 `{start, end, text}` `snippets` 对象数组直接插值渲染成裸 JSON 字符串"
+    sources:
+      - "commit:234ec669"
+      - "pr:#464"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-221
+    batch: T10
+    module: frontend_admin
+    summary: "管理后台上传客户端（轮播/合集封面）未同步「审核中」空 URL 语义，未过审时误报缺少图片 URL"
+    sources:
+      - "commit:86613bf9"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-222
+    batch: T10
+    module: frontend_admin
+    summary: "`SettingsContentFilter.save()` `catch` 写死「保存失败」，吞掉后端具体词条校验错误文案"
+    sources:
+      - "commit:9275ab2d"
+      - "pr:#487"
+    classification: deterministic_regression
+    non_property_reason: "单处 `catch` 块错误消息透传遗漏，固定 mock 失败用例即可覆盖。"
+    test_ref: null
+    status: pending
+  - id: BUG-223
+    batch: T10
+    module: frontend_admin
+    summary: "后台文章发布页漏 import `NInputNumber` 触发组件门禁失败，关键词过滤页圆角未使用五档 token"
+    sources:
+      - "commit:2fbea3c9"
+      - "commit:bd3d56d6"
+      - "pr:#491"
+      - "pr:#492"
+    classification: gate_canary
+    non_property_reason: "模板组件解析与圆角 token 违规由 `check:components`/`check:tokens` 静态门禁拦截。"
+    test_ref: null
+    status: pending
+  - id: BUG-224
+    batch: T10
+    module: frontend_admin
+    summary: "后台评论管理两处视觉问题：用户列 180px 导致 18 位雪花 ID 折行；「批量删除（0）」按钮对比度不足看不清"
+    sources:
+      - "commit:0b27aac4"
+      - "pr:#494"
+    classification: deterministic_regression
+    non_property_reason: "纯 CSS 表格列宽 `nowrap` 与按钮配色问题，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-225
+    batch: T10
+    module: frontend_admin
+    summary: "`SettingsArticleReview.vue` 重写时误删 `<script setup lang=\"ts\">` 开标签，致 `nuxt build` 报 `Element is missing end tag`"
+    sources:
+      - "commit:ed542c9b"
+    classification: gate_canary
+    non_property_reason: "Vue SFC 语法损坏，由 `vue-tsc`/`nuxt build` 静态编译门禁拦截。"
+    test_ref: null
+    status: pending
+  - id: BUG-226
+    batch: T10
+    module: frontend_admin
+    summary: "Nuxt 嵌套路由规则下 `article-review.vue` 吞掉子页 `/site/article-review/keywords` 渲染（改为 `index.vue`）；Alert 文案残留 markdown 符号"
+    sources:
+      - "commit:00b6fb41"
+      - "pr:#507"
+    classification: deterministic_regression
+    non_property_reason: "Nuxt 文件系统路由命名规则（`foo.vue` vs `foo/index.vue`）导致的子路由渲染遮蔽，由路由结构测试固定。"
+    test_ref: null
+    status: pending
+  - id: BUG-227
+    batch: T10
+    module: frontend_admin
+    summary: "管理后台线上缺陷合集：运行日志页 6 个自闭合空 `NTabPane` 渲染为 0px 空白无法点击（#545）；暗色模式输入框透明隐身/遮罩反白/趋势图主题切换竞态/SPA 刷新首屏白闪（#544）；11/12 表格页在 1280px 横向溢出 330–856px（#546–#549）"
+    sources:
+      - "commit:90c3d1f9"
+      - "pr:#551"
+      - "issue:#542"
+      - "issue:#544"
+      - "issue:#545"
+      - "issue:#546"
+      - "issue:#547"
+      - "issue:#548"
+      - "issue:#549"
+    classification: deterministic_regression
+    non_property_reason: "Naive UI 标签页用法错误、暗色主题 CSS token/contrast、SPA `<head>` 防白闪脚本与 1280px 表格响应式溢出，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-228
+    batch: T10
+    module: frontend_admin
+    summary: "后台 `/admin/logs?kind=ai` 场景下拉因虚拟滚动截断未展示全部 11 场景（缺「页面操控」）；`/admin/logs/dead-letter` 表格在 1280×800 横向裁切"
+    sources:
+      - "commit:a34c8b3e"
+      - "pr:#552"
+    classification: deterministic_regression
+    non_property_reason: "下拉虚拟滚动选项配置与表格列宽布局问题，固定场景枚举列表与渲染断言即可覆盖。"
+    test_ref: null
+    status: pending
+  - id: BUG-229
+    batch: T10
+    module: frontend_admin
+    summary: "后台内容过滤文本面映射表漏登记 `username` 导致用例与展示缺失"
+    sources:
+      - "commit:6462060a"
+      - "pr:#458"
+    classification: property
+    non_property_reason: null
+    test_ref: null
+    status: pending
+  - id: BUG-230
+    batch: T10
+    module: frontend_admin
+    summary: "批量将注释 `#481` 替换为「票 481」规避 token 门禁时误产出「票 票 481」重复文案"
+    sources:
+      - "commit:e1d049af"
+      - "pr:#483"
+    classification: deterministic_regression
+    non_property_reason: "一次性文案/注释替换笔误，无随机输入域。"
+    test_ref: null
+    status: pending
+
+  # ── Batch T11：运维 / 打包 / 门禁批（infra_ops / gates_contract） ──
+  - id: BUG-231
+    batch: T11
+    module: infra_ops
+    summary: "MySQL 忽略 world-writable 的 `my.cnf`（Windows Docker Desktop 挂载为 777）仅打 warning，`gtid_mode=ON` 静默失效致从库 `SOURCE_AUTO_POSITION=1` 报 `Error 1777`；另修 MySQL 5.7/8.0 混用"
+    sources:
+      - "commit:c484d55c"
+      - "doc:deploy/compose/production/docker-compose.yml#L41-L48"
+      - "doc:deploy/compose/local/docker-compose.yml#L18"
+    classification: gate_canary
+    non_property_reason: "容器 entrypoint 与文件权限配置缺陷，应通过部署配置静态断言确认 `cp` + `chmod 644` 包装与 `mysql:8.0` 一致性。"
+    test_ref: null
+    status: pending
+  - id: BUG-232
+    batch: T11
+    module: infra_ops
+    summary: "`env.example` 五处静默出错配置：`BLOGX_APP_HOST` 监听回环致 `/api` 全 502、`.env` 变量嵌套不展开、`BLOGX_REDIS_USERNAME` 非空误走 ACL、`*_RIVER_MYSQL_PASSWORD` 不一致致搜索静默为空"
+    sources:
+      - "commit:f5e1b732"
+      - "doc:deploy/compose/production/env.example"
+    classification: gate_canary
+    non_property_reason: "`.env` 模板静态键值约束，部署配置断言脚本即可确定性校验。"
+    test_ref: null
+    status: pending
+  - id: BUG-233
+    batch: T11
+    module: infra_ops
+    summary: "`mysql:8.0` 浮动 tag 升至 8.0.46 移除 `--skip-ssl`，健康检查 exit 2 致 MySQL 永久 unhealthy（改为 `--ssl-mode=DISABLED`）"
+    sources:
+      - "commit:b1dd62f8"
+      - "doc:deploy/compose/production/docker-compose.yml#L65"
+    classification: gate_canary
+    non_property_reason: "容器 healthcheck CLI 参数兼容性，由 compose 配置静态断言守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-234
+    batch: T11
+    module: infra_ops
+    summary: "ES bind-mount 宿主机目录属主为 `root:root` 时 uid 1000 报 `AccessDenied` 无限重启（配置官方 `TAKE_FILE_OWNERSHIP: 'true'` 自愈）"
+    sources:
+      - "commit:08102e2f"
+      - "doc:deploy/compose/production/docker-compose.yml#L142-L150"
+    classification: gate_canary
+    non_property_reason: "Docker bind-mount 权限与环境变量开关，由 compose 配置静态断言校验。"
+    test_ref: null
+    status: pending
+  - id: BUG-235
+    batch: T11
+    module: infra_ops
+    summary: "ES 单节点 healthcheck 写 `wait_for_status=green` 必然等满 5s 超时假 200；`blogx_server` healthcheck `interval: 60s` 拖慢就绪判定至 92s"
+    sources:
+      - "commit:0b0d76b0"
+      - "doc:deploy/compose/production/docker-compose.yml#L164-L168"
+      - "doc:deploy/compose/production/docker-compose.yml#L358-L364"
+    classification: gate_canary
+    non_property_reason: "Compose 探针参数配置，由部署配置静态断言校验 `yellow` 与合理间隔。"
+    test_ref: null
+    status: pending
+  - id: BUG-236
+    batch: T11
+    module: infra_ops
+    summary: "`depends_on: service_healthy` 仅校验启动瞬间，ES 中途重启导致后端失联无观测；且 `wait_for_es` 无超时会在 ES GC 卡死时永久挂起（补 `-T 15` 与 `es-watch.sh`）"
+    sources:
+      - "commit:c5a4d27d"
+      - "doc:deploy/docker/api/entrypoint.sh#L59-L61"
+      - "doc:deploy/docker/api/es-watch.sh"
+    classification: gate_canary
+    non_property_reason: "Shell entrypoint 超时参数与看门狗接线，由部署脚本静态断言校验。"
+    test_ref: null
+    status: pending
+  - id: BUG-237
+    batch: T11
+    module: infra_ops
+    summary: "线上事故（2026-10-29）：Alpine `apk add mysql-client` 实装 MariaDB `mariadb-dump`，`canal` 固定传 `--skip-opt` 下发 MariaDB 独有 `NO_KEY_OPTIONS` 触发 MySQL 1231 / exit 2，且 `skip_master_data=true` 缺 binlog 坐标（1236），致 ES 投影与 image-ref 静默死亡"
+    sources:
+      - "commit:d0c62452"
+      - "commit:02582416"
+      - "doc:GLOSSARY.md#L176"
+      - "doc:deploy/docker/api/Dockerfile#L57-L102"
+    classification: gate_canary
+    non_property_reason: "基础镜像包来源与上游 `mariadb-dump` 参数兼容性，由 Dockerfile wrapper 静态断言与 shell 行为测试守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-238
+    batch: T11
+    module: infra_ops
+    summary: "Dockerfile 误将非 `main` 包 `./cmd/cli` 单独 `go build`，产物为 644 权限的 `.a` 归档（`!<arch>`），执行先报 `Permission denied` 后报 `syntax error: unexpected newline`"
+    sources:
+      - "commit:9df103b9"
+      - "commit:b8fec19c"
+      - "doc:deploy/docker/api/Dockerfile#L29-L36"
+    classification: gate_canary
+    non_property_reason: "Dockerfile 构建目标错误，由 Dockerfile 静态断言（只编 `./cmd/server`）守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-239
+    batch: T11
+    module: infra_ops
+    summary: "重建 `blogx_admin` 后浏览器启发式缓存旧 `index.html`，引用已删 `_nuxt/` 哈希 chunk 404 致后台白屏而服务端日志全 200（补 HTML `no-cache` 与 `_nuxt/` `immutable`）"
+    sources:
+      - "commit:d7e15e01"
+      - "doc:deploy/docker/nginx/nginx.conf.tmpl#L93-L125"
+    classification: gate_canary
+    non_property_reason: "Nginx 静态缓存响应头规则顺序与指令，由 nginx 模板配置断言校验。"
+    test_ref: null
+    status: pending
+  - id: BUG-240
+    batch: T11
+    module: infra_ops
+    summary: "Nginx 缺少 `/health` 代理路由导致上线清单验收 404（同时保持 `/health/ready` 不对外暴露）"
+    sources:
+      - "commit:d1fc2b0e"
+      - "commit:b105b68c"
+      - "pr:#16"
+      - "doc:deploy/docker/nginx/nginx.conf.tmpl#L127-L135"
+    classification: gate_canary
+    non_property_reason: "Nginx location 路由配置，由模板配置断言守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-241
+    batch: T11
+    module: infra_ops
+    summary: "3.6G 生产主机 OOM 停机事故（2026-10-31、`#302` 停机 40 分钟、2026-11-27 单建 `blogx_web` 仍 OOM 重启）：并行/无内存限制构建压垮宿主机（要求先 `down`、停 `es`/`clickhouse`、`max-old-space-size=768/1024` 串行构建；长期见 ADR-0041）"
+    sources:
+      - "commit:6e07da82"
+      - "commit:92a78a0a"
+      - "commit:21fe0d20"
+      - "commit:30ea0e13"
+      - "pr:#27"
+      - "pr:#180"
+      - "pr:#486"
+      - "doc:AGENTS.md#L40-L60"
+    classification: gate_canary
+    non_property_reason: "物理主机 3.6G 内存上限下的 Docker 构建 OOM 运维事故，无代码随机输入域，以部署文档/编排 `resources.limits` 静态断言与 OCI 预构建流程守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-242
+    batch: T11
+    module: infra_ops
+    summary: "ClickHouse 默认 `system.trace_log` 涨至 1.96 亿行/2.82GiB、`<logger>` trace 12h 攒 731MB；`users.d/default-user.xml` 含密码未进 `.gitignore`；及 6 条踩坑硬约束（`<ttl>`/`<engine>` Code 36、`background_pool_size>=25`、`<profiles>` 位置、`total_memory_profiler_step` Code 115、`asynchronous_metrics_update_period_s`）"
+    sources:
+      - "commit:fcc5b451"
+      - "commit:0d01ba6e"
+      - "doc:deploy/docker/clickhouse/config/README.md#L139-L210"
+      - "doc:deploy/docker/clickhouse/config/system-log-ttl.xml"
+    classification: gate_canary
+    non_property_reason: "ClickHouse XML 配置文件语义与 `.gitignore` 规则，由 XML/配置静态断言校验。"
+    test_ref: null
+    status: pending
+  - id: BUG-243
+    batch: T11
+    module: infra_ops
+    summary: "ClickHouse 整目录挂载 `config.d/` 覆盖镜像自带 `docker_related_config.xml`（丢失 `<listen_host>::</listen_host>`），致容器内健康检查绿而 `blogx-server` 连 9000 `connection refused` 日志全落 WAL；另 `users.d/` 若加 `:ro` 致 Exit 1 无限重启"
+    sources:
+      - "commit:8b643079"
+      - "doc:deploy/compose/production/docker-compose.yml#L236-L249"
+      - "doc:deploy/docker/clickhouse/config/README.md#L58-L81"
+    classification: gate_canary
+    non_property_reason: "Docker compose volume 逐文件挂载与读写标志约束，由 compose 配置静态断言校验。"
+    test_ref: null
+    status: pending
+  - id: BUG-244
+    batch: T11
+    module: infra_ops
+    summary: "前端 Docker 镜像 Node 版本落后于 CI 引发 `undici` 运行时崩溃（升级至 `node:22-alpine` 与 CI 对齐）"
+    sources:
+      - "commit:08c1b880"
+      - "pr:#179"
+    classification: gate_canary
+    non_property_reason: "Dockerfile 基础镜像版本与 `tool-versions.env` / CI 版本一致性，由配置断言守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-245
+    batch: T11
+    module: infra_ops
+    summary: "单独重建 `blogx_server` 未重启 `nginx` 或未先 `compose down`，nginx 缓存旧容器 IP 导致入口 502"
+    sources:
+      - "commit:70b2b7d9"
+      - "pr:#186"
+      - "doc:AGENTS.md#L61-L63"
+    classification: gate_canary
+    non_property_reason: "Nginx 静态 upstream DNS 缓存运维行为，无随机输入域，由部署脚本/runbook 断言守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-246
+    batch: T11
+    module: infra_ops
+    summary: "2026-11-08 线上事故：栈停止时执行 `docker compose run --rm --no-deps ... -db` 触发 `lookup redis on 127.0.0.11:53: server misbehaving` 且因 `set -e` 卡死在 `up` 之前（改为 `up -d` 后 `exec`）"
+    sources:
+      - "commit:d21fec42"
+      - "pr:#317"
+      - "doc:AGENTS.md#L79-L83"
+    classification: gate_canary
+    non_property_reason: "部署 CLI 命令顺序与容器网络就绪前提，无随机输入域，由部署脚本/文档断言守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-247
+    batch: T11
+    module: infra_ops
+    summary: "`-encrypt-config` 在容器内报未设环境变量——`BLOGX_CONFIG_SECRET_KEY` 仅写在 `.env` 未透传进 `blogx_server` `environment`"
+    sources:
+      - "commit:ecf00a1c"
+      - "pr:#361"
+      - "doc:deploy/compose/production/docker-compose.yml#L280-L282"
+    classification: gate_canary
+    non_property_reason: "Docker compose 环境变量透传漏项，由 compose 静态断言检查。"
+    test_ref: null
+    status: pending
+  - id: BUG-248
+    batch: T11
+    module: infra_ops
+    summary: "2026-11-12 线上事故：HTTP 未跳转 HTTPS 时 `Secure` `refresh_token` Cookie 不回传，15 分钟后后台全员报 `code:1003`；另修重定向默认值右花括号未转义"
+    sources:
+      - "commit:75646fcc"
+      - "pr:#363"
+      - "doc:deploy/docker/nginx/nginx.conf.tmpl#L74-L79"
+    classification: gate_canary
+    non_property_reason: "Nginx TLS 重定向模板与 shell 参数展开转义，由 nginx 渲染配置测试校验。"
+    test_ref: null
+    status: pending
+  - id: BUG-249
+    batch: T11
+    module: infra_ops
+    summary: "2026-11-12 部署 `#365` 时 `goproxy.cn` HTTP/2 `GOAWAY` 掐断 `go mod download` 且 Go 不重试（`GODEBUG=http2client=0` 退回 HTTP/1.1）"
+    sources:
+      - "commit:f3ac1ebc"
+      - "pr:#366"
+      - "doc:deploy/docker/api/Dockerfile#L10-L17"
+    classification: gate_canary
+    non_property_reason: "构建期外部代理 HTTP/2 断流规避配置，由 Dockerfile 静态断言检查 `ENV GODEBUG=http2client=0`。"
+    test_ref: null
+    status: pending
+  - id: BUG-250
+    batch: T11
+    module: infra_ops
+    summary: "2026-11-27 线上事故：新增列部署后未执行 `-db`（`CREATE TABLE IF NOT EXISTS` 与 `entrypoint.sh` 自举均不补列），点击「强制退回草稿」报 `Error 1054 (42S22): Unknown column`"
+    sources:
+      - "commit:e1d049af"
+      - "pr:#483"
+      - "doc:AGENTS.md#L71-L78"
+      - "doc:GLOSSARY.md#L401-L404"
+    classification: gate_canary
+    non_property_reason: "升级漏跑幂等补列命令 `-db`；配合真 MySQL `migrate_roundtrip_test` 校验 `ddl.columnAdditions` 与 `schema.sql` 一致性。"
+    test_ref: null
+    status: pending
+  - id: BUG-251
+    batch: T11
+    module: gates_contract
+    summary: "旧 `scripts/arch_guard.ps1` 与 `test/architecture/` 检查的 5 个符号在项目中根本不存在，守卫永真通过（假绿），替换为 Go AST `archcheck` + 规则自检"
+    sources:
+      - "commit:be2bc553"
+      - "doc:docs/architecture/governance.md#L135-L138"
+    classification: gate_canary
+    non_property_reason: "静态架构守卫失效风险，由 `backend/tools/archcheck/rules_test.go`（`TestEveryRuleDetectsViolation`）人造违规自检守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-252
+    batch: T11
+    module: gates_contract
+    summary: "2844 行 `//go:build integration` 测试从未在 CI 运行；`archcheck` 基线三处重复写死（本地 0、CI 停在 250）；默认 `--skip-tests` 漏检测试文件 10 处 `models` 违规"
+    sources:
+      - "commit:8bd1a324"
+      - "commit:b77970c7"
+      - "doc:GLOSSARY.md#L239"
+      - "doc:docs/architecture/governance.md#L169-L172"
+    classification: gate_canary
+    non_property_reason: "CI 流水线配置与基线单一来源约束，由 `scripts/gates/` 与 `verify-gates.sh` §2/§3 守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-253
+    batch: T11
+    module: gates_contract
+    summary: "`testkit` `sync.Once` 为包级，12 个集成测试包并行各起一个 MySQL 容器互相抢资源致约 50% 概率就绪超时（改为共享 `BLOGX_MYSQL_ADDR`）"
+    sources:
+      - "commit:ea0abc09"
+      - "doc:docs/architecture/governance.md#L68"
+    classification: deterministic_regression
+    non_property_reason: "多进程测试容器资源竞争，属测试基建与 CI 编排参数问题，无随机业务输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-254
+    batch: T11
+    module: gates_contract
+    summary: "零 DDL 搬迁 row 结构体若漏字段，GORM 静默不写该列且 CDC 读到旧值不报错（补 15 张投影表列名契约测试）"
+    sources:
+      - "commit:d8241838"
+    classification: gate_canary
+    non_property_reason: "静态 Go struct ↔ MySQL `schema.sql` 列名一致性，由真 MySQL 列名契约测试守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-255
+    batch: T11
+    module: gates_contract
+    summary: "119 个 `@Success` 注解全手写 `object{...}`（7 个 `list` 为 `Record<string,never>[]`、required 仅 6.9%），且旧 `docs/docs.go` 残留已删 `models.XxxModel` 并漏 6 个接口"
+    sources:
+      - "commit:951684c5"
+      - "commit:f39da9e7"
+    classification: gate_canary
+    non_property_reason: "OpenAPI 契约生成质量与新鲜度约束，由 `contract-freshness` 与路由对账门禁守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-256
+    batch: T11
+    module: gates_contract
+    summary: "`vitest` 缺失显式 `passWithNoTests: false`（admin 0 用例空转 exit 0）且 CI 未跑 admin 覆盖率门槛与 `contract` 过期检查"
+    sources:
+      - "commit:5de05632"
+      - "commit:2fa0534c"
+      - "doc:docs/architecture/governance.md#L56"
+      - "doc:docs/architecture/governance.md#L280"
+    classification: gate_canary
+    non_property_reason: "测试运行器配置门禁防空转，由 `verify-gates.sh` §11 演练守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-257
+    batch: T11
+    module: gates_contract
+    summary: "CI `gates-canary` 在 YAML 中另写注入逻辑，11 道门禁只验证了 1 道（统一调用 `scripts/verify-gates.sh`）"
+    sources:
+      - "commit:c484d55c"
+      - "doc:docs/architecture/governance.md#L105"
+    classification: gate_canary
+    non_property_reason: "CI 与本地自检脚本口径漂移，由 `gate-wiring` 测试与 `verify-gates.sh` 守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-258
+    batch: T11
+    module: gates_contract
+    summary: "三项 CI 失败：admin 时间用例在 UTC runner 偏移（钉 `TZ: Asia/Shanghai`）、`outbox` 测试 `BackoffMS=1` 竞态（加 `waitClaimable`）、`swag --parseDependency` 未先 `go mod download` 偶发 `cannot find all dependencies, <nil>`"
+    sources:
+      - "commit:3a4d34e7"
+      - "commit:a7a24aff"
+      - "doc:docs/architecture/governance.md#L71-L72"
+    classification: gate_canary
+    non_property_reason: "CI runner 环境时区、依赖下载顺序与 1ms 退避测试时机，属流水线与测试确定性配置。"
+    test_ref: null
+    status: pending
+  - id: BUG-259
+    batch: T11
+    module: gates_contract
+    summary: "2026-10-31 门禁自检事故：`verify-gates.sh` §11 覆盖率注入 0 覆盖文件假设因分母增大失效（99.2%→98.08%>95%）；且 `gates-canary` 仅靠 PR 标题 `[canary]` 触发致改门禁被静默跳过"
+    sources:
+      - "commit:087d24c5"
+      - "commit:d0074229"
+      - "commit:4600cce9"
+      - "pr:#57"
+      - "doc:docs/architecture/governance.md#L100"
+      - "doc:docs/architecture/governance.md#L106"
+    classification: gate_canary
+    non_property_reason: "门禁自检自身注入方法与 CI 触发路径配置，由 `verify-gates.sh` §11（抬阈值到 100）与 `ci.yml` paths 触发守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-260
+    batch: T11
+    module: gates_contract
+    summary: "首屏面板改 `aspect-ratio` 后设计门禁解析 `clamp` 算得 `NaN >= 300`；跨端 framing 测试跨 app import 拖红 CI"
+    sources:
+      - "commit:7740e10b"
+      - "commit:28beb78f"
+    classification: deterministic_regression
+    non_property_reason: "测试夹具过时与跨 app 导入边界修复，无随机输入域。"
+    test_ref: null
+    status: pending
+  - id: BUG-261
+    batch: T11
+    module: gates_contract
+    summary: "跨端装饰参数门禁正则不识别负号，负值 `min`/`max` 被静默跳过误报 `missing-value`"
+    sources:
+      - "commit:b11b353f"
+    classification: gate_canary
+    non_property_reason: "门禁脚本自身正则缺陷（旧脚本后于 `2aec6836` 退役为生成器 `--check`），由 §14 负向演练守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-262
+    batch: T11
+    module: gates_contract
+    summary: "CI `frontend_admin` job（及漏掉的 `test` job）因跨包 import 读者站纯函数未安装读者站依赖而失败"
+    sources:
+      - "commit:094ec8af"
+      - "commit:f302ae55"
+      - "pr:#174"
+      - "pr:#175"
+    classification: gate_canary
+    non_property_reason: "CI workflow 依赖安装步骤遗漏（阶段③待根治隐性跨包依赖）。"
+    test_ref: null
+    status: pending
+  - id: BUG-263
+    batch: T11
+    module: gates_contract
+    summary: "测试结构体 ID 字段使用裸 `uint64`（`chat_image_verifier_test` 等），本地未跑 `archcheck --skip-tests=false` 导致 CI R12 红灯"
+    sources:
+      - "commit:94aea6d0"
+      - "commit:0ddbe73c"
+      - "pr:#227"
+    classification: gate_canary
+    non_property_reason: "静态 AST ID 类型规则（R12），由两遍 `archcheck` 守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-264
+    batch: T11
+    module: gates_contract
+    summary: "全量扫描 `engine.Routes()` 发现 18 条后台接口从未有行为鉴权探针、2 条被误分类（`/articles/category` 属 `authGroup`）"
+    sources:
+      - "commit:d9fb2820"
+    classification: gate_canary
+    non_property_reason: "路由表鉴权覆盖完整性守卫，由 `admin_gate_scan_test.go` + 自带 canary（verify-gates §8）拦截。"
+    test_ref: null
+    status: pending
+  - id: BUG-265
+    batch: T11
+    module: gates_contract
+    summary: "`swag` v2 注解含 `map[string]any` 时静默跳过整份 `swagger.json` 写入且 exit 0；`git diff --exit-code` 误判假绿/假红；另修 `Makefile` 后处理把 `SILENT_SKIP` 掩盖成 `COMMAND_FAILED`（及 `--v3.1` 退回 2.0、`$ref+enum` 收窄失效）"
+    sources:
+      - "commit:bb55aaa9"
+      - "commit:9fd96f3f"
+      - "commit:1da6ed82"
+      - "doc:GLOSSARY.md#L68"
+      - "doc:GLOSSARY.md#L250-L254"
+      - "doc:docs/architecture/contracts.md#L20-L50"
+    classification: gate_canary
+    non_property_reason: "契约生成器静默跳过与判定逻辑缺陷，由 `scripts/test-contract-freshness.mjs` 8 条行为用例与 `verify-gates.sh` §5 守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-266
+    batch: T11
+    module: gates_contract
+    summary: "门禁清单收敛并将清单外 `deco-parameters`（§14）显式登记 `notGates: [14]`，防止未登记演练静默绕过 `--check-coverage`"
+    sources:
+      - "commit:33291674"
+      - "commit:a09b6b3a"
+    classification: gate_canary
+    non_property_reason: "门禁清单与自检节号双向覆盖校验，由 `run.mjs --check-coverage` 与 `test-gate-runner.mjs` 守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-267
+    batch: T11
+    module: gates_contract
+    summary: "`#302` 合并后 main 连续三次红门禁（本地口径比 CI 少一步）：漏抬高 `scripts/contract-structures.json` `minimumEntries` 致 `ENTRY_COUNT_DROPPED` 退化为 `STALE`、测试裸 `uint64`（R12）、手改 `site_default_settings.yaml` EOF 多留换行"
+    sources:
+      - "commit:da78dc14"
+      - "pr:#315"
+      - "doc:AGENTS.md#L27-L30"
+    classification: gate_canary
+    non_property_reason: "三项均为 CI 静态门禁基线/AST/生成物逐字一致性违规，由 `contract-freshness`、`archcheck`、`generate-deco-parameters --check` 守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-268
+    batch: T11
+    module: gates_contract
+    summary: "`schema.sql` 新表间漏空行致两条 DDL 语句被拼成一条；同源副本门禁失败文案与 `verify-gates.sh` 演练预期漂移；注释 `#344`/`#357` 误触裸色值门禁"
+    sources:
+      - "commit:74568987"
+      - "pr:#358"
+    classification: gate_canary
+    non_property_reason: "DDL 解析分隔符与门禁文案/正则契约，由迁移测试与 `verify-gates.sh` 守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-269
+    batch: T11
+    module: gates_contract
+    summary: "`scripts/content-filter` 37 条 `node --test` 用例未接入 CI 与 `check.sh`，PR 全绿但测试从未执行"
+    sources:
+      - "commit:99a7c29d"
+      - "pr:#445"
+    classification: gate_canary
+    non_property_reason: "测试未接入 CI/本地门禁（假绿），由 `ci.yml` / `check.sh` 接线检查守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-270
+    batch: T11
+    module: gates_contract
+    summary: "前端同源图片上传模块门禁失败标题与 `verify-gates.sh` §13 演练断言漂移"
+    sources:
+      - "commit:1c2aebf8"
+      - "pr:#518"
+    classification: gate_canary
+    non_property_reason: "门禁失败标题字符串与 canary 断言一致性，由 `verify-gates.sh` §13 守卫。"
+    test_ref: null
+    status: pending
+  - id: BUG-271
+    batch: T11
+    module: gates_contract
+    summary: "`robots.txt` 未显式放行 `sitemap` 及 ADR 引用与灰带口径不一致"
+    sources:
+      - "commit:e509edad"
+    classification: deterministic_regression
+    non_property_reason: "静态 `robots.txt` 规则行与文档口径，固定 SEO 文本断言即可覆盖。"
+    test_ref: null
+    status: pending
+  - id: BUG-272
+    batch: T11
+    module: gates_contract
+    summary: "`frontend_admin/.gitignore` 裸写 `logs` 匹配任意层级同名目录，静默忽略 `app/pages/logs/`（CI/他人机器 404）并让 ESLint v9 跳过这两个页面（改为 `/logs`）"
+    sources:
+      - "doc:docs/architecture/governance.md#L459"
+    classification: gate_canary
+    non_property_reason: "`.gitignore` 路径锚定规则缺陷（同时静默关闭 git 追踪与 ESLint），由仓库静态配置断言校验 `frontend_admin/.gitignore` 使用 `/logs`。"
+    test_ref: null
+    status: pending
+  - id: BUG-273
+    batch: T11
+    module: gates_contract
+    summary: "本地门禁历史假绿坑集合：`go vet ./...` 跳过 `//go:build integration`（曾漏 90 处编译错）、子 shell 吞掉非末尾命令退出码、`verify-gates.sh` 不能用 `git checkout --` 冲掉工作区改动"
+    sources:
+      - "doc:docs/architecture/governance.md#L65-L75"
+    classification: gate_canary
+    non_property_reason: "Shell 门禁脚本执行语义缺陷，由 `scripts/gates/test-gate-runner.mjs` 与 `verify-gates.sh` 守卫。"
+    test_ref: null
+    status: pending

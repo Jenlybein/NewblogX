@@ -49,6 +49,7 @@
     "@vitest/coverage-v8": "^4.1.12",
     "@vue/test-utils": "^2.5.1",
     "eslint": "^9.39.5",
+    "fast-check": "^4.11.0",
     "happy-dom": "^21.0.4",
     "openapi-typescript": "^7.13.0",
     "typescript": "^5.9.3",

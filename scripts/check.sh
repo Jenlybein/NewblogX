@@ -29,6 +29,8 @@
 #
 # 环境变量（默认值就是推荐值，只在需要时覆盖）：
 #   BLOGX_FAST=1              跳过 -race。快约 12 秒，但不做数据竞争检测；提交前别用。
+#   BLOGX_RACE_SCOPE=ci       与 CI 保持同一拆分：全量 189 包无 race + scripts/ci-race-packages.txt 带 -race（默认 all 全量带 -race）。
+#   BLOGX_PARALLEL=1          并行执行 frontend 与 frontend_admin 检查（输出按端缓冲；内存充足时提速 ~35-45%）。
 #   BLOGX_NO_CACHE=1          不复用 Go 测试缓存，强制全量真跑（CI 用这个语义）。
 #   BLOGX_SKIP_INTEGRATION=1  只跑单元测试，不跑 golden 与容器契约。
 #   BLOGX_MYSQL_ADDR=h:p      复用已有 MySQL 实例，省掉每次起临时容器（约 10 秒）。
@@ -73,13 +75,14 @@ FAILED=0
 run() {
   local name="$1"
   shift
+  local t0=$SECONDS
   echo ""
   echo "──── $name ────"
   if "$@"; then
-    echo "✓ $name"
+    echo "✓ $name ($((SECONDS - t0))s)"
     return 0
   fi
-  echo "✗ $name"
+  echo "✗ $name ($((SECONDS - t0))s)"
   FAILED=1
   return 1
 }
@@ -90,23 +93,29 @@ run() {
 run_prepare() {
   local name="$1"
   shift
+  local t0=$SECONDS
+  local safe_name
+  safe_name="$(printf '%s' "$name" | tr -cs 'A-Za-z0-9_-' '_')"
+  local logf="/tmp/nuxt-prepare-$$-${safe_name}.log"
   echo ""
   echo "──── $name ────"
   local attempt
   for attempt in 1 2 3; do
-    if "$@" >/tmp/nuxt-prepare.log 2>&1; then
-      echo "✓ $name"
+    if "$@" >"$logf" 2>&1; then
+      rm -f "$logf"
+      echo "✓ $name ($((SECONDS - t0))s)"
       return 0
     fi
-    if grep -q "EPERM" /tmp/nuxt-prepare.log; then
+    if grep -q "EPERM" "$logf"; then
       echo "  (第 $attempt 次遇到文件占用，重试)"
       sleep 1
       continue
     fi
     break
   done
-  echo "✗ $name"
-  tail -15 /tmp/nuxt-prepare.log
+  echo "✗ $name ($((SECONDS - t0))s)"
+  tail -15 "$logf"
+  rm -f "$logf"
   FAILED=1
   return 1
 }
@@ -228,9 +237,29 @@ run_integration() {
   fi
 
   local logf="/tmp/blogx-it-$$.log"
+  local t0=$SECONDS
   local ok=0
-  # shellcheck disable=SC2086
-  if go test $race -tags integration $count_flag -timeout 25m $parallel ./... >"$logf" 2>&1; then ok=1; fi
+  local race_scope="${BLOGX_RACE_SCOPE:-all}"
+  if [ "${BLOGX_FAST:-0}" != "1" ] && [ "$race_scope" = "ci" ]; then
+    local race_list="$ROOT/scripts/ci-race-packages.txt"
+    echo "  BLOGX_RACE_SCOPE=ci：全量包无 race + scripts/ci-race-packages.txt 并发包带 -race"
+    mapfile -t race_pkgs < <(grep -vE '^\s*(#|$)' "$race_list" | tr -d '\r')
+    if [ "${#race_pkgs[@]}" -eq 0 ]; then
+      echo "✗ $name：$race_list 为空"
+      [ -n "$started" ] && docker rm -f "$started" >/dev/null 2>&1
+      FAILED=1
+      return 1
+    fi
+    # shellcheck disable=SC2086
+    if go test -tags integration $count_flag -timeout 25m $parallel ./... >"$logf" 2>&1 \
+        && go list "${race_pkgs[@]}" >/dev/null 2>>"$logf" \
+        && go test -race -tags integration $count_flag -timeout 25m $parallel "${race_pkgs[@]}" >>"$logf" 2>&1; then
+      ok=1
+    fi
+  else
+    # shellcheck disable=SC2086
+    if go test $race -tags integration $count_flag -timeout 25m $parallel ./... >"$logf" 2>&1; then ok=1; fi
+  fi
   [ -n "$started" ] && docker rm -f "$started" >/dev/null 2>&1
 
   if [ "$ok" = 1 ]; then
@@ -242,10 +271,10 @@ run_integration() {
       echo "  要全部真跑：BLOGX_NO_CACHE=1"
     fi
     rm -f "$logf"
-    echo "✓ $name"
+    echo "✓ $name ($((SECONDS - t0))s)"
     return 0
   fi
-  echo "✗ $name"
+  echo "✗ $name ($((SECONDS - t0))s)"
   # 失败时把关键行打出来，别让人去猜 /tmp 里翻。
   grep -E "^(FAIL|---|panic:)|_test\.go:[0-9]+:|WARNING: DATA RACE" "$logf" | head -30
   rm -f "$logf"
@@ -302,26 +331,29 @@ fi
 # 后者把结论绑在"工作区干净"上，改完还没提交时会一直红，人会习惯性忽略它。
 run_contract_types() {
   local app="$1"
-  local logf="/tmp/openapi-types-$app.log"
-  local tmpf="/tmp/openapi-types-$app.d.ts"
+  local t0=$SECONDS
+  local logf="/tmp/openapi-types-$$-$app.log"
+  local tmpf="/tmp/openapi-types-$$-$app.d.ts"
   echo ""
   echo "──── $app: 契约类型未过期 ────"
   if ! ( cd "$ROOT/$app" && corepack pnpm exec openapi-typescript \
         ../backend/docs/swagger.json -o "$tmpf" ) >"$logf" 2>&1; then
-    echo "✗ $app: 生成契约类型失败"
+    echo "✗ $app: 生成契约类型失败 ($((SECONDS - t0))s)"
     tail -15 "$logf"
+    rm -f "$logf" "$tmpf"
     FAILED=1
     return 1
   fi
   if ! diff -q "$tmpf" "$ROOT/$app/app/types/openapi.d.ts" >/dev/null 2>&1; then
-    echo "✗ $app: app/types/openapi.d.ts 与 backend/docs/swagger.json 不一致"
+    echo "✗ $app: app/types/openapi.d.ts 与 backend/docs/swagger.json 不一致 ($((SECONDS - t0))s)"
     echo "  差异（重新生成 vs 已提交）如下，确认无误后重新生成并提交："
     diff -u "$ROOT/$app/app/types/openapi.d.ts" "$tmpf" | head -20 | sed 's/^/  /'
+    rm -f "$logf" "$tmpf"
     FAILED=1
     return 1
   fi
   rm -f "$logf" "$tmpf"
-  echo "✓ $app: 契约类型未过期"
+  echo "✓ $app: 契约类型未过期 ($((SECONDS - t0))s)"
 }
 
 if [ "$TARGET" = "all" ] || [ "$TARGET" = "backend" ]; then
@@ -334,52 +366,65 @@ if [ "$TARGET" = "all" ] || [ "$TARGET" = "backend" ]; then
     node "$ROOT/scripts/gates/run.mjs" --group contract
 fi
 
+run_frontend_app() {
+  local app="$1"
+  (
+    cd "$ROOT/$app"
+    # .nuxt 是生成产物，typecheck / lint 都依赖它先存在
+    run_prepare "$app: nuxt prepare" corepack pnpm exec nuxt prepare
+    # 模板里的自定义组件能不能解析到（见 #200 教训）
+    run "$app: 组件解析"       corepack pnpm check:components
+    # 设计 token 漂移门禁（baseline = 0）
+    run "$app: token 漂移"     corepack pnpm check:tokens
+    run "$app: lint"         corepack pnpm lint
+    run "$app: typecheck"    corepack pnpm typecheck
+    # 只跑一遍 test:coverage（vitest run --coverage 是 vitest run 的严格超集），
+    # 消除原先先跑 `pnpm test` 再跑 `pnpm test:coverage` 的重复执行（本地省 ~75-90s），
+    # 与 CI frontend-test job 保持完全一致口径。
+    run "$app: test + coverage 门槛" corepack pnpm test:coverage
+    exit "$FAILED"
+  )
+}
+
 if [ "$TARGET" = "all" ] || [ "$TARGET" = "frontend" ]; then
-  for app in frontend frontend_admin; do
-    run_contract_types "$app"
-  done
-  # 仓库级判据（两端 tokens.css 逐字节同源 = ADR-0011 约束 14 / #22；
-  # 两端 imageShaping 定形工具与裁剪窗四份组件逐字节同源 = #200 / #225）。
-  # 命令登记在门禁清单里，CI 的 frontend-lint job 与门禁自检读同一份。
+  # 仓库级判据（两端 tokens.css / 同源副本），与 CI frontend-lint 共用 runner。
   run "仓库级门禁（两端 token / 同源副本）" \
     node "$ROOT/scripts/gates/run.mjs" --group frontend
-  for app in frontend frontend_admin; do
+
+  if [ "${BLOGX_PARALLEL:-0}" = "1" ]; then
+    echo "  BLOGX_PARALLEL=1：并行执行 frontend 与 frontend_admin（输出按端缓冲）"
+    log_web="/tmp/blogx-fe-$$-frontend.log"
+    log_adm="/tmp/blogx-fe-$$-frontend_admin.log"
     (
-      cd "$app"
-      # .nuxt 是生成产物，typecheck / lint 都依赖它先存在
-      run_prepare "$app: nuxt prepare" corepack pnpm exec nuxt prepare
-      # 模板里的自定义组件能不能解析到。
-      #
-      # 这类缺陷 lint / vue-tsc / vitest 全都看不见：`<AiProviderList />` 在
-      # components/settings/ 下实际注册成 `SettingsAiProviderList`，编译不报错、
-      # 类型不报错，只在运行时 resolveComponent 失败 —— 整块 UI 静默不渲染。
-      # 线上「AI 模型配置」含「添加配置」按钮凭空消失就是这个原因。
-      run "$app: 组件解析"       corepack pnpm check:components
-      # 颜色只有一个来源：app/** 不许出现裸 hex / rgba，只消费 tokens.css 的语义层。
-      # baseline 由 #13 清空为 0，之后新增裸色值即失败。
-      # CI 的 frontend-lint job 跑同一条命令，避免"本地一份、CI 一份"的口径漂移。
-      run "$app: token 漂移"     corepack pnpm check:tokens
-      run "$app: lint"         corepack pnpm lint
-      run "$app: typecheck"    corepack pnpm typecheck
-      run "$app: test"         corepack pnpm test
+      FAILED=0
+      run_contract_types frontend
+      run_frontend_app frontend || FAILED=1
       exit "$FAILED"
-    ) || FAILED=1
-  done
-  # 覆盖率门槛两端都要跑。
-  #
-  # 曾经只跑读者站，注释写着"管理后台暂无测试"—— 那等于 `frontend_admin: test`
-  # 那一项是空转的（vitest 输出 No test files found 并 exit 0），门禁给了
-  # 一个它并没有提供的保障。现在 admin 有了第一批用例，就按同样的口径卡住。
-  #
-  # 注意两端统计范围不同：读者站覆盖 app/ 全量，admin 只覆盖 app/utils/**
-  # （纯逻辑层）。含义是"已测过的不许退化"，而不是拿虚高数字粉饰整站。
-  for app in frontend frontend_admin; do
+    ) >"$log_web" 2>&1 &
+    pid_web=$!
     (
-      cd "$app"
-      run "$app: coverage 门槛" corepack pnpm test:coverage
+      FAILED=0
+      run_contract_types frontend_admin
+      run_frontend_app frontend_admin || FAILED=1
       exit "$FAILED"
-    ) || FAILED=1
-  done
+    ) >"$log_adm" 2>&1 &
+    pid_adm=$!
+    rc_web=0; rc_adm=0
+    wait "$pid_web" || rc_web=$?
+    wait "$pid_adm" || rc_adm=$?
+    cat "$log_web"; rm -f "$log_web"
+    cat "$log_adm"; rm -f "$log_adm"
+    if [ "$rc_web" -ne 0 ] || [ "$rc_adm" -ne 0 ]; then
+      FAILED=1
+    fi
+  else
+    for app in frontend frontend_admin; do
+      run_contract_types "$app"
+    done
+    for app in frontend frontend_admin; do
+      run_frontend_app "$app" || FAILED=1
+    done
+  fi
 fi
 
 if [ "$TARGET" = "all" ] || [ "$TARGET" = "gates" ]; then
@@ -407,6 +452,8 @@ if [ "$TARGET" = "all" ] || [ "$TARGET" = "gates" ]; then
   run "词表脚本单测（content-filter）" bash -c "cd '$ROOT/scripts/content-filter' && node --test"
   # 部署配置的源码级断言（nginx gzip 覆盖 JSON 等）。同一处置：不进 gates.json。
   run "部署配置断言（deploy-config）" bash -c "cd '$ROOT/scripts/deploy-config' && node --test"
+  # CI 分片器与 workflow 契约单测（含 20 项必过检查名守卫）。同一处置：不进 gates.json。
+  run "CI 分片与 workflow 契约单测（scripts/ci）" bash -c "cd '$ROOT/scripts/ci' && node --test"
   run "门禁自检（证明门禁会红）" bash scripts/verify-gates.sh
 fi
 

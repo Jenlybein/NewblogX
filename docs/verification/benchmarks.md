@@ -124,11 +124,11 @@
 | `backend (integration race 2/2)` | 3 | 38.0s | 1 / 1 / 1 | `mysql` (1), **`elasticsearch` (1)**, `clickhouse` (1) |
 | **合计（竞态）** | **18** | **极差 0.2s** | **13 / 4 / 1** | ES 仅 1/2 片、CH 2 片各 1 个（零冲突） |
 
-### 1.5 优化后实测结果（待 PR #581 推送与 `main` 预热后回填）
+### 1.5 优化后实测结果（PR #581 真实 GitHub Actions Runs，合入后补测 `main` 预热）
 
 > 采集命令：
 > ```bash
-> gh run view <run-id> --repo Jenlybein/NewblogX --json databaseId,startedAt,updatedAt,conclusion,headSha,jobs
+> gh run view 47846829438 --repo Jenlybein/NewblogX --json databaseId,startedAt,updatedAt,conclusion,headSha,jobs
 > gh api repos/Jenlybein/NewblogX/actions/cache/usage
 > gh cache list --repo Jenlybein/NewblogX --ref main --limit 20
 > ```
@@ -136,9 +136,15 @@
 | 场景 | Run ID | Commit SHA | 总墙钟时间 | 最慢 Job（耗时） | `gates canary` | `frontend (lint)` | 对比基线均值（293s） |
 | --- | --- | --- | ---: | --- | ---: | ---: | --- |
 | 优化前均值（3 次历史 PR） | `47545048039` / `47208084819` / `46851399828` | — | **293s（254–367s）** | `race 2/2` 356s / `int 5/6` 244s | 11–264s | 76–103s | 1.00×（基线） |
-| PR #581 首次推送（冷缓存 + 新分片/并行容器） | _TBD（推送后回填）_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
-| PR #581 二次推送（同 PR 热缓存） | _TBD（推送后回填）_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
+| PR #581 阶段②首绿（冷缓存 + 新分片/并行容器 + 含全量 canary） | [`47789328338`](https://github.com/Jenlybein/NewblogX/actions/runs/47789328338) | `69e4bc6d` | **311s（5m 11s）** *(非 canary 263s)* | `gates canary` 300s / `int 6/6` 252s | **300s（真跑）** | 105s | 1.18× 对比历史 canary `367s`（冷缓存） |
+| **PR #581 阶段①②终验（热缓存 + LPT 分片 + 并行按需容器，21/21 全绿）** | [`47846829438`](https://github.com/Jenlybein/NewblogX/actions/runs/47846829438) | `26565436` | **164s（2m 44s）** *(非 canary 最慢 job 111s = 1m 51s，墙钟 +121s)* | `gates canary` **153s** / 非 canary：`frontend (test)` **111s**、`race 2/2` **89s** | **153s（真跑，比基线 264s 降 42%）** | **75s** | **1.79× 提速**（对比 canary 基线 `367s` **2.24× 提速**；非 canary 对比 `254s` **2.10× 提速**） |
 | `main` 合入触发 `cache-warm.yml` 后首个新 PR（热缓存） | _TBD（合入后回填）_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
+
+> **`47846829438`（`26565436`，21/21 全绿）关键分项实测**：
+> - 后端单测编译 `backend (build / vet / test)`：**36s**（优化前均值 151.7s，**4.2× 提速**）；`backend (contract up-to-date)`：**28s**（均值 56.0s，**2.0×**）；`backend (archcheck)`：**31s**（含 `skills-format` + `verification --tla --strict-bugs` 9 份 TLC 全量检验！）。
+> - 后端 6 个集成片：**49s–74s**（`1/6` 49s、`6/6` 55s、`5/6` 58s、`2/6` 63s、`4/6` 65s、`3/6` 含 ES 74s，对比优化前 157–304s）；2 个竞态片：`race 1/2` **53s**、`race 2/2`（含 ES）**89s**（对比优化前 200–356s）。
+> - 随着后端热缓存压进 49–89s，非 canary 关键路径已按 §1.1 预测正式转移至 **`frontend (test)` 111s（1m 51s）**（`frontend_admin (test)` 70s）。
+> - 采集时仓库缓存快照（`main` 尚未合入预热）：`active_caches_count: 65`、`active_caches_size_in_bytes: 12,853,209,542`（合入 `main` 后由 `cache-warm.yml` 接管全量单份缓存）。
 
 ---
 

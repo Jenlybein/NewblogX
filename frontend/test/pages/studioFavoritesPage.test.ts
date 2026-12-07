@@ -29,56 +29,13 @@ const favoriteService = vi.hoisted(() => ({
   updateFavoriteFolder: vi.fn(),
 }));
 
-vi.mock("naive-ui", async () => {
-  const { defineComponent, h } = await import("vue");
-
-  return {
-    NButton: defineComponent({
-      name: "NButton",
-      props: {
-        disabled: { type: Boolean, default: false },
-        quaternary: { type: Boolean, default: false },
-        tertiary: { type: Boolean, default: false },
-        loading: { type: Boolean, default: false },
-        type: { type: String, default: undefined },
-        size: { type: String, default: undefined },
-      },
-      setup(props, { slots }) {
-        return () => h("button", { disabled: props.disabled || undefined }, slots.default?.());
-      },
-    }),
-    // NInput 必须真的双向：新建收藏夹的用例要输入名称后断言提交值。
-    NInput: defineComponent({
-      name: "NInput",
-      props: { value: { type: String, default: "" }, placeholder: { type: String, default: "" } },
-      emits: ["update:value"],
-      setup(props, { emit }) {
-        return () =>
-          h("input", {
-            value: props.value,
-            placeholder: props.placeholder,
-            onInput: (event: Event) => emit("update:value", (event.target as HTMLInputElement).value),
-          });
-      },
-    }),
-    // NModal 用 v-show 语义：内容始终在树里，用 data-show 表达开关状态。
-    NModal: defineComponent({
-      name: "NModal",
-      props: { show: { type: Boolean, default: false } },
-      setup(props, { slots }) {
-        return () =>
-          h("div", { "data-show": String(props.show) }, [slots.header?.(), slots.default?.(), slots.footer?.()]);
-      },
-    }),
-    NSkeleton: defineComponent({
-      name: "NSkeleton",
-      setup() {
-        return () => h("div", { class: "n-skeleton" });
-      },
-    }),
-    useMessage: () => message,
-  };
-});
+vi.mock("naive-ui", async () =>
+  (await import("../helpers/naiveStubs")).createNaiveStubs({
+    message,
+    modalMode: "show",
+    inputTag: "input",
+  }),
+);
 
 vi.mock("~/services/favorite", () => favoriteService);
 

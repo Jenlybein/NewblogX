@@ -72,6 +72,15 @@ func (r *ArticleRepo) Find(_ context.Context, id domain.ArticleID) (*domain.Arti
 	return cloneArticle(a), nil
 }
 
+// FindForUpdate 内存替身中委托给 Find，同时单独记录调用计数与故障注入点。
+func (r *ArticleRepo) FindForUpdate(ctx context.Context, id domain.ArticleID) (*domain.Article, error) {
+	r.count.inc("FindForUpdate")
+	if err := r.fault.take("FindForUpdate"); err != nil {
+		return nil, err
+	}
+	return r.Find(ctx, id)
+}
+
 // FindIncludingDeleted 按 ID 读取，**包含软删行**。
 //
 // 后台运营位列表走 LEFT JOIN 读关系行所指文章的状态与标题，软删的文章仍要
@@ -226,7 +235,7 @@ func (r *ArticleRepo) IDs() []domain.ArticleID {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := append([]domain.ArticleID(nil), r.seq...)
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	sort.Slice(out, func(i, j int) bool { return out[i].Uint64() < out[j].Uint64() })
 	return out
 }
 

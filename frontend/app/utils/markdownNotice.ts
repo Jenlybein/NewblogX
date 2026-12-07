@@ -27,6 +27,10 @@ function isNoticeTone(value: string): value is NoticeTone {
 
  /** 把正文切分成普通 markdown 段与提示块段。 */
 export function splitNoticeSegments(source: string): NoticeSegment[] {
+  if (!source.includes(":::") && !source.includes("\r")) {
+    return source.trim() ? [{ type: "markdown", source }] : [];
+  }
+
   const lines = source.split(/\r?\n/u);
   const segments: NoticeSegment[] = [];
   let markdownBuffer: string[] = [];

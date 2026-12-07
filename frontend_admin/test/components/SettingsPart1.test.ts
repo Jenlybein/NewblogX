@@ -1,13 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   computed as vueComputed,
-  createApp,
   h,
   nextTick,
   onMounted as vueOnMounted,
   ref as vueRef,
-  type Component,
 } from 'vue'
+import { createRuntimeSettingHarness } from '../helpers/naiveStubs'
 import {
   createMemoryRuntimeConfigTransport,
   defaultCaptchaFixture,
@@ -16,7 +15,6 @@ import {
   defaultOAuthFixture,
   defaultSiteFixture,
   defaultSmsFixture,
-  type MemoryRuntimeConfigStore,
 } from '../helpers/memoryRuntimeConfigTransport'
 import type { CaptchaRuntimeConfig, StorageRuntimeConfig } from '~/types/api'
 
@@ -31,261 +29,24 @@ vi.mock('~/services/admin', () => ({
 
 vi.mock('naive-ui', async () => {
   const { defineComponent: dc, h: vh } = await import('vue')
-
-  const passthrough = (name: string) =>
-    dc({
-      name,
-      inheritAttrs: false,
-      setup(_, { slots, attrs }) {
-        return () => vh('div', { ...attrs, 'data-stub': name }, slots.default ? slots.default() : [])
-      },
-    })
-
-  const cardStub = dc({
-    name: 'NCard',
-    inheritAttrs: false,
-    props: { title: { type: String, default: '' } },
-    setup(props, { slots, attrs }) {
-      return () =>
-        vh('section', { ...attrs, 'data-stub': 'NCard', 'data-card-title': props.title }, [
-          vh('header', { 'data-card-slot': 'header' }, [
-            slots.header ? slots.header() : props.title ? vh('span', props.title) : null,
-            slots['header-extra']
-              ? vh('div', { 'data-card-slot': 'header-extra' }, slots['header-extra']())
-              : null,
-          ]),
-          vh('div', { 'data-card-slot': 'body' }, slots.default ? slots.default() : []),
-        ])
+  const { createSettingsNaiveStubs } = await import('../helpers/naiveStubs')
+  return createSettingsNaiveStubs({
+    messageMock,
+    overrides: {
+      NPopover: dc({
+        name: 'NPopover',
+        inheritAttrs: false,
+        props: { show: { type: Boolean, default: false } },
+        setup(props, { slots, attrs }) {
+          return () =>
+            vh('span', { ...attrs, 'data-stub': 'NPopover', 'data-open': String(props.show) }, [
+              slots.trigger?.() ?? null,
+              props.show ? vh('div', { 'data-popover-content': 'true' }, slots.default?.()) : null,
+            ])
+        },
+      }),
     },
   })
-
-  const popoverStub = dc({
-    name: 'NPopover',
-    inheritAttrs: false,
-    props: { show: { type: Boolean, default: false } },
-    setup(props, { slots, attrs }) {
-      return () =>
-        vh('span', { ...attrs, 'data-stub': 'NPopover', 'data-open': String(props.show) }, [
-          slots.trigger ? slots.trigger() : null,
-          props.show ? vh('div', { 'data-popover-content': 'true' }, slots.default?.()) : null,
-        ])
-    },
-  })
-
-  const formItemStub = dc({
-    name: 'NFormItem',
-    inheritAttrs: false,
-    props: { label: { type: String, default: '' }, feedback: { type: String, default: '' } },
-    setup(props, { slots, attrs }) {
-      return () =>
-        vh('div', { ...attrs, 'data-stub': 'NFormItem', 'data-label': props.label }, [
-          slots.label ? vh('div', { 'data-role': 'form-item-label' }, slots.label()) : vh('span', { 'data-role': 'form-item-label' }, props.label),
-          slots.default ? slots.default() : null,
-          slots.feedback ? vh('div', { 'data-role': 'form-item-feedback' }, slots.feedback()) : props.feedback ? vh('div', { 'data-role': 'form-item-feedback' }, props.feedback) : null,
-        ])
-    },
-  })
-
-  const buttonStub = dc({
-    name: 'NButton',
-    inheritAttrs: false,
-    props: {
-      loading: { type: Boolean, default: false },
-      disabled: { type: Boolean, default: false },
-      type: { type: String, default: 'default' },
-    },
-    setup(props, { slots, attrs }) {
-      return () =>
-        vh(
-          'button',
-          {
-            type: 'button',
-            disabled: props.disabled,
-            ...attrs,
-            'data-stub': 'NButton',
-            'data-type': props.type,
-          },
-          slots.default ? slots.default() : [],
-        )
-    },
-  })
-
-  const switchStub = dc({
-    name: 'NSwitch',
-    inheritAttrs: false,
-    props: {
-      value: { type: Boolean, default: false },
-      disabled: { type: Boolean, default: false },
-    },
-    emits: ['update:value'],
-    setup(props, { emit, attrs }) {
-      return () =>
-        vh('input', {
-          ...attrs,
-          type: 'checkbox',
-          checked: props.value,
-          disabled: props.disabled,
-          'data-stub': 'NSwitch',
-          onChange: (event: Event) => {
-            emit('update:value', (event.target as HTMLInputElement).checked)
-          },
-        })
-    },
-  })
-
-  const inputStub = dc({
-    name: 'NInput',
-    inheritAttrs: false,
-    props: {
-      value: { type: String, default: '' },
-      disabled: { type: Boolean, default: false },
-    },
-    emits: ['update:value'],
-    setup(props, { emit, attrs }) {
-      return () =>
-        vh(attrs.type === 'textarea' ? 'textarea' : 'input', {
-          ...attrs,
-          value: props.value ?? '',
-          disabled: props.disabled,
-          'data-stub': 'NInput',
-          onInput: (event: Event) => {
-            emit('update:value', (event.target as HTMLInputElement | HTMLTextAreaElement).value)
-          },
-        })
-    },
-  })
-
-  const inputNumberStub = dc({
-    name: 'NInputNumber',
-    inheritAttrs: false,
-    props: {
-      value: { type: Number, default: 0 },
-      disabled: { type: Boolean, default: false },
-    },
-    emits: ['update:value'],
-    setup(props, { emit, slots, attrs }) {
-      return () =>
-        vh('div', { 'data-stub': 'NInputNumberWrap' }, [
-          vh('input', {
-            ...attrs,
-            type: 'number',
-            value: props.value ?? 0,
-            disabled: props.disabled,
-            'data-stub': 'NInputNumber',
-            onInput: (event: Event) => {
-              emit('update:value', Number((event.target as HTMLInputElement).value))
-            },
-          }),
-          slots.suffix ? vh('span', { 'data-role': 'input-number-suffix' }, slots.suffix()) : null,
-        ])
-    },
-  })
-
-  const selectStub = dc({
-    name: 'NSelect',
-    inheritAttrs: false,
-    props: {
-      value: { type: String, default: '' },
-      options: { type: Array, default: () => [] },
-      disabled: { type: Boolean, default: false },
-    },
-    emits: ['update:value'],
-    setup(props, { emit, attrs }) {
-      return () =>
-        vh(
-          'select',
-          {
-            ...attrs,
-            value: props.value,
-            disabled: props.disabled,
-            'data-stub': 'NSelect',
-            onChange: (event: Event) => {
-              emit('update:value', (event.target as HTMLSelectElement).value)
-            },
-          },
-          (props.options as Array<{ label: string; value: string }>).map((opt) =>
-            vh('option', { value: opt.value, selected: opt.value === props.value }, opt.label),
-          ),
-        )
-    },
-  })
-
-  const radioGroupStub = dc({
-    name: 'NRadioGroup',
-    inheritAttrs: false,
-    props: { value: { type: String, default: '' } },
-    emits: ['update:value'],
-    setup(props, { slots, emit, attrs }) {
-      return () =>
-        vh(
-          'div',
-          {
-            ...attrs,
-            'data-stub': 'NRadioGroup',
-            'data-value': props.value,
-            onClick: (event: Event) => {
-              const target = (event.target as HTMLElement).closest('[data-radio-value]') as HTMLElement | null
-              if (target?.dataset.radioValue) {
-                emit('update:value', target.dataset.radioValue)
-              }
-            },
-          },
-          slots.default ? slots.default() : [],
-        )
-    },
-  })
-
-  const radioButtonStub = dc({
-    name: 'NRadioButton',
-    inheritAttrs: false,
-    props: { value: { type: String, default: '' } },
-    setup(props, { slots, attrs }) {
-      return () =>
-        vh(
-          'button',
-          { type: 'button', ...attrs, 'data-stub': 'NRadioButton', 'data-radio-value': props.value },
-          slots.default ? slots.default() : [],
-        )
-    },
-  })
-
-  return {
-    NAlert: passthrough('NAlert'),
-    NButton: buttonStub,
-    NCard: cardStub,
-    NDataTable: passthrough('NDataTable'),
-    NDivider: passthrough('NDivider'),
-    NDynamicTags: passthrough('NDynamicTags'),
-    NForm: passthrough('NForm'),
-    NFormItem: formItemStub,
-    NInput: inputStub,
-    NInputNumber: inputNumberStub,
-    NPopover: popoverStub,
-    NRadio: radioButtonStub,
-    NRadioButton: radioButtonStub,
-    NRadioGroup: radioGroupStub,
-    NSelect: selectStub,
-    NSlider: dc({
-      name: 'NSlider',
-      inheritAttrs: false,
-      props: { value: { type: Number, default: 0 } },
-      emits: ['update:value'],
-      setup(props, { emit, attrs }) {
-        return () =>
-          vh('input', {
-            ...attrs,
-            type: 'range',
-            value: props.value ?? 0,
-            'data-stub': 'NSlider',
-            onInput: (event: Event) => emit('update:value', Number((event.target as HTMLInputElement).value)),
-          })
-      },
-    }),
-    NSpace: passthrough('NSpace'),
-    NSwitch: switchStub,
-    NTag: passthrough('NTag'),
-    useMessage: () => messageMock,
-  }
 })
 
 Object.assign(globalThis, {
@@ -307,36 +68,17 @@ const { default: SettingsStorage } = await import('~/components/settings/Setting
 const { default: SettingsLog } = await import('~/components/settings/SettingsLog.vue')
 const { default: SettingsDeco } = await import('~/components/settings/SettingsDeco.vue')
 
-const mounted: Array<{ app: ReturnType<typeof createApp>; host: HTMLElement }> = []
-
-async function mountWithStore(component: Component, store: MemoryRuntimeConfigStore) {
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const app = createApp(component)
-  app.provide(RUNTIME_CONFIG_TRANSPORT_KEY, store)
-  app.mount(host)
-  mounted.push({ app, host })
-  await vi.waitFor(() => {
-    expect(host.querySelector('[data-stub="NForm"]')).not.toBeNull()
-  })
-  return host
-}
-
-function findButton(host: HTMLElement, text: string): HTMLButtonElement {
-  const btn = [...host.querySelectorAll('button')].find((el) => el.textContent?.includes(text))
-  expect(btn, `未找到按钮「${text}」`).toBeDefined()
-  return btn!
-}
+const { mountWithStore, findButton, unmountAll } = createRuntimeSettingHarness(
+  RUNTIME_CONFIG_TRANSPORT_KEY,
+  vi.waitFor,
+)
 
 afterEach(() => {
   messageMock.success.mockReset()
   messageMock.error.mockReset()
   messageMock.warning.mockReset()
   probeMock.mockReset()
-  for (const { app, host } of mounted.splice(0)) {
-    app.unmount()
-    host.remove()
-  }
+  unmountAll()
 })
 
 describe('站点基础 / 登录 / 私信 / 第三方登录（减负重排行为）', () => {

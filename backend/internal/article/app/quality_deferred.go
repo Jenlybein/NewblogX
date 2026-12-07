@@ -46,7 +46,7 @@ func evaluateQuality(
 // 它不做任何模型调用：评分由 publishJudge 先行补算，这里只读结论。
 // 没有评分记录或端口缺失一律按"拿不到分数"报错——异步链路失败关闭。
 func (s *Service) assessDeferredQuality(
-	ctx context.Context, articleID domain.ArticleID, policy QualityGatePolicy,
+	ctx context.Context, articleID domain.ArticleID, content string, policy QualityGatePolicy,
 ) (QualityAssessment, error) {
 	if !policy.Enabled {
 		return QualityAssessment{Passed: true}, nil
@@ -60,7 +60,7 @@ func (s *Service) assessDeferredQuality(
 		return QualityAssessment{}, apperr.Wrap(apperr.CodeArticleScoreUnavailable, err)
 	}
 	fact, ok := facts[articleID]
-	if !ok {
+	if !ok || !fact.MatchesContent(content) {
 		return QualityAssessment{}, apperr.New(apperr.CodeArticleScoreUnavailable)
 	}
 	v := evaluateQuality(policy, fact.TotalScore, parseScoreDimensions(fact.DimensionsJSON), nil)
@@ -105,12 +105,12 @@ func (s *Service) demotePendingForQuality(
 ) (bool, error) {
 	var demoted bool
 	err := s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
-		a, err := r.Articles().Find(ctx, articleID)
+		a, err := r.Articles().FindForUpdate(ctx, articleID)
 		if err != nil {
 			return err
 		}
 		if a.Status() == domain.StatusExamining {
-			hasPending, err := hasPendingReviewTask(ctx, r, articleID)
+			hasPending, err := hasPendingReviewTaskForUpdate(ctx, r, articleID)
 			if err != nil {
 				return err
 			}

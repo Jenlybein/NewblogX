@@ -158,11 +158,16 @@ func AppendEvent(
 	if maxLen > 0 {
 		args.MaxLenApprox = maxLen
 	}
-	id, err := deps.Client.XAdd(ctx, args).Result()
+	pipe := deps.Client.TxPipeline()
+	xaddCmd := pipe.XAdd(ctx, args)
+	pipe.Expire(ctx, key, ttl)
+	if _, err := pipe.Exec(ctx); err != nil {
+		return StreamEvent{}, err
+	}
+	id, err := xaddCmd.Result()
 	if err != nil {
 		return StreamEvent{}, err
 	}
-	_ = deps.Client.Expire(ctx, key, ttl).Err()
 	return StreamEvent{
 		Cursor: id,
 		Type:   eventType,

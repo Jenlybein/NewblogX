@@ -97,7 +97,7 @@ func MarkResolved(db *gorm.DB, id ctype.ID, retryCount int) (bool, error) {
 		Where("id = ? AND status <> ?", id, StatusResolved).
 		Updates(map[string]any{
 			"status":      StatusResolved,
-			"retry_count": retryCount,
+			"retry_count": gorm.Expr("CASE WHEN retry_count >= ? THEN retry_count + 1 ELSE ? END", retryCount, retryCount),
 			"updated_at":  time.Now(),
 		})
 	if res.Error != nil {
@@ -116,10 +116,10 @@ func BumpRetry(db *gorm.DB, id ctype.ID, retryCount int, errorCode, errorMsg str
 		return nil
 	}
 	return db.Model(&Record{}).
-		Where("id = ?", id).
+		Where("id = ? AND status <> ?", id, StatusResolved).
 		Updates(map[string]any{
 			"status":      StatusPending,
-			"retry_count": retryCount,
+			"retry_count": gorm.Expr("CASE WHEN retry_count >= ? THEN retry_count + 1 ELSE ? END", retryCount, retryCount),
 			"error_code":  errorCode,
 			"error_msg":   errorMsg,
 			"updated_at":  time.Now(),

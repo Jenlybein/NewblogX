@@ -101,7 +101,11 @@ func (f *Flusher) Flush(ctx context.Context, t Task) (int, error) {
 		return 0, f.drop(ctx, t.SyncKey)
 	}
 
-	deltas := make(map[uint64]int, len(raw))
+	type entry struct {
+		delta  int
+		fields []string
+	}
+	deltas := make(map[uint64]*entry, len(raw))
 	for idStr, deltaStr := range raw {
 		id, err := strconv.ParseUint(idStr, 10, 64)
 		if err != nil {
@@ -116,24 +120,36 @@ func (f *Flusher) Flush(ctx context.Context, t Task) (int, error) {
 		if delta == 0 {
 			continue
 		}
-		deltas[id] += delta
+		item := deltas[id]
+		if item == nil {
+			item = &entry{}
+			deltas[id] = item
+		}
+		item.delta += delta
+		item.fields = append(item.fields, idStr)
 	}
 
 	if len(deltas) == 0 {
 		return 0, f.drop(ctx, t.SyncKey)
 	}
 
-	for id, delta := range deltas {
-		if err := t.ApplyDelta(id, delta); err != nil {
+	for id, item := range deltas {
+		if err := t.ApplyDelta(id, item.delta); err != nil {
 			f.warnf("%s写库失败，回补缓存: Redis键=%s %s=%d 增量=%d 错误=%v",
-				prefix, t.ActiveKey, t.IDName, id, delta, err)
-			// 回补到 active key：下轮会再取到。这里失败只能记日志 ——
-			// 已经没别的补偿手段，至少要让它在日志里留痕。
+				prefix, t.ActiveKey, t.IDName, id, item.delta, err)
+			// 回补到 active key：下轮会再取到。回补失败时保留 syncKey 中该字段，
+			// 待下一轮继续重试避免增量丢失。
 			if requeueErr := f.client.HIncrBy(ctx, t.ActiveKey,
-				strconv.FormatUint(id, 10), int64(delta)).Err(); requeueErr != nil {
+				strconv.FormatUint(id, 10), int64(item.delta)).Err(); requeueErr != nil {
 				f.errorf("%s回补缓存失败: Redis键=%s %s=%d 增量=%d 错误=%v",
-					prefix, t.ActiveKey, t.IDName, id, delta, requeueErr)
+					prefix, t.ActiveKey, t.IDName, id, item.delta, requeueErr)
+				continue
 			}
+		}
+		// 单条落库或回补成功后立即 HDEL syncKey 对应字段，消除批内崩溃导致的整批重放（INV-LEDGER-008）。
+		if hdelErr := f.client.HDel(ctx, t.SyncKey, item.fields...).Err(); hdelErr != nil {
+			f.warnf("%s清理已处理同步字段失败: Redis键=%s %s=%d 错误=%v",
+				prefix, t.SyncKey, t.IDName, id, hdelErr)
 		}
 	}
 

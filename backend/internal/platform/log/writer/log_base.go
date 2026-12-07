@@ -3,8 +3,21 @@ package writer
 import (
 	"os"
 	"strconv"
+	"sync"
 	"time"
 )
+
+var (
+	cachedHostOnce sync.Once
+	cachedHostName string
+)
+
+func processHostname() string {
+	cachedHostOnce.Do(func() {
+		cachedHostName, _ = os.Hostname()
+	})
+	return cachedHostName
+}
 
 const (
 	// 结构化日志目录名与 ClickHouse 表名常量保持一致，便于采集和查询对齐。
@@ -52,17 +65,18 @@ type baseEvent struct {
 // newBaseEvent 构造一条基础日志事件，并补齐 event_id、时间、环境和实例信息。
 func newBaseEvent(deps Options, logKind, level, message string) baseEvent {
 	now := time.Now()
-	host, _ := os.Hostname()
+	var tsBuf [24]byte
+	ts := string(now.AppendFormat(tsBuf[:0], clickhouseTimeLayout))
 
 	return baseEvent{
 		// 不再用雪花 ID：日志不该依赖 idgen.Init 这种额外初始化，
 		// 而"启动阶段出错时最需要日志"。见 event_id.go。
 		EventID:    nextEventID(now, runtimeServerID(deps)),
-		TS:         now.Format(clickhouseTimeLayout),
+		TS:         ts,
 		LogKind:    logKind,
 		Service:    ResolveLogApp("", deps.LogConfig.App),
 		Env:        runtimeEnv(deps),
-		Host:       host,
+		Host:       processHostname(),
 		InstanceID: strconv.Itoa(int(runtimeServerID(deps))),
 		Level:      level,
 		Message:    message,

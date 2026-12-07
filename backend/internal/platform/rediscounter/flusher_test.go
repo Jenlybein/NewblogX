@@ -197,3 +197,102 @@ func TestFlushNilClient(t *testing.T) {
 		t.Fatalf("无 Redis 时应返回 (0,nil)，实际 (%d,%v)", n, err)
 	}
 }
+
+// TestFlushMidBatchCrashDoesNotReplayAppliedItems 验证 INV-LEDGER-008 零 DDL 缓解：
+// 批内第 1 条 ApplyDelta 成功后立即 HDEL syncKey 对应字段；
+// 即使第 2 条执行前进程崩溃（panic），下一轮从残留 syncKey 恢复绝不重复累加第 1 条。
+func TestFlushMidBatchCrashDoesNotReplayAppliedItems(t *testing.T) {
+	t.Parallel()
+	f, client := setup(t)
+	ctx := context.Background()
+
+	client.HSet(ctx, "test:active", "1", "5", "2", "3", "3", "7")
+
+	applied := map[uint64]int{}
+	crashed := false
+	crashErr := errors.New("simulated mid-batch crash")
+
+	func() {
+		defer func() {
+			r := recover()
+			if r != crashErr {
+				t.Fatalf("expected simulated crash panic, got %v", r)
+			}
+		}()
+		_, _ = f.Flush(ctx, newTask(func(id uint64, delta int) error {
+			if len(applied) == 1 && !crashed {
+				crashed = true
+				panic(crashErr)
+			}
+			applied[id] += delta
+			return nil
+		}))
+	}()
+
+	if len(applied) != 1 {
+		t.Fatalf("crash前应已落库 1 条，实际 %+v", applied)
+	}
+	// 恢复轮：继续处理 syncKey 中剩余的 2 条，绝不可重放已落库的那 1 条。
+	n, err := f.Flush(ctx, newTask(func(id uint64, delta int) error {
+		applied[id] += delta
+		return nil
+	}))
+	if err != nil {
+		t.Fatalf("恢复 Flush 返回错误: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("恢复轮应只处理剩余 2 条，实际 %d 条", n)
+	}
+	if applied[1] != 5 || applied[2] != 3 || applied[3] != 7 {
+		t.Fatalf("批内崩溃恢复发生双算或漏算: %+v", applied)
+	}
+	if exists := client.Exists(ctx, "test:syncing").Val(); exists != 0 {
+		t.Fatal("恢复完成后 syncKey 应已清空")
+	}
+}
+
+// TestFlushRequeueDeletesSyncFieldImmediately 验证失败回补到 activeKey 后也会立刻 HDEL syncKey，
+// 防止批内后续崩溃导致同一笔增量既在 activeKey 又留在 syncKey 里被双算。
+func TestFlushRequeueDeletesSyncFieldImmediately(t *testing.T) {
+	t.Parallel()
+	f, client := setup(t)
+	ctx := context.Background()
+
+	client.HSet(ctx, "test:active", "1", "4", "2", "6")
+
+	var firstFailedID uint64
+	crashErr := errors.New("simulated crash after requeue")
+	func() {
+		defer func() {
+			if r := recover(); r != crashErr {
+				t.Fatalf("expected crash panic, got %v", r)
+			}
+		}()
+		_, _ = f.Flush(ctx, newTask(func(id uint64, delta int) error {
+			if firstFailedID == 0 {
+				firstFailedID = id
+				return errors.New("db write error")
+			}
+			panic(crashErr)
+		}))
+	}()
+
+	// 第一条已回补进 activeKey，syncKey 里只剩未处理的那条。
+	remainingSync := client.HGetAll(ctx, "test:syncing").Val()
+	if len(remainingSync) != 1 {
+		t.Fatalf("已回补条目应已从 syncKey 删除，实际残留 %+v", remainingSync)
+	}
+	got := map[uint64]int{}
+	// 轮 1：清完 syncKey 剩余条目；轮 2：把 activeKey 里回补的条目落库。
+	for i := 0; i < 2; i++ {
+		if _, err := f.Flush(ctx, newTask(func(id uint64, delta int) error {
+			got[id] += delta
+			return nil
+		})); err != nil {
+			t.Fatalf("恢复轮 %d 失败: %v", i, err)
+		}
+	}
+	if got[1] != 4 || got[2] != 6 {
+		t.Fatalf("回补后崩溃恢复总数应精确守恒: %+v", got)
+	}
+}

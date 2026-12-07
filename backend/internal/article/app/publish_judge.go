@@ -76,34 +76,43 @@ func (j publishJudge) run(ctx context.Context, articleID domain.ArticleID) (Publ
 		return PublishJudgeOutcome{}, nil
 	}
 
+	rev := captureJudgeRevision(article)
+
 	policy := j.svc.currentPublishPolicy()
 	if policy.SkipExamining {
-		return PublishJudgeOutcome{}, j.svc.publishForCompliance(ctx, article.ID(), domain.QualityClearanceNotConfigured())
+		return PublishJudgeOutcome{}, j.svc.publishForCompliance(ctx, article.ID(), rev, domain.QualityClearanceNotConfigured())
 	}
 
 	// ② 质量判定（评分总开关关闭时整段跳过：不补算、不读分、不判闸门）。
 	if !policy.ScoreEnabled {
-		return j.continueAfterQuality(ctx, article, policy, domain.QualityClearanceNotConfigured())
+		return j.continueAfterQuality(ctx, article, rev, policy, domain.QualityClearanceNotConfigured())
 	}
 
 	scoreErr := j.ensureScore(ctx, article.ID())
 	if scoreErr != nil {
 		if !policy.QualityGate.Enabled {
 			j.warnf("发布判定：闸门关闭，评分不可用但不阻塞合规判定: article=%s err=%v", article.ID(), scoreErr)
-			return j.continueAfterQuality(ctx, article, policy, domain.QualityClearanceNotConfigured())
+			return j.continueAfterQuality(ctx, article, rev, policy, domain.QualityClearanceNotConfigured())
 		}
-		return j.settleQualityUnavailable(ctx, article, scoreErr)
+		return j.settleQualityUnavailable(ctx, article, rev, scoreErr)
 	}
 
 	if !policy.QualityGate.Enabled {
-		return j.continueAfterQuality(ctx, article, policy, domain.QualityClearanceNotConfigured())
+		return j.continueAfterQuality(ctx, article, rev, policy, domain.QualityClearanceNotConfigured())
 	}
 
-	verdict, err := j.svc.assessDeferredQuality(ctx, article.ID(), policy.QualityGate)
+	verdict, err := j.svc.assessDeferredQuality(ctx, article.ID(), article.Content(), policy.QualityGate)
 	if err != nil {
-		return j.settleQualityUnavailable(ctx, article, err)
+		return j.settleQualityUnavailable(ctx, article, rev, err)
 	}
 	if !verdict.Passed {
+		stale, sErr := j.svc.isJudgeRevisionStale(ctx, article.ID(), rev)
+		if sErr != nil {
+			return PublishJudgeOutcome{}, sErr
+		}
+		if stale {
+			return PublishJudgeOutcome{}, nil
+		}
 		j.clearFailures(ctx, article.ID())
 		demoted, err := j.svc.demotePendingForQuality(ctx, article.ID(), "文章质量未达标")
 		if err != nil {
@@ -121,7 +130,7 @@ func (j publishJudge) run(ctx context.Context, articleID domain.ArticleID) (Publ
 	}
 
 	j.clearFailures(ctx, article.ID())
-	return j.continueAfterQuality(ctx, article, policy, domain.QualityClearancePassed())
+	return j.continueAfterQuality(ctx, article, rev, policy, domain.QualityClearancePassed())
 }
 
 // continueAfterQuality 是质量判定之后唯一的可见性出口。
@@ -130,38 +139,49 @@ func (j publishJudge) run(ctx context.Context, articleID domain.ArticleID) (Publ
 func (j publishJudge) continueAfterQuality(
 	ctx context.Context,
 	article *domain.Article,
+	rev judgeRevision,
 	policy PublishPolicy,
 	clearance domain.QualityClearance,
 ) (PublishJudgeOutcome, error) {
 	if !policy.AIComplianceEnabled {
-		return PublishJudgeOutcome{}, j.svc.publishForCompliance(ctx, article.ID(), clearance)
+		return PublishJudgeOutcome{}, j.svc.publishForCompliance(ctx, article.ID(), rev, clearance)
 	}
-	return j.runCompliance(ctx, article, policy, clearance)
+	return j.runCompliance(ctx, article, rev, policy, clearance)
 }
 
 func (j publishJudge) runCompliance(
 	ctx context.Context,
 	article *domain.Article,
+	rev judgeRevision,
 	policy PublishPolicy,
 	clearance domain.QualityClearance,
 ) (PublishJudgeOutcome, error) {
 	if j.svc.compliance == nil {
-		return j.settleAIFailure(ctx, article, policy.EffectiveAIFailureAction(), clearance)
+		return j.settleAIFailure(ctx, article, rev, policy.EffectiveAIFailureAction(), clearance)
 	}
 
 	result, err := j.svc.compliance.CheckCompliance(ctx, article.ID(), article.AuthorID())
 	if err != nil {
 		if apperr.IsCode(err, apperr.CodeAIDailyLimitExceeded) {
-			return j.deferComplianceForQuota(ctx, article)
+			return j.deferComplianceForQuota(ctx, article, rev)
 		}
 		// 判定失败在内部严格重试一次，不依赖 outbox Event.Attempts。
 		result, err = j.svc.compliance.CheckCompliance(ctx, article.ID(), article.AuthorID())
 		if err != nil {
 			if apperr.IsCode(err, apperr.CodeAIDailyLimitExceeded) {
-				return j.deferComplianceForQuota(ctx, article)
+				return j.deferComplianceForQuota(ctx, article, rev)
 			}
-			return j.settleAIFailure(ctx, article, policy.EffectiveAIFailureAction(), clearance)
+			return j.settleAIFailure(ctx, article, rev, policy.EffectiveAIFailureAction(), clearance)
 		}
+	}
+
+	stale, err := j.svc.isJudgeRevisionStale(ctx, article.ID(), rev)
+	if err != nil {
+		return PublishJudgeOutcome{}, err
+	}
+	if stale {
+		// 判定期间作者已编辑重投新版本，安静丢弃旧结论，交由新版本的 outbox 事件重判（INV-PUB-005）。
+		return PublishJudgeOutcome{}, nil
 	}
 
 	if err := j.svc.saveComplianceResult(ctx, article.ID(), result); err != nil {
@@ -170,27 +190,28 @@ func (j publishJudge) runCompliance(
 
 	switch risk.Normalize(result.Verdict) {
 	case risk.VerdictClean:
-		return PublishJudgeOutcome{}, j.svc.publishForCompliance(ctx, article.ID(), clearance)
+		return PublishJudgeOutcome{}, j.svc.publishForCompliance(ctx, article.ID(), rev, clearance)
 	case risk.VerdictViolation:
 		if result.RiskLevel >= autoRejectRiskLevel {
 			return PublishJudgeOutcome{}, j.svc.autoRejectForCompliance(ctx, article.ID())
 		}
-		return PublishJudgeOutcome{}, j.svc.backToReviewForCompliance(ctx, article.ID(), article_review_enum.SourceModelSuspect)
+		return PublishJudgeOutcome{}, j.svc.backToReviewForCompliance(ctx, article.ID(), rev, article_review_enum.SourceModelSuspect)
 	default:
 		// suspect 与任何未知档位一律失败关闭，交人工。
-		return PublishJudgeOutcome{}, j.svc.backToReviewForCompliance(ctx, article.ID(), article_review_enum.SourceModelSuspect)
+		return PublishJudgeOutcome{}, j.svc.backToReviewForCompliance(ctx, article.ID(), rev, article_review_enum.SourceModelSuspect)
 	}
 }
 
 func (j publishJudge) settleAIFailure(
 	ctx context.Context,
 	article *domain.Article,
+	rev judgeRevision,
 	action string,
 	clearance domain.QualityClearance,
 ) (PublishJudgeOutcome, error) {
 	switch action {
 	case siteconf.AIFailureDraft:
-		demoted, err := j.svc.demoteForComplianceFailure(ctx, article.ID(), "AI 合规判定不可用，已退回草稿")
+		demoted, err := j.svc.demoteForComplianceFailure(ctx, article.ID(), rev, "AI 合规判定不可用，已退回草稿")
 		if err != nil {
 			return PublishJudgeOutcome{}, err
 		}
@@ -204,8 +225,12 @@ func (j publishJudge) settleAIFailure(
 		}
 		return PublishJudgeOutcome{}, nil
 	case siteconf.AIFailureHold:
-		if err := j.svc.deferForCompliance(ctx, article.ID()); err != nil {
+		deferred, err := j.svc.deferForCompliance(ctx, article.ID(), rev)
+		if err != nil {
 			return PublishJudgeOutcome{}, err
+		}
+		if !deferred {
+			return PublishJudgeOutcome{}, nil
 		}
 		at := nextQuotaReviewTime(j.svc.clock.Now())
 		return PublishJudgeOutcome{
@@ -214,15 +239,19 @@ func (j publishJudge) settleAIFailure(
 		}, nil
 	case siteconf.AIFailureRelease:
 		j.warnf("AI 合规判定不可用，按站点配置直接放行（该文章没有合规结论）: article=%s", article.ID())
-		return PublishJudgeOutcome{}, j.svc.publishForCompliance(ctx, article.ID(), clearance)
+		return PublishJudgeOutcome{}, j.svc.publishForCompliance(ctx, article.ID(), rev, clearance)
 	default:
-		return PublishJudgeOutcome{}, j.svc.backToReviewForCompliance(ctx, article.ID(), article_review_enum.SourceModelFailure)
+		return PublishJudgeOutcome{}, j.svc.backToReviewForCompliance(ctx, article.ID(), rev, article_review_enum.SourceModelFailure)
 	}
 }
 
-func (j publishJudge) deferComplianceForQuota(ctx context.Context, article *domain.Article) (PublishJudgeOutcome, error) {
-	if err := j.svc.deferForCompliance(ctx, article.ID()); err != nil {
+func (j publishJudge) deferComplianceForQuota(ctx context.Context, article *domain.Article, rev judgeRevision) (PublishJudgeOutcome, error) {
+	deferred, err := j.svc.deferForCompliance(ctx, article.ID(), rev)
+	if err != nil {
 		return PublishJudgeOutcome{}, err
+	}
+	if !deferred {
+		return PublishJudgeOutcome{}, nil
 	}
 	if err := j.notifyAuthor(ctx, article, fmt.Sprintf(
 		"今日的 AI 审核次数已用完，您的文章《%s》将在明日额度恢复后自动重审。重审通过前，读者看不到这篇文章。",
@@ -245,18 +274,29 @@ func (j publishJudge) ensureScore(ctx context.Context, articleID domain.ArticleI
 }
 
 func (j publishJudge) settleQualityUnavailable(
-	ctx context.Context, article *domain.Article, cause error,
+	ctx context.Context, article *domain.Article, rev judgeRevision, cause error,
 ) (PublishJudgeOutcome, error) {
-	failures := 0
-	if j.svc.qualityFailures != nil {
-		n, _ := j.svc.qualityFailures.Increment(ctx, article.ID())
-		failures = n
+	stale, sErr := j.svc.isJudgeRevisionStale(ctx, article.ID(), rev)
+	if sErr != nil {
+		return PublishJudgeOutcome{}, sErr
+	}
+	if stale {
+		return PublishJudgeOutcome{}, nil
+	}
+	if j.svc.qualityFailures == nil {
+		j.warnf("发布判定：质量失败计数端口未装配，直接转人工避免死信滞留: article=%s cause=%v", article.ID(), cause)
+		return PublishJudgeOutcome{}, j.svc.backToReviewForCompliance(ctx, article.ID(), rev, article_review_enum.SourceModelFailure)
+	}
+	failures, incErr := j.svc.qualityFailures.Increment(ctx, article.ID())
+	if incErr != nil {
+		j.warnf("发布判定：质量失败计数不可用，直接转人工避免死信滞留: article=%s counterErr=%v cause=%v", article.ID(), incErr, cause)
+		return PublishJudgeOutcome{}, j.svc.backToReviewForCompliance(ctx, article.ID(), rev, article_review_enum.SourceModelFailure)
 	}
 	if failures < scoreEscalateFailures {
 		return PublishJudgeOutcome{}, cause
 	}
 	j.clearFailures(ctx, article.ID())
-	return PublishJudgeOutcome{}, j.svc.backToReviewForCompliance(ctx, article.ID(), article_review_enum.SourceModelFailure)
+	return PublishJudgeOutcome{}, j.svc.backToReviewForCompliance(ctx, article.ID(), rev, article_review_enum.SourceModelFailure)
 }
 
 func (j publishJudge) clearFailures(ctx context.Context, articleID domain.ArticleID) {

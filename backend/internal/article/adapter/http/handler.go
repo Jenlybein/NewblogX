@@ -38,6 +38,11 @@ type ImageResolver interface {
 	ResolveImageURLByID(ctx context.Context, id ctype.ID) (string, error)
 }
 
+// BatchImageResolver 是 ImageResolver 的可选批量扩展：将多次 URL 反查合并为单次 IN 查询。
+type BatchImageResolver interface {
+	FindImageIDsByURLs(ctx context.Context, urls []string) (map[string]ctype.ID, error)
+}
+
 // Handler 是 article 模块的 HTTP 处理器。
 type Handler struct {
 	svc       *app.Service

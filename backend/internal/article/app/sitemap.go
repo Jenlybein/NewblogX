@@ -41,7 +41,7 @@ func (s *Service) Sitemap(ctx context.Context, onlyAdminAuthors bool) ([]Sitemap
 	filter := domain.Filter{OnlyPublic: true}
 	entries := make([]SitemapEntry, 0, sitemapPageSize)
 
-	err := s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
+	err := s.readOnly(ctx, func(ctx context.Context, r Repos) error {
 		for offset := 0; ; {
 			articles, total, err := r.Articles().List(ctx, filter, domain.Page{Offset: offset, Limit: sitemapPageSize})
 			if err != nil {

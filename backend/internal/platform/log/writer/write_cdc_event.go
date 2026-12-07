@@ -40,12 +40,23 @@ type CdcEventInput struct {
 	Extra        map[string]string
 }
 
+type ReplayEvent = CdcEvent
+type ReplayEventInput = CdcEventInput
+
 func EmitCDCEvent(deps Options, input CdcEventInput) {
+	emitPipelineEvent(deps, "cdc_event", platformlog.KindCDC, defaultCDCEventName(input.Result), input)
+}
+
+func EmitReplayEvent(deps Options, input ReplayEventInput) {
+	emitPipelineEvent(deps, "replay_event", platformlog.KindReplay, defaultReplayEventName(input.Result), input)
+}
+
+func emitPipelineEvent(deps Options, eventType string, kind platformlog.Kind, defaultName string, input CdcEventInput) {
 	level := strings.TrimSpace(strings.ToLower(input.Level))
 	if level == "" {
 		level = "info"
 	}
-	base := newBaseEvent(deps, "cdc_event", level, input.Message)
+	base := newBaseEvent(deps, eventType, level, input.Message)
 	base.RequestID = input.RequestID
 	base.TraceID = defaultIfEmptyString(input.TraceID, input.RequestID)
 	if base.RequestID == "" && base.TraceID != "" {
@@ -53,26 +64,20 @@ func EmitCDCEvent(deps Options, input CdcEventInput) {
 	}
 	base.SpanID = input.SpanID
 	base.ParentSpanID = input.ParentSpanID
-	base.EventName = input.EventName
-	if base.EventName == "" {
-		base.EventName = defaultCDCEventName(input)
-	}
+	base.EventName = defaultIfEmptyString(input.EventName, defaultName)
 	base.ErrorCode = input.ErrorCode
 	base.ErrorMessage = input.ErrorMessage
 
-	extra := make(map[string]any, len(input.Extra)+4)
-	for key, value := range input.Extra {
-		extra[key] = value
-	}
+	var extraArr [4]extraKV
+	extraOverrides := extraArr[:0]
 	if input.ErrorType != "" {
-		extra["error.type"] = input.ErrorType
+		extraOverrides = append(extraOverrides, extraKV{key: "error.type", strVal: input.ErrorType})
 	}
 	if stack := strings.TrimSpace(input.ErrorStack); stack != "" && shouldCaptureStack(deps.LogConfig, level) {
-		if clipped, truncated := truncateByBytes(stack, stackMaxBytes(deps.LogConfig)); truncated {
-			extra["error.stack"] = clipped
-			extra["error_stack_truncated"] = true
-		} else {
-			extra["error.stack"] = clipped
+		clipped, truncated := truncateByBytes(stack, stackMaxBytes(deps.LogConfig))
+		extraOverrides = append(extraOverrides, extraKV{key: "error.stack", strVal: clipped})
+		if truncated {
+			extraOverrides = append(extraOverrides, extraKV{key: "error_stack_truncated", isBool: true, boolVal: true})
 		}
 	}
 	if len(input.CauseChain) > 0 {
@@ -81,11 +86,13 @@ func EmitCDCEvent(deps Options, input CdcEventInput) {
 		if len(chain) > depth {
 			chain = chain[:depth]
 		}
-		extra["error.cause_chain"] = strings.Join(chain, "->")
+		extraOverrides = append(extraOverrides, extraKV{key: "error.cause_chain", strVal: strings.Join(chain, "->")})
 	}
-	base.ExtraJSON = marshalExtra(extra)
+	if len(input.Extra) > 0 || len(extraOverrides) > 0 {
+		base.ExtraJSON = encodeStringExtraJSON(input.Extra, extraOverrides...)
+	}
 
-	event := CdcEvent{
+	emitEncodedRow(deps, kind, parseLevel(base.Level), &CdcEvent{
 		baseEvent:   base,
 		CdcJobID:    input.CdcJobID,
 		Stream:      input.Stream,
@@ -94,12 +101,11 @@ func EmitCDCEvent(deps Options, input CdcEventInput) {
 		TargetKey:   input.TargetKey,
 		RetryCount:  input.RetryCount,
 		Result:      input.Result,
-	}
-	emitRow(deps, platformlog.KindCDC, parseLevel(base.Level), event)
+	})
 }
 
-func defaultCDCEventName(input CdcEventInput) string {
-	switch strings.ToLower(strings.TrimSpace(input.Result)) {
+func defaultCDCEventName(result string) string {
+	switch strings.ToLower(strings.TrimSpace(result)) {
 	case "retry":
 		return "river_projection_retry"
 	case "dlq":
@@ -108,5 +114,16 @@ func defaultCDCEventName(input CdcEventInput) string {
 		return "river_projection_failed"
 	default:
 		return "river_projection_success"
+	}
+}
+
+func defaultReplayEventName(result string) string {
+	switch strings.ToLower(strings.TrimSpace(result)) {
+	case "failed":
+		return "replay_failed"
+	case "started":
+		return "replay_started"
+	default:
+		return "replay_success"
 	}
 }

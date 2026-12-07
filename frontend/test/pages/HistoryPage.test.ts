@@ -43,55 +43,15 @@ vi.mock("~/services/history", () => ({
   clearHistoryArticles: service.clearHistoryArticles,
 }));
 
-vi.mock("naive-ui", async () => {
-  const { defineComponent: define, h: render } = await import("vue");
-  return {
-    NButton: define({
-      name: "NButton",
-      props: {
-        disabled: { type: Boolean, default: false },
-        size: { type: String, default: "" },
-        type: { type: String, default: "" },
-        quaternary: { type: Boolean, default: false },
-        loading: { type: Boolean, default: false },
-      },
-      emits: ["click"],
-      setup(props, { emit, slots }) {
-        return () =>
-          render(
-            "button",
-            {
-              type: "button",
-              disabled: props.disabled,
-              "data-size": props.size,
-              onClick: () => emit("click"),
-            },
-            slots.default?.(),
-          );
-      },
-    }),
-    NInput: define({
-      name: "NInput",
-      props: {
-        value: { type: String, default: "" },
-        placeholder: { type: String, default: "" },
-      },
-      emits: ["update:value", "keyup"],
-      setup(props, { emit }) {
-        return () =>
-          render("input", {
-            type: "search",
-            value: props.value,
-            placeholder: props.placeholder,
-            onInput: (event: Event) => emit("update:value", (event.target as HTMLInputElement).value),
-            onKeyup: (event: KeyboardEvent) => emit("keyup", event),
-          });
-      },
-    }),
-    useMessage: () => message,
-    useDialog: () => dialog,
-  };
-});
+vi.mock("naive-ui", async () =>
+  (await import("../helpers/naiveStubs")).createNaiveStubs({
+    message,
+    dialog,
+    emitButtonClick: true,
+    inputTag: "input",
+    inputType: "search",
+  }),
+);
 
 const NuxtLinkStub = defineComponent({
   props: { to: { type: [String, Object], default: "" } },

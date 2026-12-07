@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"myblogx/internal/article/domain"
 	"myblogx/internal/kernel/ctype"
@@ -22,8 +23,21 @@ func NewArticleRepo(db *gorm.DB) *ArticleRepo { return &ArticleRepo{db: db} }
 
 // Find 按 ID 读取。
 func (r *ArticleRepo) Find(ctx context.Context, id domain.ArticleID) (*domain.Article, error) {
+	return r.findOne(ctx, id, false)
+}
+
+// FindForUpdate 在事务内加排他行锁读取（SELECT ... FOR UPDATE），串行化单篇文章的并发写迁移（INV-PUB-007）。
+func (r *ArticleRepo) FindForUpdate(ctx context.Context, id domain.ArticleID) (*domain.Article, error) {
+	return r.findOne(ctx, id, true)
+}
+
+func (r *ArticleRepo) findOne(ctx context.Context, id domain.ArticleID, forUpdate bool) (*domain.Article, error) {
 	var m articleRow
-	if err := r.db.WithContext(ctx).Take(&m, "id = ?", fromArticleID(id)).Error; err != nil {
+	q := r.db.WithContext(ctx)
+	if forUpdate {
+		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	if err := q.Take(&m, "id = ?", fromArticleID(id)).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, domain.ErrArticleNotFound
 		}
@@ -108,8 +122,9 @@ func (r *ArticleRepo) List(ctx context.Context, f domain.Filter, p domain.Page) 
 		return nil, 0, nil
 	}
 
+	// 列表页与站点地图从不读取 longtext 正文：显式 Omit("content") 跳过 InnoDB off-page LOB 读取与大包传输。
 	var rows []articleRow
-	if err := q.Order("created_at desc, id desc").Offset(p.Offset).Limit(p.Limit).Find(&rows).Error; err != nil {
+	if err := q.Omit("content").Order("created_at desc, id desc").Offset(p.Offset).Limit(p.Limit).Find(&rows).Error; err != nil {
 		return nil, 0, err
 	}
 
@@ -288,8 +303,10 @@ func (r *ArticleRepo) listByAuthor(ctx context.Context, authorID domain.UserID, 
 	if limit <= 0 {
 		return nil, nil
 	}
+	// 个人概览的最近/最热榜单只展示标题与计数，跳过 longtext 正文列读取。
 	var rows []articleRow
 	if err := r.db.WithContext(ctx).
+		Omit("content").
 		Where("author_id = ? AND deleted_at IS NULL", fromUserID(authorID)).
 		Order(order).
 		Limit(limit).

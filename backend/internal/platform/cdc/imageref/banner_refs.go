@@ -27,16 +27,38 @@ func RebuildBannerRefs(tx *gorm.DB, qiNiuConfig conf.QiNiu, bannerID ctype.ID, c
 }
 
 func RebuildBannerRefsByRow(tx *gorm.DB, qiNiuConfig conf.QiNiu, snapshot rowSnapshot) error {
-	bannerID, err := snapshot.ID()
+	plan, err := extractBannerRefPlan(snapshot)
 	if err != nil {
 		return err
 	}
+	if tx == nil {
+		return gorm.ErrInvalidDB
+	}
+	if len(plan.Candidates) == 0 && snapshot.IsDeleted() {
+		return DeleteOwnerRefs(tx, image_ref_enum.RefTypeBanner, plan.OwnerID)
+	}
+	return replaceOwnerRefs(tx, qiNiuConfig, image_ref_enum.RefTypeBanner, plan.OwnerID, plan.Candidates)
+}
+
+func extractBannerRefPlan(snapshot rowSnapshot) (ownerRefPlan, error) {
+	bannerID, err := snapshot.ID()
+	if err != nil {
+		return ownerRefPlan{}, err
+	}
 	if snapshot.IsDeleted() {
-		return DeleteOwnerRefs(tx, image_ref_enum.RefTypeBanner, bannerID)
+		return ownerRefPlan{OwnerID: bannerID}, nil
 	}
 	cover, err := snapshot.RequireString("cover")
 	if err != nil {
-		return err
+		return ownerRefPlan{}, err
 	}
-	return RebuildBannerRefs(tx, qiNiuConfig, bannerID, cover)
+	var candidates []refCandidate
+	if trimmed := strings.TrimSpace(cover); trimmed != "" {
+		candidates = []refCandidate{{
+			Field:    image_ref_enum.RefFieldBannerCover,
+			Position: 0,
+			URL:      trimmed,
+		}}
+	}
+	return ownerRefPlan{OwnerID: bannerID, Candidates: candidates}, nil
 }

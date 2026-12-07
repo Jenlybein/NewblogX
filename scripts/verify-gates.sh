@@ -233,20 +233,9 @@ expect_pass() {
   fi
 }
 
-# contract_types_stale 返回 0 表示"已提交的 d.ts 与 swagger.json 不一致"。
-# 与 scripts/check.sh 的 run_contract_types 判定口径一致：生成到临时文件再比对，
-# 不绑定工作区是否干净（否则改完没提交就会一直红，人会习惯性忽略它）。
-contract_types_stale() {
-  local app="$1"
-  local tmpf="$CANARY_TMP/openapi-types-$app.d.ts"
-  if ! ( cd "$app" && corepack pnpm exec openapi-typescript \
-        ../backend/docs/swagger.json -o "$tmpf" ) >"$CANARY_TMP/out.txt" 2>&1; then
-    return 2
-  fi
-  if diff -q "$tmpf" "$app/app/types/openapi.d.ts" >/dev/null 2>&1; then
-    return 1
-  fi
-  return 0
+# reason_of 读取门禁脚本输出的机器可判 [reason] 原因标记（§5 与 §6 共用）。
+reason_of() {
+  grep -oE '\[reason\] [A-Z_]+' "$CANARY_TMP/out.txt" | head -1 | awk '{print $2}'
 }
 
 if canary_selected 1; then
@@ -298,6 +287,13 @@ expect_pass "archcheck 规则自检" bash -c 'cd backend && go test ./tools/arch
 # 门禁共用第 3 节，本脚本的 1..14 编号与 /14 标记一字未动。
 expect_pass "运行时策略 skill 门禁（--self-test 自带人造违规用例）" \
   node scripts/check-skills.mjs --self-test
+# 同一节号还登记着形式化验证台账与有界 TLA+ 门禁（verification，#562）：
+# 复用 tool-versions.env 幂等安装并核验 tla2tools.jar，再由 --self-test --tla
+# 证明非法台账、悬空/缺失引用、缺失理由、--strict-bugs pending、SHA256 篡改与合成 TLA+ 违例全部会红。
+expect_pass "TLA+ 工具包安装与 SHA256 校验（单一版本来源）" \
+  node scripts/gates/install.mjs tla
+expect_pass "形式化验证台账与 TLA+ 门禁（--self-test --tla 自带人造违规用例）" \
+  node scripts/check-verification.mjs --self-test --tla
 
 fi
 echo ""
@@ -341,8 +337,7 @@ printf '#!/bin/sh\n# 生成器静默跳过：退出码 0，但不写产物\nexit
 printf '#!/bin/sh\necho "canary: 模拟生成命令失败" >&2\nexit 17\n' > "$SWAG_FAIL"
 chmod +x "$SWAG_SKIP" "$SWAG_FAIL"
 
-# reason_of 读取判定输出的机器可判原因标记；判定失败时仍有 stdout。
-reason_of() { grep -oE '\[reason\] [A-Z_]+' "$CANARY_TMP/out.txt" | head -1 | awk '{print $2}'; }
+# reason_of 定义在文件顶部（§5 与 §6 共用，--only 6 单独跑时也可用）。
 
 # a) 真门禁跑通（用同一份判定实现）
 if freshness >"$CANARY_TMP/out.txt" 2>&1; then
@@ -424,22 +419,89 @@ fi
 fi
 echo ""
 if canary_selected 6; then
-echo "===== 6/14 前端契约类型未过期 ====="
-# 门禁原型（CI 的 contract-types job / check.sh 的 run_contract_types）：
-# swagger.json 更新了但 openapi.d.ts 忘了重新生成 → 前端按旧类型编译。
-# 注入：往已提交的 d.ts 里加一行，模拟"与契约不一致"。
-DTS="frontend/app/types/openapi.d.ts"
-if backup_file "$DTS"; then
-  printf '\n// canary: 故意与 swagger.json 不一致\n' >> "$DTS"
-  contract_types_stale frontend
-  case $? in
-    0) ok "d.ts 与契约不一致时会被判为过期" ;;
-    1) bad "改了 d.ts 却仍判定为一致（类型门禁是假的）" ;;
-    *) echo "✗ 生成契约类型失败（node/pnpm 依赖缺失）"; FAIL=$((FAIL+1)) ;;
-  esac
-  restore_file "$DTS"
+echo "===== 6/14 前端契约类型派生门禁 ====="
+# 门禁原型（ADR-0003，CI contract-types / check.sh run_contract_types 共用 scripts/check-contract-types.mjs）：
+# 两端 app/types/openapi.d.ts 改构建期派生并移出 git，门禁校验：
+#   a) 真门禁跑通（frontend + frontend_admin 均未追踪、已忽略、可复现生成且条目完整）；
+#   b) --self-test 全量隔离仓库人造违规用例通过；
+#   c) 临时索引副本注入 git update-index 强行追踪 openapi.d.ts → 必报 TRACKED_IN_GIT（不动真实 .git/index）；
+#   d) 生成器静默跳过（exit 0 未写产物） → 必报 SILENT_SKIP；
+#   e) 生成器输出空文件 → 必报 EMPTY_OUTPUT；
+#   f) 空 swagger.json → 必报 CONTRACT_INVALID；
+#   g) 截断派生产物（条目少于 swagger.json） → 必报 ENTRY_COUNT_DROPPED。
+for app in frontend frontend_admin; do
+  if node scripts/check-contract-types.mjs --app "$app" >"$CANARY_TMP/out.txt" 2>&1; then
+    ok "$app 前端契约类型真门禁跑通"
+  else
+    echo "✗ $app 前端契约类型真门禁本身跑不通（node/pnpm 依赖缺失或 openapi.d.ts 仍被追踪？）"
+    tail -10 "$CANARY_TMP/out.txt"
+    FAIL=$((FAIL+1))
+  fi
+done
+
+expect_pass "前端契约类型门禁自检（--self-test 12 条对照与违规用例）" \
+  node scripts/check-contract-types.mjs --self-test
+
+# 临时 GIT_INDEX_FILE 副本（Windows Git Bash 转原生路径供 node/git 读取），绝不污染真实暂存区。
+CANARY_TMP_NATIVE="$(cd "$CANARY_TMP" && pwd -W 2>/dev/null || pwd)"
+GIT_INDEX_SRC="$(git rev-parse --git-path index)"
+TMP_INDEX_POSIX="$CANARY_TMP/canary-git-index"
+TMP_INDEX_NATIVE="$CANARY_TMP_NATIVE/canary-git-index"
+if cp "$GIT_INDEX_SRC" "$TMP_INDEX_POSIX" \
+  && CANARY_BLOB="$(git rev-parse HEAD:.gitignore)" \
+  && GIT_INDEX_FILE="$TMP_INDEX_NATIVE" git update-index --add --cacheinfo "100644,$CANARY_BLOB,frontend/app/types/openapi.d.ts"; then
+  if GIT_INDEX_FILE="$TMP_INDEX_NATIVE" node scripts/check-contract-types.mjs --app frontend >"$CANARY_TMP/out.txt" 2>&1; then
+    bad "强行暂存 frontend/app/types/openapi.d.ts 后门禁却通过了"
+  elif [ "$(reason_of)" = "TRACKED_IN_GIT" ]; then
+    ok "强行追踪 openapi.d.ts 会判红（TRACKED_IN_GIT）"
+  else
+    echo "✗ 强行追踪的失败原因不是 TRACKED_IN_GIT：$(reason_of)"
+    tail -5 "$CANARY_TMP/out.txt"
+    FAIL=$((FAIL+1))
+  fi
 else
-  echo "✗ 备份失败，跳过本节"
+  echo "✗ 无法构造临时 git 索引副本"
+  FAIL=$((FAIL+1))
+fi
+
+if node scripts/check-contract-types.mjs --app frontend --generator node -e "process.exit(0)" >"$CANARY_TMP/out.txt" 2>&1; then
+  bad "生成器静默跳过（exit 0 未写产物）却通过了（假绿）"
+elif [ "$(reason_of)" = "SILENT_SKIP" ]; then
+  ok "生成器静默跳过会判红（SILENT_SKIP）"
+else
+  echo "✗ 静默跳过的失败原因不是 SILENT_SKIP：$(reason_of)"
+  tail -5 "$CANARY_TMP/out.txt"
+  FAIL=$((FAIL+1))
+fi
+
+if node scripts/check-contract-types.mjs --app frontend --generator node -e "require('node:fs').writeFileSync(process.argv[1],'')" __OUTPUT__ >"$CANARY_TMP/out.txt" 2>&1; then
+  bad "生成空 openapi.d.ts 却通过了（假绿）"
+elif [ "$(reason_of)" = "EMPTY_OUTPUT" ]; then
+  ok "生成空 openapi.d.ts 会判红（EMPTY_OUTPUT）"
+else
+  echo "✗ 空产物的失败原因不是 EMPTY_OUTPUT：$(reason_of)"
+  tail -5 "$CANARY_TMP/out.txt"
+  FAIL=$((FAIL+1))
+fi
+
+printf '{"openapi":"3.1.0","paths":{},"components":{"schemas":{}}}\n' > "$CANARY_TMP/empty-swagger.json"
+if node scripts/check-contract-types.mjs --app frontend --swagger "$CANARY_TMP_NATIVE/empty-swagger.json" >"$CANARY_TMP/out.txt" 2>&1; then
+  bad "空 swagger.json 却通过了"
+elif [ "$(reason_of)" = "CONTRACT_INVALID" ]; then
+  ok "空 swagger.json 会判红（CONTRACT_INVALID）"
+else
+  echo "✗ 空 swagger.json 的失败原因不是 CONTRACT_INVALID：$(reason_of)"
+  tail -5 "$CANARY_TMP/out.txt"
+  FAIL=$((FAIL+1))
+fi
+
+if node scripts/check-contract-types.mjs --app frontend --generator node -e "require('node:fs').writeFileSync(process.argv[1],'export interface paths { \"/only-one\": {}; }\nexport interface components { schemas: { OnlyOne: {}; }; }\n')" __OUTPUT__ >"$CANARY_TMP/out.txt" 2>&1; then
+  bad "截断 openapi.d.ts 条目却通过了"
+elif [ "$(reason_of)" = "ENTRY_COUNT_DROPPED" ]; then
+  ok "截断 openapi.d.ts 条目会判红（ENTRY_COUNT_DROPPED）"
+else
+  echo "✗ 截断产物的失败原因不是 ENTRY_COUNT_DROPPED：$(reason_of)"
+  tail -5 "$CANARY_TMP/out.txt"
   FAIL=$((FAIL+1))
 fi
 

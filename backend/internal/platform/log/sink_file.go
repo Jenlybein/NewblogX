@@ -1,7 +1,6 @@
 package log
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -12,10 +11,39 @@ import (
 // ErrSinkClosed 表示向已关闭的 sink 写入。
 var ErrSinkClosed = errors.New("log: sink already closed")
 
+// MaxRetainedLineBufBytes 限制日志批量写入复用拼接缓冲的常驻上限（512 KiB），防止偶发大批量后常驻高内存。
+const MaxRetainedLineBufBytes = 512 << 10
+
+// AppendJSONLines 将多条 JSON 行拼接为单次写入所需的换行分隔缓冲（复用 buf 容量）。
+func AppendJSONLines(buf []byte, lines [][]byte) []byte {
+	total := 0
+	for _, line := range lines {
+		total += len(line) + 1
+	}
+	buf = buf[:0]
+	if cap(buf) < total {
+		buf = make([]byte, 0, total)
+	}
+	for _, line := range lines {
+		buf = append(buf, line...)
+		buf = append(buf, '\n')
+	}
+	return buf
+}
+
+// RetainLineBuf 在复用缓冲未超常驻上限时清空长度保留底层数组，超限时释放给 GC。
+func RetainLineBuf(buf []byte) []byte {
+	if cap(buf) > MaxRetainedLineBufBytes {
+		return nil
+	}
+	return buf[:0]
+}
+
 // Sink 是日志的最终去向（文件、ClickHouse、内存缓冲等）。
 //
 // WriteBatch 一次接收一批已编码好的 JSON 行；实现方应尽量一次性写入，
-// 减少系统调用。返回 error 由 Emitter 计数，不影响调用方业务。
+// 减少系统调用，且不得在 WriteBatch 返回后继续持有 lines 内部切片引用。
+// 返回 error 由 Emitter 计数，不影响调用方业务。
 type Sink interface {
 	WriteBatch(ctx context.Context, lines [][]byte) error
 	Close() error
@@ -28,6 +56,7 @@ type WriterSink struct {
 	mu     sync.Mutex
 	w      io.Writer
 	closer io.Closer
+	buf    []byte
 	closed bool
 }
 
@@ -52,14 +81,9 @@ func (s *WriterSink) WriteBatch(_ context.Context, lines [][]byte) error {
 		return nil
 	}
 
-	var buf bytes.Buffer
-	buf.Grow(len(lines) * 128)
-	for _, line := range lines {
-		buf.Write(line)
-		buf.WriteByte('\n')
-	}
-
-	_, err := s.w.Write(buf.Bytes())
+	buf := AppendJSONLines(s.buf, lines)
+	_, err := s.w.Write(buf)
+	s.buf = RetainLineBuf(buf)
 	return err
 }
 
@@ -72,6 +96,7 @@ func (s *WriterSink) Close() error {
 		return nil
 	}
 	s.closed = true
+	s.buf = nil
 	if s.closer != nil {
 		return s.closer.Close()
 	}

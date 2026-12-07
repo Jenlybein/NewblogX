@@ -18,15 +18,7 @@ const dialogMock = vi.hoisted(() => ({
 }))
 
 vi.mock('~/services/admin', () => adminApi)
-vi.mock('~/components/admin/AdminInfoTip.vue', () => ({
-  default: defineComponent({
-    name: 'AdminInfoTip',
-    props: { text: { type: String, default: '' } },
-    setup(props) {
-      return () => h('span', { 'data-role': 'admin-info-tip', 'data-text': props.text })
-    },
-  }),
-}))
+vi.mock('~/components/admin/AdminInfoTip.vue', async () => (await import('../helpers/naiveStubs')).createAdminInfoTipStub())
 vi.mock('~/components/admin/AdminAvatar.vue', () => ({
   default: defineComponent({
     name: 'AdminAvatar',
@@ -38,133 +30,32 @@ vi.mock('~/components/admin/AdminAvatar.vue', () => ({
 }))
 
 vi.mock('naive-ui', async () => {
-  const passthrough = (name: string) =>
-    defineComponent({ name, setup: (_, { slots, attrs }) => () => h('div', attrs, [slots.header?.(), slots.default?.(), slots.footer?.()]) })
-
-  return {
-    NButton: defineComponent({
-      name: 'NButton',
-      props: { disabled: Boolean, loading: Boolean },
-      emits: ['click'],
-      setup(props, { slots, emit, attrs }) {
-        return () => h('button', { ...attrs, disabled: props.disabled, 'data-loading': String(Boolean(props.loading)), onClick: () => emit('click') }, slots.default?.())
-      },
-    }),
-    NCard: defineComponent({
-      name: 'NCard',
-      setup(_, { slots, attrs }) {
-        return () => h('section', { ...attrs, 'data-role': 'admin-card-instance' }, [slots.header?.(), slots.default?.()])
-      },
-    }),
-    NDataTable: defineComponent({
-      name: 'NDataTable',
-      props: {
-        columns: { type: Array, default: () => [] },
-        data: { type: Array, default: () => [] },
-        scrollX: { type: Number, default: 0 },
-      },
-      setup(props) {
-        return () => h('div', {
-          'data-role': 'users-table',
-          'data-col-count': String(props.columns.length),
-          'data-scroll-x': String(props.scrollX),
-        }, (props.data as Record<string, unknown>[]).map((row, rowIdx) =>
-          h('div', { key: rowIdx, 'data-role': `user-row-${row.id}` },
-            (props.columns as { render?: (r: unknown) => unknown }[]).map((col, colIdx) =>
-              col.render ? h('div', { key: colIdx }, [col.render(row) as never]) : null)),
-        ))
-      },
-    }),
-    NDrawer: defineComponent({
-      name: 'NDrawer',
-      props: { show: Boolean },
-      emits: ['update:show'],
-      setup(props, { slots }) {
-        return () => (props.show ? h('aside', { 'data-role': 'user-drawer' }, slots.default?.()) : null)
-      },
-    }),
-    NDrawerContent: passthrough('NDrawerContent'),
-    NDropdown: defineComponent({
-      name: 'NDropdown',
-      props: { options: { type: Array, default: () => [] } },
-      emits: ['select'],
-      setup(props, { slots, emit }) {
-        return () => h('div', { 'data-role': 'user-more-menu' }, [
-          slots.default?.(),
-          ...(props.options as { key: string; label: string; disabled?: boolean }[]).map(opt =>
-            h('button', {
-              'data-role': `menu-${opt.key}`,
-              disabled: opt.disabled,
-              onClick: () => emit('select', opt.key),
-            }, opt.label),
-          ),
-        ])
-      },
-    }),
-    NEmpty: passthrough('NEmpty'),
-    NForm: passthrough('NForm'),
-    NFormItem: defineComponent({
-      name: 'NFormItem',
-      props: { label: { type: String, default: '' } },
-      setup(props, { slots }) {
-        return () => h('div', { 'data-form-label': props.label }, [h('label', props.label), slots.default?.()])
-      },
-    }),
-    NInput: defineComponent({
-      name: 'NInput',
-      props: { value: { type: String, default: '' } },
-      emits: ['update:value'],
-      setup(props, { emit, attrs }) {
-        return () => h('input', { ...attrs, value: props.value, onInput: (e: Event) => emit('update:value', (e.target as HTMLInputElement).value) })
-      },
-    }),
-    NModal: defineComponent({
-      name: 'NModal',
-      props: { show: Boolean },
-      setup(props, { slots }) {
-        return () => (props.show ? h('div', { 'data-role': 'create-user-modal' }, slots.default?.()) : null)
-      },
-    }),
-    NPagination: defineComponent({
-      name: 'NPagination',
-      props: { page: { type: Number, default: 1 }, itemCount: { type: Number, default: 0 } },
-      emits: ['update:page'],
-      setup(props, { emit }) {
-        return () => h('div', { 'data-role': 'users-pagination', 'data-count': String(props.itemCount) }, [
-          h('button', { 'data-role': 'page-2', onClick: () => emit('update:page', 2) }, '2'),
-        ])
-      },
-    }),
-    NSelect: defineComponent({
-      name: 'NSelect',
-      props: { value: { type: [Number, String, Object], default: null }, options: { type: Array, default: () => [] } },
-      emits: ['update:value'],
-      setup(props, { emit, attrs }) {
-        return () => h('select', {
-          ...attrs,
-          value: props.value ?? '',
-          onChange: (e: Event) => {
-            const raw = (e.target as HTMLSelectElement).value
-            emit('update:value', raw === '' ? null : Number.isNaN(Number(raw)) ? raw : Number(raw))
-          },
-        }, [
-          h('option', { value: '' }, '全部'),
-          ...(props.options as { label: string; value: string | number }[]).map(opt =>
-            h('option', { value: String(opt.value) }, opt.label),
-          ),
-        ])
-      },
-    }),
-    NSpace: passthrough('NSpace'),
-    NTag: defineComponent({
-      name: 'NTag',
-      setup(_, { slots, attrs }) {
-        return () => h('span', attrs, slots.default?.())
-      },
-    }),
-    useMessage: () => messageMock,
-    useDialog: () => dialogMock,
-  }
+  const { createAdminPageNaiveStubs } = await import('../helpers/naiveStubs')
+  return createAdminPageNaiveStubs({
+    messageMock,
+    dialogMock,
+    cardRole: 'admin-card-instance',
+    table: { role: 'users-table', rowRole: (row) => `user-row-${row.id}` },
+    drawerRole: 'user-drawer',
+    modalRole: 'create-user-modal',
+    pagination: { role: 'users-pagination', countMode: 'itemCount' },
+    selectNumeric: true,
+    overrides: {
+      NDropdown: defineComponent({
+        name: 'NDropdown',
+        props: { options: { type: Array, default: () => [] } },
+        emits: ['select'],
+        setup(props, { slots, emit }) {
+          return () => h('div', { 'data-role': 'user-more-menu' }, [
+            slots.default?.(),
+            ...(props.options as { key: string; label: string; disabled?: boolean }[]).map((opt) =>
+              h('button', { 'data-role': `menu-${opt.key}`, disabled: opt.disabled, onClick: () => emit('select', opt.key) }, opt.label),
+            ),
+          ])
+        },
+      }),
+    },
+  })
 })
 
 const sampleUsers = [

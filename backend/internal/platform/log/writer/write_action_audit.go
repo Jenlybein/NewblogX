@@ -1,8 +1,7 @@
 package writer
 
 import (
-	"encoding/json"
-	"fmt"
+	"strconv"
 
 	"myblogx/internal/kernel/ctype"
 	platformlog "myblogx/internal/platform/log"
@@ -86,20 +85,18 @@ func EmitActionAudit(deps Options, input ActionAuditInput) {
 	base.UserID = input.UserID.Uint64()
 	base.IP = input.IP
 	if !input.Success && base.ErrorCode == "" {
-		base.ErrorCode = fmt.Sprintf("HTTP_%d", input.StatusCode)
+		base.ErrorCode = "HTTP_" + strconv.Itoa(input.StatusCode)
 	}
 	if !input.Success && base.ErrorMessage == "" {
 		base.ErrorMessage = message
 	}
-	// 扩展字段：序列化为JSON字符串存入base.ExtraJSON
+	// 扩展字段：无反射编码为 JSON 字符串存入 base.ExtraJSON
 	if len(input.Extra) > 0 {
-		if byteData, err := json.Marshal(input.Extra); err == nil {
-			base.ExtraJSON = string(byteData)
-		}
+		base.ExtraJSON = encodeStringExtraJSON(input.Extra)
 	}
 
 	// 组装最终的审计日志事件
-	event := ActionAuditEvent{
+	event := &ActionAuditEvent{
 		baseEvent:    base,
 		Method:       input.Method,
 		Path:         input.Path,
@@ -112,7 +109,7 @@ func EmitActionAudit(deps Options, input ActionAuditInput) {
 		ResponseBody: string(input.ResponseBody), // 同上
 	}
 
-	// 投递进有界异步管道：请求路径上只做一次入队，
-	// 写文件 / 写 ClickHouse 以及失败落 WAL 都在后台协程完成。
-	emitRow(deps, platformlog.KindAudit, parseLevel(level), event)
+	// 投递进有界异步管道：请求路径零 json.Marshal / 零落盘，
+	// 编码、写文件 / 写 ClickHouse 以及失败落 WAL 均在后台协程完成。
+	emitEncodedRow(deps, platformlog.KindAudit, parseLevel(level), event)
 }

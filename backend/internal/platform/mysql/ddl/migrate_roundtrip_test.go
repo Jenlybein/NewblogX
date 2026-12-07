@@ -3,6 +3,7 @@
 package ddl_test
 
 import (
+	"fmt"
 	"sort"
 	"testing"
 
@@ -53,6 +54,78 @@ func TestColumnAdditionsMatchSchemaSQL(t *testing.T) {
 			t.Errorf("补列后缺唯一索引 %s.%s", add.Table, add.UniqueIndex)
 		}
 	}
+}
+
+// TestIndexAdditionsMatchSchemaSQL 证明「全新库（schema.sql）」与「既有库执行 -db 补索引」
+// 得到完全一致的二级索引结构，且重复执行 ApplyIndexAdditions 幂等无错。
+func TestIndexAdditionsMatchSchemaSQL(t *testing.T) {
+	fresh := mysqlcontainer.DB(t)
+	if err := mysqlddl.Apply(fresh); err != nil {
+		t.Fatalf("schema.sql 建表失败: %v", err)
+	}
+
+	upgraded := mysqlcontainer.DB(t)
+	if err := mysqlddl.Apply(upgraded); err != nil {
+		t.Fatalf("schema.sql 建表失败: %v", err)
+	}
+
+	seenTables := make(map[string]bool)
+	for _, add := range mysqlddl.IndexAdditions() {
+		seenTables[add.Table] = true
+		stmt := "ALTER TABLE `" + add.Table + "` DROP INDEX `" + add.Index + "`"
+		if err := upgraded.Exec(stmt).Error; err != nil {
+			t.Fatalf("模拟老库删索引失败: %v\n语句: %s", err, stmt)
+		}
+	}
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		if err := mysqlddl.ApplyIndexAdditions(upgraded); err != nil {
+			t.Fatalf("第 %d 次补索引失败: %v", attempt, err)
+		}
+	}
+
+	for table := range seenTables {
+		want := indexSignatures(t, fresh, table)
+		got := indexSignatures(t, upgraded, table)
+		if d := diffSets(want, got); d != "" {
+			t.Errorf("表 %s 在「全新库」与「补索引后」之间的索引签名不一致%s", table, d)
+		}
+	}
+}
+
+// indexSignatures 返回表上全部索引列的有序签名，包含索引名、列序号、列名、前缀长度与排序方向。
+func indexSignatures(t *testing.T, db *gorm.DB, table string) []string {
+	t.Helper()
+	var rows []struct {
+		IndexName  string  `gorm:"column:INDEX_NAME"`
+		SeqInIndex int     `gorm:"column:SEQ_IN_INDEX"`
+		ColumnName string  `gorm:"column:COLUMN_NAME"`
+		SubPart    *int    `gorm:"column:SUB_PART"`
+		Collation  *string `gorm:"column:COLLATION"`
+	}
+	if err := db.Raw(
+		"SELECT index_name AS INDEX_NAME, seq_in_index AS SEQ_IN_INDEX, column_name AS COLUMN_NAME, "+
+			"sub_part AS SUB_PART, collation AS COLLATION "+
+			"FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ? "+
+			"ORDER BY index_name, seq_in_index",
+		table,
+	).Scan(&rows).Error; err != nil {
+		t.Fatalf("读 %s 的索引详情失败: %v", table, err)
+	}
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		sub := "-"
+		if r.SubPart != nil {
+			sub = fmt.Sprintf("%d", *r.SubPart)
+		}
+		col := "-"
+		if r.Collation != nil {
+			col = *r.Collation
+		}
+		out = append(out, fmt.Sprintf("%s#%d:%s(%s):%s", r.IndexName, r.SeqInIndex, r.ColumnName, sub, col))
+	}
+	sort.Strings(out)
+	return out
 }
 
 // columns 返回 "列名 类型 是否可空" 的三元组，带上类型与可空性而不只是列名。

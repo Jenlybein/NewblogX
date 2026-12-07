@@ -268,6 +268,7 @@ type Tx struct {
 
 	mu        sync.Mutex
 	calls     int
+	reads     int
 	commits   int
 	rollbacks int
 	active    int
@@ -311,6 +312,27 @@ func (t *Tx) WithinTx(ctx context.Context, fn func(ctx context.Context, r app.Re
 	t.commits++
 	t.mu.Unlock()
 	return nil
+}
+
+// ReadOnly 在无事务快照下执行纯读用例，不计入 WithinTx 的 Calls/Commits。
+func (t *Tx) ReadOnly(ctx context.Context, fn func(ctx context.Context, r app.Repos) error) error {
+	t.mu.Lock()
+	t.reads++
+	injected := t.failNext
+	t.failNext = nil
+	t.mu.Unlock()
+
+	if injected != nil {
+		return injected
+	}
+	return fn(ctx, t.repos)
+}
+
+// Reads 返回无事务只读调用次数。
+func (t *Tx) Reads() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.reads
 }
 
 // Active 返回当前是否有一个 WithinTx 正在执行（>0 表示在事务内）。

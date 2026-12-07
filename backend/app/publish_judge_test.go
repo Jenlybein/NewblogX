@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/go-redis/redis/v8"
+
 	siteconf "myblogx/conf/site"
 	"myblogx/internal/kernel/ctype"
 	"myblogx/internal/kernel/enum"
@@ -62,5 +64,22 @@ func TestPublishJudgeSubscriber_RescheduleOnHold(t *testing.T) {
 	}
 	if got.PublishStatus != enum.ArticleStatusExamining {
 		t.Fatalf("AI 不可用 manual 落点应把文章改回审核中，实际 %d", got.PublishStatus)
+	}
+}
+
+// TestRedisQualityFailureCounter_ReturnsErrorWhenUnavailable 验证 INV-PUB-011：
+// Redis 未装配或命令报错时不得吞错返回 (0, nil)，否则调用方永远达不到转人工阈值而进入 DLQ 永久滞留。
+func TestRedisQualityFailureCounter_ReturnsErrorWhenUnavailable(t *testing.T) {
+	t.Parallel()
+
+	id := ctype.NewID(304000000000000299)
+	if n, err := (redisQualityFailureCounter{}).Increment(context.Background(), id); err == nil {
+		t.Fatalf("nil Redis 必须返回错误而非 (%d, nil)", n)
+	}
+
+	deadRedis := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
+	t.Cleanup(func() { _ = deadRedis.Close() })
+	if n, err := (redisQualityFailureCounter{redis: deadRedis}).Increment(context.Background(), id); err == nil {
+		t.Fatalf("不可达 Redis 必须返回错误而非 (%d, nil)", n)
 	}
 }

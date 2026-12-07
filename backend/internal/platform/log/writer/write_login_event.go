@@ -1,8 +1,6 @@
 package writer
 
 import (
-	"encoding/json"
-
 	platformlog "myblogx/internal/platform/log"
 )
 
@@ -25,12 +23,10 @@ func EmitLoginEvent(deps Options, input LoginEventInput) {
 		base.ErrorMessage = input.Reason
 	}
 	if len(input.Extra) > 0 {
-		if byteData, err := json.Marshal(input.Extra); err == nil {
-			base.ExtraJSON = string(byteData)
-		}
+		base.ExtraJSON = encodeStringExtraJSON(input.Extra)
 	}
 
-	event := LoginEvent{
+	event := &LoginEvent{
 		baseEvent: base,
 		Username:  input.Username,
 		LoginType: input.LoginType.String(),
@@ -40,7 +36,7 @@ func EmitLoginEvent(deps Options, input LoginEventInput) {
 		UA:        input.UA,
 	}
 
-	emitRow(deps, platformlog.KindLogin, parseLevel(base.Level), event)
+	emitEncodedRow(deps, platformlog.KindLogin, parseLevel(base.Level), event)
 }
 
 // loginLevel 根据登录结果映射日志级别。

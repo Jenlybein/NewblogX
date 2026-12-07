@@ -1,0 +1,203 @@
+name: Nightly Verification
+
+on:
+  schedule:
+    # 每日 03:00 Asia/Shanghai（19:00 UTC）执行高样本随机属性测试、长时 fuzz 与 TLC 校验
+    - cron: "0 19 * * *"
+  workflow_dispatch:
+    inputs:
+      prop_runs:
+        description: "高样本属性测试迭代次数（rapid / fast-check，正整数）"
+        required: false
+        default: "1000"
+        type: string
+      fuzz_time:
+        description: "每个 Go Fuzz* 目标的运行时长（如 15s / 1m）"
+        required: false
+        default: "15s"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-verification-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: "1.25"
+  NODE_VERSION: "22"
+  TZ: Asia/Shanghai
+
+jobs:
+  backend-property:
+    name: nightly backend (property)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: 恢复 Go 模块缓存（只读）
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-go${{ env.GO_VERSION }}-${{ hashFiles('backend/go.sum') }}
+          restore-keys: |
+            gomod-v1-${{ runner.os }}-go${{ env.GO_VERSION }}-
+
+      - name: 运行高样本随机 seed rapid 属性测试
+        env:
+          RAW_PROP_RUNS: ${{ inputs.prop_runs || '1000' }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$RAW_PROP_RUNS" | grep -qE '^[1-9][0-9]*$'; then
+            echo "✗ prop_runs 必须为正整数，收到：$RAW_PROP_RUNS" >&2
+            exit 2
+          fi
+          mapfile -t pkgs < <(
+            grep -rlE '(proptest|rapid)\.(Check|MakeCheck)' --include='*_test.go' . \
+              | xargs -r -n1 dirname \
+              | sort -u
+          )
+          if [ "${#pkgs[@]}" -eq 0 ]; then
+            echo "✗ 未发现任何 rapid 属性测试包（禁止零目标假绿）" >&2
+            exit 1
+          fi
+          echo "发现 ${#pkgs[@]} 个属性测试包（BLOGX_PROP_SEED=random, BLOGX_PROP_RUNS=${RAW_PROP_RUNS}）："
+          printf '  - %s\n' "${pkgs[@]}"
+          BLOGX_PROP_SEED=random BLOGX_PROP_RUNS="$RAW_PROP_RUNS" go test -count=1 -v "${pkgs[@]}"
+
+  backend-fuzz:
+    name: nightly backend (fuzz)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: 恢复 Go 模块缓存（只读）
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-v1-${{ runner.os }}-go${{ env.GO_VERSION }}-${{ hashFiles('backend/go.sum') }}
+          restore-keys: |
+            gomod-v1-${{ runner.os }}-go${{ env.GO_VERSION }}-
+
+      - name: 自动发现并运行有界 Go Fuzz 目标
+        env:
+          RAW_FUZZ_TIME: ${{ inputs.fuzz_time || '15s' }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$RAW_FUZZ_TIME" | grep -qE '^[1-9][0-9]*(ms|s|m)$'; then
+            echo "✗ fuzz_time 格式非法（期望如 15s / 1m），收到：$RAW_FUZZ_TIME" >&2
+            exit 2
+          fi
+          mapfile -t targets < <(
+            grep -rnE '^func (Fuzz[A-Za-z0-9_]+)\(' --include='*_test.go' . \
+              | sed -E 's#^([^:]+):[0-9]+:func (Fuzz[A-Za-z0-9_]+)\(.*#\1|\2#' \
+              | sort -u
+          )
+          if [ "${#targets[@]}" -eq 0 ]; then
+            echo "✗ 未发现任何 Fuzz* 目标（禁止零目标假绿）" >&2
+            exit 1
+          fi
+          echo "发现 ${#targets[@]} 个 Fuzz 目标（fuzztime=${RAW_FUZZ_TIME}）："
+          for entry in "${targets[@]}"; do
+            file="${entry%%|*}"
+            fn="${entry#*|}"
+            pkg="$(dirname "$file")"
+            echo "── fuzzing ${pkg}#${fn} (${RAW_FUZZ_TIME}) ──"
+            go test -run='^$' -fuzz="^${fn}\$" -fuzztime="$RAW_FUZZ_TIME" "$pkg"
+          done
+
+  frontend-property:
+    name: nightly ${{ matrix.app }} (property)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [frontend, frontend_admin]
+    defaults:
+      run:
+        working-directory: ${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: 获取 pnpm store 路径
+        id: pnpm-store
+        run: echo "path=$(pnpm store path | tail -n 1)" >> "$GITHUB_OUTPUT"
+
+      - name: 恢复 pnpm store 缓存（只读）
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-v1-${{ runner.os }}-node${{ env.NODE_VERSION }}-${{ hashFiles('frontend/pnpm-lock.yaml', 'frontend_admin/pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-store-v1-${{ runner.os }}-node${{ env.NODE_VERSION }}-
+
+      - name: 安装依赖
+        run: node ../scripts/gates/install.mjs pnpm
+
+      - name: 运行高样本随机 seed fast-check 属性测试
+        env:
+          RAW_PROP_RUNS: ${{ inputs.prop_runs || '1000' }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$RAW_PROP_RUNS" | grep -qE '^[1-9][0-9]*$'; then
+            echo "✗ prop_runs 必须为正整数，收到：$RAW_PROP_RUNS" >&2
+            exit 2
+          fi
+          mapfile -t prop_files < <(find test -type f -name '*.prop.test.ts' | sort)
+          if [ "${#prop_files[@]}" -eq 0 ]; then
+            echo "✗ 未发现任何 *.prop.test.ts（禁止零目标假绿）" >&2
+            exit 1
+          fi
+          echo "发现 ${#prop_files[@]} 份属性测试（BLOGX_PROP_SEED=random, BLOGX_PROP_RUNS=${RAW_PROP_RUNS}）："
+          printf '  - %s\n' "${prop_files[@]}"
+          BLOGX_PROP_SEED=random BLOGX_PROP_RUNS="$RAW_PROP_RUNS" pnpm exec vitest run "${prop_files[@]}"
+
+  tla-verification:
+    name: nightly verification (ledger + TLC)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: 缓存 tla2tools.jar（单一版本来源）
+        uses: actions/cache@v4
+        with:
+          path: .cache/blogx-tools
+          key: tla-tools-v1-${{ runner.os }}-${{ hashFiles('scripts/tool-versions.env') }}
+
+      - name: 安装并校验 tla2tools.jar（单一版本来源）
+        run: node scripts/gates/install.mjs tla
+
+      - name: 运行门禁自检（台账 + nightly 配对 + TLC 违例演练）
+        run: node scripts/check-verification.mjs --self-test --tla
+
+      - name: 运行 Nightly 扩界 TLA+ 检验与台账校验（严格模式）
+        run: node scripts/check-verification.mjs --strict-bugs --tla-nightly

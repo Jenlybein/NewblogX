@@ -2,9 +2,30 @@ package contentfilter
 
 import (
 	"sort"
+	"sync"
+	"unsafe"
 
 	"github.com/yihleego/trie"
 )
+
+const (
+	maxPooledShadowBytes = 64 << 10
+	maxPooledShadowIndex = 16 << 10
+)
+
+type shadowScratch struct {
+	buf   []byte
+	index []int
+}
+
+var shadowScratchPool = sync.Pool{
+	New: func() any {
+		return &shadowScratch{
+			buf:   make([]byte, 0, 512),
+			index: make([]int, 0, 256),
+		}
+	},
+}
 
 // span 是原文上的一段 rune 区间 [start, end)。
 type span struct {
@@ -20,23 +41,42 @@ type matchSpan struct {
 
 // apply 是 Filter 的实现：归一化 → 影子串匹配 → 映射回原文 → 分组 → 替换。
 func (m *matcher) apply(text string) Result {
-	orig := []rune(text)
-	folded := make([]rune, len(orig))
-	for i, r := range orig {
-		folded[i] = foldRune(r)
-	}
-	shadow, shadowIndex := buildShadow(folded)
-	if len(shadow) == 0 {
+	if len(m.meta) == 0 {
 		return Result{Masked: text}
 	}
-	shadowText := string(shadow)
 
-	dictSpans := m.findSpans(m.dict, shadowText, shadowIndex)
+	sc := shadowScratchPool.Get().(*shadowScratch)
+	sc.buf = sc.buf[:0]
+	sc.index = sc.index[:0]
+	defer func() {
+		if cap(sc.buf) <= maxPooledShadowBytes && cap(sc.index) <= maxPooledShadowIndex {
+			shadowScratchPool.Put(sc)
+		}
+	}()
+
+	sc.buf, sc.index = buildShadowUTF8(text, sc.buf, sc.index)
+	if len(sc.index) == 0 {
+		return Result{Masked: text}
+	}
+	// trie.FindAll 仅同步遍历入参构造内部 []rune，不会持有 shadowText 引用；
+	// sc.buf 在函数返回前不会被修改或归还池中，零拷贝转为 string 安全无竞态。
+	shadowText := unsafe.String(unsafe.SliceData(sc.buf), len(sc.buf))
+
+	dictSpans := m.findSpans(m.dict, shadowText, sc.index)
 	if len(dictSpans) == 0 {
 		return Result{Masked: text}
 	}
+
+	// 仅在真正命中词表时才分配原文 []rune 切片（99% 干净文本零分配此切片）。
+	orig := []rune(text)
 	sortSpans(dictSpans)
-	whiteSpans := m.findSpans(m.white, shadowText, shadowIndex)
+	var whiteSpans []matchSpan
+	if m.hasWhite {
+		whiteSpans = m.findSpans(m.white, shadowText, sc.index)
+		if len(whiteSpans) > 1 {
+			sortSpans(whiteSpans)
+		}
+	}
 
 	hits := make([]Hit, 0, 4)
 	position := make(map[string]int, 4)
@@ -65,7 +105,10 @@ func (m *matcher) apply(text string) Result {
 		}
 	}
 	merged := mergeSpans(mask)
-	return Result{Masked: replaceRunes(orig, merged), Hits: hits, MaskedSpans: len(merged)}
+	if len(merged) == 0 {
+		return Result{Masked: text, Hits: hits, MaskedSpans: 0}
+	}
+	return Result{Masked: replaceRunesInPlace(orig, merged), Hits: hits, MaskedSpans: len(merged)}
 }
 
 // findSpans 在影子串上跑一次 AC，把命中区间映射回原文。
@@ -101,12 +144,16 @@ func sortSpans(spans []matchSpan) {
 }
 
 // coveredBy 判断一段区间是否被任意白名单区间完整包住。
+// whites 已按起点升序排列，起点超过 target.start 时可提前终止扫描。
 //
 // 用"完整包住"而不是"有交集"：白名单是短语级的豁免（"观察这个词所在的短语"），
 // 只要有一部分露在白名单之外，就该照常替换。
 func coveredBy(target span, whites []matchSpan) bool {
 	for _, white := range whites {
-		if white.spans.start <= target.start && white.spans.end >= target.end {
+		if white.spans.start > target.start {
+			break
+		}
+		if white.spans.end >= target.end {
 			return true
 		}
 	}
@@ -162,25 +209,20 @@ func mergeSpans(spans []span) []span {
 	return append(merged, current)
 }
 
-// replaceRunes 把给定区间里的 rune 换成 `*`，长度不变。
-func replaceRunes(orig []rune, spans []span) string {
-	if len(spans) == 0 {
-		return string(orig)
-	}
-	out := make([]rune, len(orig))
-	copy(out, orig)
+// replaceRunesInPlace 直接就地将局部副本 orig 的给定区间替换为 `*`，长度不变。
+func replaceRunesInPlace(orig []rune, spans []span) string {
 	for _, s := range spans {
 		start := s.start
 		if start < 0 {
 			start = 0
 		}
 		end := s.end
-		if end > len(out) {
-			end = len(out)
+		if end > len(orig) {
+			end = len(orig)
 		}
 		for i := start; i < end; i++ {
-			out[i] = '*'
+			orig[i] = '*'
 		}
 	}
-	return string(out)
+	return string(orig)
 }

@@ -2,8 +2,6 @@ package readmodel
 
 import (
 	"context"
-	"fmt"
-	"strconv"
 
 	"myblogx/internal/kernel/ctype"
 	redis_service "myblogx/internal/platform/redis"
@@ -34,7 +32,7 @@ func (r CommentCounterReader) Batch(commentIDs []ctype.ID) CommentBatchCounters 
 	}
 
 	ctx := context.Background()
-	fields := buildBatchFields(commentIDs)
+	fields := redis_service.BuildBatchFields(commentIDs)
 	pipe := r.Cache.Client.Pipeline()
 	defer pipe.Close()
 
@@ -46,33 +44,10 @@ func (r CommentCounterReader) Batch(commentIDs []ctype.ID) CommentBatchCounters 
 	}
 
 	if values, err := replyCmd.Result(); err == nil {
-		counters.ReplyMap = decodeBatchValues(commentIDs, values)
+		counters.ReplyMap = redis_service.DecodeBatchValues(commentIDs, values)
 	}
 	if values, err := diggCmd.Result(); err == nil {
-		counters.DiggMap = decodeBatchValues(commentIDs, values)
+		counters.DiggMap = redis_service.DecodeBatchValues(commentIDs, values)
 	}
 	return counters
-}
-
-func buildBatchFields(ids []ctype.ID) []string {
-	fields := make([]string, 0, len(ids))
-	for _, id := range ids {
-		fields = append(fields, id.String())
-	}
-	return fields
-}
-
-func decodeBatchValues(ids []ctype.ID, values []any) map[ctype.ID]int {
-	result := make(map[ctype.ID]int, len(ids))
-	for i, raw := range values {
-		if raw == nil || i >= len(ids) {
-			continue
-		}
-		num, err := strconv.Atoi(fmt.Sprint(raw))
-		if err != nil {
-			continue
-		}
-		result[ids[i]] = num
-	}
-	return result
 }

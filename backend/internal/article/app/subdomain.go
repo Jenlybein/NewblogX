@@ -30,7 +30,7 @@ func (s *Service) ListCategories(ctx context.Context, viewer domain.Viewer, targ
 		return nil, domain.ErrForbidden
 	}
 	var out []*taxonomy.Category
-	err := s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
+	err := s.readOnly(ctx, func(ctx context.Context, r Repos) error {
 		var err error
 		out, err = r.Categories().ListByUser(ctx, target)
 		return err
@@ -146,7 +146,7 @@ func (s *Service) ListTags(ctx context.Context, viewer domain.Viewer, includeDis
 		includeDisabled = false
 	}
 	var out []*taxonomy.Tag
-	err := s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
+	err := s.readOnly(ctx, func(ctx context.Context, r Repos) error {
 		var err error
 		out, err = r.Tags().List(ctx, includeDisabled)
 		return err
@@ -313,7 +313,7 @@ func (s *Service) ListFolders(ctx context.Context, viewer domain.Viewer, target 
 		return nil, domain.ErrForbidden
 	}
 	var out []*favorite.Folder
-	err := s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
+	err := s.readOnly(ctx, func(ctx context.Context, r Repos) error {
 		var err error
 		out, err = r.Favorites().ListFolders(ctx, favorite.ListFoldersQuery{
 			UserID:        target,
@@ -423,7 +423,7 @@ func (s *Service) ListFavoriteItems(ctx context.Context, viewer domain.Viewer, f
 		items []*favorite.Item
 		total int64
 	)
-	err := s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
+	err := s.readOnly(ctx, func(ctx context.Context, r Repos) error {
 		f, err := r.Favorites().FindFolder(ctx, folderID)
 		if err != nil {
 			return err
@@ -481,7 +481,7 @@ func (s *Service) ListReviewTasks(ctx context.Context, viewer domain.Viewer, sta
 		compliances map[ctype.ID]*risk.Record
 		total       int64
 	)
-	err := s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
+	err := s.readOnly(ctx, func(ctx context.Context, r Repos) error {
 		var err error
 		if sortBy == ReviewSortRisk {
 			// 风险排序：取整个筛选范围；total 就是实际条目数。
@@ -591,7 +591,7 @@ func (s *Service) ReviewTaskContent(ctx context.Context, viewer domain.Viewer, t
 		return "", domain.ErrForbidden
 	}
 	var content string
-	err := s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
+	err := s.readOnly(ctx, func(ctx context.Context, r Repos) error {
 		task, err := r.Reviews().Find(ctx, taskID.Uint64())
 		if err != nil {
 			return err
@@ -713,7 +713,7 @@ func (s *Service) SetVisibility(ctx context.Context, viewer domain.Viewer, artic
 // 由 HTTP 层决定是返回 404 还是展示"未知作者"。
 func (s *Service) AuthorProfile(ctx context.Context, userID domain.UserID) (AuthorView, error) {
 	var v AuthorView
-	err := s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
+	err := s.readOnly(ctx, func(ctx context.Context, r Repos) error {
 		var err error
 		v, err = r.Users().Profile(ctx, userID)
 		if err != nil {

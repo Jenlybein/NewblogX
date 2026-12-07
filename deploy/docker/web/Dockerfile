@@ -20,6 +20,10 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
     pnpm install --frozen-lockfile --store-dir=/pnpm/store
 
 COPY frontend ./
+# 层序约束（ADR-0003）：swagger.json 必须在 pnpm install 之后复制，避免接口变更击穿依赖缓存层；
+# 位于 COPY frontend ./ 之后再派生 openapi.d.ts，确保不被本地残留文件覆盖。
+COPY backend/docs/swagger.json /build/backend/docs/swagger.json
+RUN pnpm openapi:types
 
 RUN pnpm exec nuxt build
 

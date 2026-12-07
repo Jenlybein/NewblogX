@@ -40,28 +40,44 @@ type CdcEventListRequest struct {
 	Module          string `form:"module"`
 }
 
-type ReplayEventListRequest struct {
-	page.PageInfo
-	StartAt         string `form:"start_at"`
-	EndAt           string `form:"end_at"`
-	Service         string `form:"service"`
-	Level           string `form:"level"`
-	Stream          string `form:"stream"`
-	SourceTable     string `form:"source_table"`
-	Action          string `form:"action"`
-	TargetKey       string `form:"target_key"`
-	Result          string `form:"result"`
-	RetryCount      *int   `form:"retry_count"`
-	RequestID       string `form:"request_id"`
-	RequestIDPrefix bool   `form:"request_id_prefix"`
-	TraceID         string `form:"trace_id"`
-	TraceIDPrefix   bool   `form:"trace_id_prefix"`
-	CdcJobID        string `form:"cdc_job_id"`
-	CdcJobIDPrefix  bool   `form:"cdc_job_id_prefix"`
-	ErrorCode       string `form:"error_code"`
-	ErrorMessage    string `form:"error_message"`
-	EventName       string `form:"event_name"`
-	Module          string `form:"module"`
+type ReplayEventListRequest = CdcEventListRequest
+
+func toCdcEventQuery(cr CdcEventListRequest) clickhouse.CdcEventQuery {
+	return clickhouse.CdcEventQuery{
+		PageInfo:        page.PageInfo{Limit: cr.Limit, Page: cr.Page, Key: cr.Key},
+		LogTimeRange:    clickhouse.LogTimeRange{StartAt: cr.StartAt, EndAt: cr.EndAt},
+		Key:             cr.Key,
+		Service:         cr.Service,
+		Level:           cr.Level,
+		Stream:          cr.Stream,
+		SourceTable:     cr.SourceTable,
+		Action:          cr.Action,
+		TargetKey:       cr.TargetKey,
+		Result:          cr.Result,
+		RetryCount:      cr.RetryCount,
+		RequestID:       cr.RequestID,
+		RequestIDPrefix: cr.RequestIDPrefix,
+		TraceID:         cr.TraceID,
+		TraceIDPrefix:   cr.TraceIDPrefix,
+		CdcJobID:        cr.CdcJobID,
+		CdcJobIDPrefix:  cr.CdcJobIDPrefix,
+		ErrorCode:       cr.ErrorCode,
+		ErrorMessage:    cr.ErrorMessage,
+		EventName:       cr.EventName,
+		Module:          cr.Module,
+	}
+}
+
+func respondEventDetail[T any](c *gin.Context, item *T, err error, notFoundMsg string) {
+	if err != nil {
+		if err == sql.ErrNoRows {
+			res.FailWithMsg(notFoundMsg, c)
+			return
+		}
+		res.Fail(err, c)
+		return
+	}
+	res.OkWithData(item, c)
 }
 
 type ChainQueryRequest struct {
@@ -133,37 +149,7 @@ type ChainQueryResponse struct {
 // @Success 200 {object} kernel.Envelope[kernel.ListData[clickhouse.CdcEventRecord]]
 // @Router /logs/cdc [get]
 func (h *Handler) CdcEventListView(c *gin.Context) {
-	cr := bindQuery[CdcEventListRequest](c)
-	list, count, err := clickhouse.ListCdcEvents(h.logs, clickhouse.CdcEventQuery{
-		PageInfo: page.PageInfo{
-			Limit: cr.Limit,
-			Page:  cr.Page,
-			Key:   cr.Key,
-		},
-		LogTimeRange: clickhouse.LogTimeRange{
-			StartAt: cr.StartAt,
-			EndAt:   cr.EndAt,
-		},
-		Key:             cr.Key,
-		Service:         cr.Service,
-		Level:           cr.Level,
-		Stream:          cr.Stream,
-		SourceTable:     cr.SourceTable,
-		Action:          cr.Action,
-		TargetKey:       cr.TargetKey,
-		Result:          cr.Result,
-		RetryCount:      cr.RetryCount,
-		RequestID:       cr.RequestID,
-		RequestIDPrefix: cr.RequestIDPrefix,
-		TraceID:         cr.TraceID,
-		TraceIDPrefix:   cr.TraceIDPrefix,
-		CdcJobID:        cr.CdcJobID,
-		CdcJobIDPrefix:  cr.CdcJobIDPrefix,
-		ErrorCode:       cr.ErrorCode,
-		ErrorMessage:    cr.ErrorMessage,
-		EventName:       cr.EventName,
-		Module:          cr.Module,
-	})
+	list, count, err := clickhouse.ListCdcEvents(h.logs, toCdcEventQuery(bindQuery[CdcEventListRequest](c)))
 	if err != nil {
 		res.Fail(err, c)
 		return
@@ -180,17 +166,8 @@ func (h *Handler) CdcEventListView(c *gin.Context) {
 // @Success 200 {object} kernel.Envelope[clickhouse.CdcEventRecord]
 // @Router /logs/cdc/{id} [get]
 func (h *Handler) CdcEventDetailView(c *gin.Context) {
-	cr := middleware.GetBindUri[IDRequest](c)
-	item, err := clickhouse.GetCdcEvent(h.logs, cr.ID.Uint64())
-	if err != nil {
-		if err == sql.ErrNoRows {
-			res.FailWithMsg("CDC 执行日志不存在", c)
-			return
-		}
-		res.Fail(err, c)
-		return
-	}
-	res.OkWithData(item, c)
+	item, err := clickhouse.GetCdcEvent(h.logs, middleware.GetBindUri[IDRequest](c).ID.Uint64())
+	respondEventDetail(c, item, err, "CDC 执行日志不存在")
 }
 
 // ReplayEventListView 回放日志列表（管理员）。
@@ -224,37 +201,7 @@ func (h *Handler) CdcEventDetailView(c *gin.Context) {
 // @Success 200 {object} kernel.Envelope[kernel.ListData[clickhouse.ReplayEventRecord]]
 // @Router /logs/replay [get]
 func (h *Handler) ReplayEventListView(c *gin.Context) {
-	cr := bindQuery[ReplayEventListRequest](c)
-	list, count, err := clickhouse.ListReplayEvents(h.logs, clickhouse.ReplayEventQuery{
-		PageInfo: page.PageInfo{
-			Limit: cr.Limit,
-			Page:  cr.Page,
-			Key:   cr.Key,
-		},
-		LogTimeRange: clickhouse.LogTimeRange{
-			StartAt: cr.StartAt,
-			EndAt:   cr.EndAt,
-		},
-		Key:             cr.Key,
-		Service:         cr.Service,
-		Level:           cr.Level,
-		Stream:          cr.Stream,
-		SourceTable:     cr.SourceTable,
-		Action:          cr.Action,
-		TargetKey:       cr.TargetKey,
-		Result:          cr.Result,
-		RetryCount:      cr.RetryCount,
-		RequestID:       cr.RequestID,
-		RequestIDPrefix: cr.RequestIDPrefix,
-		TraceID:         cr.TraceID,
-		TraceIDPrefix:   cr.TraceIDPrefix,
-		CdcJobID:        cr.CdcJobID,
-		CdcJobIDPrefix:  cr.CdcJobIDPrefix,
-		ErrorCode:       cr.ErrorCode,
-		ErrorMessage:    cr.ErrorMessage,
-		EventName:       cr.EventName,
-		Module:          cr.Module,
-	})
+	list, count, err := clickhouse.ListReplayEvents(h.logs, toCdcEventQuery(bindQuery[ReplayEventListRequest](c)))
 	if err != nil {
 		res.Fail(err, c)
 		return
@@ -271,17 +218,8 @@ func (h *Handler) ReplayEventListView(c *gin.Context) {
 // @Success 200 {object} kernel.Envelope[clickhouse.ReplayEventRecord]
 // @Router /logs/replay/{id} [get]
 func (h *Handler) ReplayEventDetailView(c *gin.Context) {
-	cr := middleware.GetBindUri[IDRequest](c)
-	item, err := clickhouse.GetReplayEvent(h.logs, cr.ID.Uint64())
-	if err != nil {
-		if err == sql.ErrNoRows {
-			res.FailWithMsg("回放日志不存在", c)
-			return
-		}
-		res.Fail(err, c)
-		return
-	}
-	res.OkWithData(item, c)
+	item, err := clickhouse.GetReplayEvent(h.logs, middleware.GetBindUri[IDRequest](c).ID.Uint64())
+	respondEventDetail(c, item, err, "回放日志不存在")
 }
 
 // ChainQueryView 全链路日志聚合查询（管理员）。
@@ -358,7 +296,7 @@ func (h *Handler) ChainQueryView(c *gin.Context) {
 		return
 	}
 
-	cdcLogs, _, err := clickhouse.ListCdcEvents(opts, clickhouse.CdcEventQuery{
+	pipelineQuery := clickhouse.CdcEventQuery{
 		PageInfo:        page,
 		LogTimeRange:    timeRange,
 		Stream:          cr.Stream,
@@ -368,22 +306,13 @@ func (h *Handler) ChainQueryView(c *gin.Context) {
 		TraceIDPrefix:   cr.TraceIDPrefix,
 		CdcJobID:        cr.CdcJobID,
 		CdcJobIDPrefix:  cr.CdcJobIDPrefix,
-	})
+	}
+	cdcLogs, _, err := clickhouse.ListCdcEvents(opts, pipelineQuery)
 	if err != nil {
 		res.Fail(err, c)
 		return
 	}
-	replayLogs, _, err := clickhouse.ListReplayEvents(opts, clickhouse.ReplayEventQuery{
-		PageInfo:        page,
-		LogTimeRange:    timeRange,
-		Stream:          cr.Stream,
-		RequestID:       cr.RequestID,
-		RequestIDPrefix: cr.RequestIDPrefix,
-		TraceID:         cr.TraceID,
-		TraceIDPrefix:   cr.TraceIDPrefix,
-		CdcJobID:        cr.CdcJobID,
-		CdcJobIDPrefix:  cr.CdcJobIDPrefix,
-	})
+	replayLogs, _, err := clickhouse.ListReplayEvents(opts, pipelineQuery)
 	if err != nil {
 		res.Fail(err, c)
 		return

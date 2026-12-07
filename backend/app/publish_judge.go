@@ -152,14 +152,14 @@ type redisQualityFailureCounter struct {
 
 func (c redisQualityFailureCounter) Increment(ctx context.Context, articleID articledomain.ArticleID) (int, error) {
 	if c.redis == nil {
-		return 0, nil
+		return 0, errors.New("redis quality failure counter unavailable")
 	}
 	key := scoreFailureKeyPrefix + articleID.String()
 	pipe := c.redis.Pipeline()
 	incr := pipe.Incr(ctx, key)
 	pipe.Expire(ctx, key, scoreFailureTTL)
 	if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
-		return 0, nil
+		return 0, err
 	}
 	return int(incr.Val()), nil
 }

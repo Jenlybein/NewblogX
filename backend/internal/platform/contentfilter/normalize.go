@@ -2,7 +2,17 @@ package contentfilter
 
 import (
 	"unicode"
+	"unicode/utf8"
 )
+
+// asciiSeparator 预计算 ASCII 范围（0..127）的分隔符表，与 unicode.IsSpace/IsPunct/IsSymbol 逐位等价。
+var asciiSeparator [128]bool
+
+func init() {
+	for r := rune(0); r < 128; r++ {
+		asciiSeparator[r] = unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r)
+	}
+}
 
 // zeroWidthSentinel 是零宽字符归一化后的占位符。
 //
@@ -16,10 +26,16 @@ const zeroWidthSentinel = '\uFFFF'
 // 只做"一个 rune 换一个 rune"的变换：整段 NFKC 会改变 rune 数量（例如 ㍿ → 株式会社），
 // 命中区间就无法映射回原文，替换一定错位。所以这里逐 rune 折叠，不做组合展开。
 func foldRune(r rune) rune {
+	// 高频快路径：ASCII 小写字母、数字与常用 CJK 统一表意文字无需折叠。
+	if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || (r >= 0x4E00 && r <= 0x9FFF) {
+		return r
+	}
+	// 全角 ASCII（U+FF01–U+FF5E）与半角 ASCII 一一对应；先折到半角再做大小写折叠，
+	// 否则全角大写 'Ａ'..'Ｚ' 只折到 'A'..'Z'（"ＶＰＮ" 绕过 "vpn"，且 foldRune 不幂等）。
+	if r >= 0xFF01 && r <= 0xFF5E {
+		r -= 0xFEE0
+	}
 	switch {
-	// 全角 ASCII（U+FF01–U+FF5E）与半角 ASCII 一一对应。
-	case r >= 0xFF01 && r <= 0xFF5E:
-		return r - 0xFEE0
 	// 全角空格折叠为普通空格（同样 1:1）。
 	case r == 0x3000:
 		return ' '
@@ -52,6 +68,13 @@ func isZeroWidth(r rune) bool {
 // 代价是匹配会跨过标点（"办、假、证" 也命中"办假证"），这是有意的取舍 ——
 // 关键词命中只影响替换与风险页，不做自动拒绝。
 func isSeparator(r rune) bool {
+	if r < 128 {
+		return asciiSeparator[r]
+	}
+	// CJK 统一表意文字（U+4E00–U+9FFF）全部为字母类（Lo），不含空白/标点/符号。
+	if r >= 0x4E00 && r <= 0x9FFF {
+		return false
+	}
 	if r == zeroWidthSentinel {
 		return true
 	}
@@ -61,20 +84,19 @@ func isSeparator(r rune) bool {
 	return unicode.IsPunct(r) || unicode.IsSymbol(r)
 }
 
-// buildShadow 生成"压掉空白与分隔符"的影子串，并记录每个字符映射回原文的 rune 下标。
-//
-// shadow 里第 i 个字符来自原文（归一化之后）的第 shadowIndex[i] 个 rune。
-func buildShadow(folded []rune) (shadow []rune, shadowIndex []int) {
-	shadow = make([]rune, 0, len(folded))
-	shadowIndex = make([]int, 0, len(folded))
-	for i, r := range folded {
-		if isSeparator(r) {
-			continue
+// buildShadowUTF8 在单遍扫描中完成归一化 + 去分隔符 + UTF-8 写入，并同步记录
+// 每个影子字符映射回原文的 rune 下标，避免分配中间 []rune 切片。
+func buildShadowUTF8(text string, buf []byte, index []int) ([]byte, []int) {
+	origPos := 0
+	for _, r := range text {
+		folded := foldRune(r)
+		if !isSeparator(folded) {
+			buf = utf8.AppendRune(buf, folded)
+			index = append(index, origPos)
 		}
-		shadow = append(shadow, r)
-		shadowIndex = append(shadowIndex, i)
+		origPos++
 	}
-	return shadow, shadowIndex
+	return buf, index
 }
 
 // compact 把任意字符串压成影子串（词表与白名单走同一条归一化路径）。

@@ -13,6 +13,10 @@ type Repository interface {
 	// Find 按 ID 读取；不存在时返回 ErrArticleNotFound。
 	Find(ctx context.Context, id ArticleID) (*Article, error)
 
+	// FindForUpdate 在写事务内加排他行锁读取（SELECT ... FOR UPDATE，零 DDL）；
+	// 用于在 InnoDB REPEATABLE READ 下串行化同一篇文章的并发状态迁移与转人工任务创建（INV-PUB-007）。
+	FindForUpdate(ctx context.Context, id ArticleID) (*Article, error)
+
 	// FindIncludingDeleted 按 ID 读取，**包含已软删的文章**。
 	//
 	// 只给"关系行还在、文章已被删"的后台读面用（旧扁平 LEFT JOIN 的等价物）：

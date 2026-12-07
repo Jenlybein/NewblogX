@@ -1,0 +1,2 @@
+go test fuzz v1
+string("> - $$\n>   w := w + \\eta y x\n>   $$\n")

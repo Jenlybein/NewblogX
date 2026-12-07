@@ -17,56 +17,12 @@ const siteState = vi.hoisted(() => ({
   phoneLogin: true,
 }));
 
-vi.mock("naive-ui", () => {
-  const NModal = defineComponent({
-    name: "NModal",
-    props: {
-      show: {
-        type: Boolean,
-        default: false,
-      },
-    },
-    emits: ["update:show"],
-    setup(props, { slots }) {
-      return () => (props.show ? h("div", { "data-test": "auth-modal" }, slots.default?.()) : null);
-    },
-  });
-
-  const NCard = defineComponent({
-    name: "NCard",
-    setup(_, { slots }) {
-      return () => h("section", { "data-test": "auth-card" }, slots.default?.());
-    },
-  });
-
-  const NTabs = defineComponent({
-    name: "NTabs",
-    emits: ["update:value"],
-    setup(_, { slots }) {
-      return () => h("div", { "data-test": "auth-tabs" }, slots.default?.());
-    },
-  });
-
-  const NTabPane = defineComponent({
-    name: "NTabPane",
-    props: {
-      name: {
-        type: String,
-        required: true,
-      },
-    },
-    setup(props, { slots }) {
-      return () => h("div", { "data-tab-name": props.name }, slots.default?.());
-    },
-  });
-
-  return {
-    NModal,
-    NCard,
-    NTabs,
-    NTabPane,
-  };
-});
+vi.mock("naive-ui", async () =>
+  (await import("../helpers/naiveStubs")).createNaiveStubs({
+    modalTestId: "auth-modal",
+    cardTestId: "auth-card",
+  }),
+);
 
 vi.mock("~/stores/ui", () => ({
   useUiStore: () => authModalState,

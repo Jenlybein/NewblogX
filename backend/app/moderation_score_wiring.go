@@ -60,9 +60,6 @@ func WireModeration(infra *Infra) (*moderationapp.Service, *moderationhttp.Handl
 	return moderationService, h
 }
 
-// Moderation 返回装配好的计分服务（可能是 nil）。
-func Moderation() *moderationapp.Service { return moderationService }
-
 // moderationIDs 用雪花生成事件 / 申诉 ID。
 type moderationIDs struct{}
 

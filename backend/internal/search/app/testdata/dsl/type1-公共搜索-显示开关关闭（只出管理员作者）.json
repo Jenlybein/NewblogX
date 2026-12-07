@@ -19,8 +19,7 @@
     "author_is_admin",
     "category_id",
     "category",
-    "content_head",
-    "content_parts"
+    "content_head"
   ],
   "from": 0,
   "highlight": {

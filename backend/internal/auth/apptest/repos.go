@@ -518,9 +518,6 @@ func (r *Repos) Sessions() *Sessions { return r.sessions }
 // Issuer 返回令牌签发器。
 func (r *Repos) Issuer() *Issuer { return r.issuer }
 
-// Secrets 返回随机串生成器。
-func (r *Repos) Secrets() *Secrets { return r.secrets }
-
 // Blacklist 返回黑名单。
 func (r *Repos) Blacklist() *Blacklist { return r.blacklist }
 
@@ -532,12 +529,6 @@ func (r *Repos) Credentials() *Credentials { return r.creds }
 
 // Clock 返回时钟。
 func (r *Repos) Clock() *Clock { return r.clock }
-
-// WithTTL 覆盖令牌有效期。
-func (r *Repos) WithTTL(access, refresh time.Duration) *Repos {
-	r.opts = app.Options{AccessTTL: access, RefreshTTL: refresh}
-	return r
-}
 
 // Service 组装出 app.Service。
 func (r *Repos) Service() *app.Service { return r.ServiceWith() }

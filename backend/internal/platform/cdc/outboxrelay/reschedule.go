@@ -35,16 +35,21 @@ func (e *RescheduleError) Error() string {
 	return fmt.Sprintf("事件推迟到 %s 重投：%s", e.At.Format(time.RFC3339), e.Reason)
 }
 
-// markScheduled 把一条事件改回 pending 并设好下次可领取时间。
-func (r *Relay) markScheduled(ctx context.Context, id ctype.ID, row outboxRow, re *RescheduleError) error {
-	now := time.Now()
+// markScheduled 把一条事件改回 pending 并设好下次可领取时间（带租约围栏，不消耗重试预算）。
+func (r *Relay) markScheduled(ctx context.Context, id ctype.ID, claimedAttempts int, leaseAt time.Time, re *RescheduleError) error {
+	now := time.Now().Truncate(time.Millisecond)
+	restoredAttempts := claimedAttempts - 1
+	if restoredAttempts < 0 {
+		restoredAttempts = 0
+	}
 	return r.db.WithContext(ctx).Model(&outboxRow{}).
-		Where("id = ?", id).
+		Where("id = ? AND status = ? AND attempts = ? AND updated_at = ?",
+			id, OutboxStatusProcessing, claimedAttempts, leaseAt).
 		Updates(map[string]any{
 			"status":       OutboxStatusPending,
 			"available_at": re.At,
-			"attempts":     row.Attempts,
-			"last_error":   re.Reason,
+			"attempts":     restoredAttempts,
+			"last_error":   truncate(re.Reason, 500),
 			"updated_at":   now,
 		}).Error
 }

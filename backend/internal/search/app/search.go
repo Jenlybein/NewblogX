@@ -2,8 +2,6 @@
 package app
 
 import (
-	"encoding/json"
-	"errors"
 	"math"
 	"strings"
 
@@ -30,7 +28,7 @@ func Search(req domain.Request, viewer *domain.Viewer, likeTagIDs []ctype.ID, co
 	if err != nil {
 		return domain.Response{}, err
 	}
-	extra := extraBodyBySort(normalized.Sort, normalized.Key)
+	extra := extraBodyBySort(normalized.Sort, normalized.Key, normalized.IncludeContentParts)
 	return execute(counters, esClient, normalized, query, extra, resolveIndex(index))
 }
 
@@ -421,24 +419,24 @@ func extractBool(query map[string]any) (map[string]any, bool) {
 	return boolQuery, ok
 }
 
-func extraBodyBySort(sort int8, key string) map[string]any {
+func extraBodyBySort(sort int8, key string, includeContentParts bool) map[string]any {
 	switch sort {
 	case 2:
-		return extraBody("created_at", key)
+		return extraBody("created_at", key, includeContentParts)
 	case 3:
-		return extraBody("comment_count", key)
+		return extraBody("comment_count", key, includeContentParts)
 	case 4:
-		return extraBody("digg_count", key)
+		return extraBody("digg_count", key, includeContentParts)
 	case 5:
-		return extraBody("favor_count", key)
+		return extraBody("favor_count", key, includeContentParts)
 	case 6:
-		return extraBody("view_count", key)
+		return extraBody("view_count", key, includeContentParts)
 	default:
-		return extraBody("", key)
+		return extraBody("", key, includeContentParts)
 	}
 }
 
-func extraBody(sortField, key string) map[string]any {
+func extraBody(sortField, key string, includeContentParts bool) map[string]any {
 	sortList := make([]any, 0, 2)
 	if sortField != "" {
 		sortList = append(sortList, map[string]any{sortField: map[string]any{"order": "desc"}})
@@ -453,7 +451,10 @@ func extraBody(sortField, key string) map[string]any {
 	}
 	highlightFields := map[string]any{}
 	if strings.TrimSpace(key) != "" {
-		sourceFields = append(sourceFields, "content_head", "content_parts")
+		sourceFields = append(sourceFields, "content_head")
+		if includeContentParts {
+			sourceFields = append(sourceFields, "content_parts")
+		}
 		highlightFields["title"] = map[string]any{}
 		highlightFields["abstract"] = map[string]any{"fragment_size": 120, "number_of_fragments": 1}
 		highlightFields["content_parts.content"] = map[string]any{"fragment_size": 120, "number_of_fragments": 1}
@@ -500,34 +501,28 @@ func execute(counters domain.CounterReader, esClient *elasticsearch.Client, req 
 	// 页面/条数在后面解析响应时还要用（算总页数、拼 has_more），这里再取一次。
 	page, limit := req.NormalizePage(), req.GetLimit()
 
-	resp := es_service.SearchBody(esClient, index, body)
-	if !resp.Success {
-		return domain.Response{}, errors.New(resp.Msg)
+	var raw esSearchResponse
+	if err := es_service.SearchBodyInto(esClient, index, body, &raw); err != nil {
+		return domain.Response{}, err
 	}
-	data, ok := resp.Data.(map[string]any)
-	if !ok {
+	if raw.Hits == nil {
 		return domain.Response{}, apperr.New(apperr.CodeSearchResultInvalid)
 	}
 
-	list := extract(counters, data)
+	hits := raw.Hits.Hits
 	pagination := domain.Pagination{Mode: req.PageMode, Page: page, Limit: limit}
 	if req.PageMode == domain.PageModeHasMore {
-		if len(list) > limit {
+		// 先截断第 limit+1 条探针，再转换并批量查 Redis 实时计数，避免多解一行与多查一个 ID。
+		if len(hits) > limit {
 			pagination.HasMore = true
-			list = list[:limit]
+			hits = hits[:limit]
 		}
+		list := extractTypedHits(counters, hits)
 		return domain.Response{List: list, Pagination: pagination}, nil
 	}
 
-	total := 0
-	switch value := data["value"].(type) {
-	case float64:
-		total = int(value)
-	case json.Number:
-		if parsed, err := value.Int64(); err == nil {
-			total = int(parsed)
-		}
-	}
+	list := extractTypedHits(counters, hits)
+	total := raw.Hits.Total.Value
 	totalPages := 0
 	if total > 0 {
 		totalPages = int(math.Ceil(float64(total) / float64(limit)))
@@ -536,67 +531,6 @@ func execute(counters domain.CounterReader, esClient *elasticsearch.Client, req 
 	pagination.Total = &total
 	pagination.TotalPages = &totalPages
 	return domain.Response{List: list, Pagination: pagination}, nil
-}
-
-func extract(counters domain.CounterReader, data map[string]any) []domain.Item {
-	hits, _ := data["hits"].([]any)
-	list := make([]domain.Item, 0, len(hits))
-	for _, raw := range hits {
-		hit, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		source, ok := hit["_source"].(map[string]any)
-		if !ok {
-			continue
-		}
-		highlightMap, _ := hit["highlight"].(map[string]any)
-		articleID := sourceID(source, "id")
-		categoryMap, _ := source["category"].(map[string]any)
-		authorMap, _ := source["author"].(map[string]any)
-		highlight := buildHighlight(highlightMap)
-		contentHead := sourceString(source, "content_head")
-		if values := highlightValues(highlightMap, "content_head"); len(values) > 0 {
-			contentHead = values[0]
-		} else if values := highlightValues(highlightMap, "content_parts.content"); len(values) > 0 {
-			contentHead = values[0]
-		}
-
-		list = append(list, domain.Item{
-			ID:               articleID,
-			CreatedAt:        sourceTime(source, "created_at"),
-			UpdatedAt:        sourceTime(source, "updated_at"),
-			Title:            sourceString(source, "title"),
-			Abstract:         sourceString(source, "abstract"),
-			Content:          contentHead,
-			Part:             sourceContentParts(source, "content_parts"),
-			Cover:            sourceString(source, "cover"),
-			ViewCount:        sourceInt(source, "view_count"),
-			DiggCount:        sourceInt(source, "digg_count"),
-			CommentCount:     sourceInt(source, "comment_count"),
-			FavorCount:       sourceInt(source, "favor_count"),
-			CommentsToggle:   sourceBool(source, "comments_toggle"),
-			PublishStatus:    domain.ArticleStatus(sourceInt(source, "publish_status")),
-			VisibilityStatus: domain.VisibilityStatus(sourceString(source, "visibility_status")),
-			Tags:             sourceTags(source, "tags"),
-			AuthorIsAdmin:    sourceBool(source, "author_is_admin"),
-			Category: &domain.Category{
-				ID:    sourceID(source, "category_id"),
-				Title: sourceString(categoryMap, "title"),
-			},
-			Author: domain.Author{
-				ID:       sourceID(source, "author_id"),
-				Nickname: sourceString(authorMap, "nickname"),
-				Avatar:   sourceString(authorMap, "avatar"),
-			},
-			CategoryTitle: sourceString(categoryMap, "title"),
-			UserNickname:  sourceString(authorMap, "nickname"),
-			UserAvatar:    sourceString(authorMap, "avatar"),
-			Highlight:     highlight,
-			Score:         sourceFloat(hit, "_score"),
-		})
-	}
-	return normalizeMeta(counters, list)
 }
 
 func normalizeMeta(counters domain.CounterReader, list []domain.Item) []domain.Item {
@@ -635,41 +569,6 @@ func normalizeMeta(counters domain.CounterReader, list []domain.Item) []domain.I
 		}
 	}
 	return list
-}
-
-func buildHighlight(highlightMap map[string]any) *domain.Highlight {
-	if len(highlightMap) == 0 {
-		return nil
-	}
-	highlight := &domain.Highlight{}
-	if values := highlightValues(highlightMap, "title"); len(values) > 0 {
-		highlight.Title = values[0]
-	}
-	if values := highlightValues(highlightMap, "abstract"); len(values) > 0 {
-		highlight.Abstract = values[0]
-	} else if values := highlightValues(highlightMap, "content_head"); len(values) > 0 {
-		highlight.Abstract = values[0]
-	} else if values := highlightValues(highlightMap, "content_parts.content"); len(values) > 0 {
-		highlight.Abstract = values[0]
-	}
-	if highlight.Title == "" && highlight.Abstract == "" {
-		return nil
-	}
-	return highlight
-}
-
-func highlightValues(highlightMap map[string]any, field string) []string {
-	rawList, ok := highlightMap[field].([]any)
-	if !ok {
-		return nil
-	}
-	out := make([]string, 0, len(rawList))
-	for _, raw := range rawList {
-		if value, ok := raw.(string); ok {
-			out = append(out, value)
-		}
-	}
-	return out
 }
 
 func idValues(ids []ctype.ID) []string {

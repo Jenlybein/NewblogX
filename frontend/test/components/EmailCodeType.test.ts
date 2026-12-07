@@ -11,7 +11,6 @@
 // 用例断言的是真正出网的请求体，而不是 sendEmailCode 的入参，
 // 所以 services/auth.ts 里那张"用途 → type"的映射表也被覆盖到了。
 import { flushPromises, mount } from "@vue/test-utils";
-import { defineComponent, h } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const requestMock = vi.hoisted(() => vi.fn(async () => ({ id: "code-1" })));
@@ -22,36 +21,12 @@ const messageMock = vi.hoisted(() => ({
 }));
 
 // naive-ui 只保留"能挂载、能点按钮、能往输入框里打字"的最小实现。
-vi.mock("naive-ui", () => {
-  const NForm = defineComponent({
-    setup(_, { slots }) {
-      return () => h("form", slots.default?.());
-    },
-  });
-  const NFormItem = defineComponent({
-    setup(_, { slots }) {
-      return () => h("div", slots.default?.());
-    },
-  });
-  const NInput = defineComponent({
-    props: { value: { type: String, default: "" } },
-    emits: ["update:value"],
-    setup(props, { emit }) {
-      return () =>
-        h("input", {
-          value: props.value,
-          onInput: (event: Event) => emit("update:value", (event.target as HTMLInputElement).value),
-        });
-    },
-  });
-  const NButton = defineComponent({
-    props: { disabled: { type: Boolean, default: false } },
-    setup(props, { slots, attrs }) {
-      return () => h("button", { ...attrs, disabled: props.disabled }, slots.default?.());
-    },
-  });
-  return { NForm, NFormItem, NInput, NButton, useMessage: () => messageMock };
-});
+vi.mock("naive-ui", async () =>
+  (await import("../helpers/naiveStubs")).createNaiveStubs({
+    message: messageMock,
+    inputTag: "input",
+  }),
+);
 
 /**
  * 表单发码前会读站点开关（图形验证码）。这条用例只关心 `type`，

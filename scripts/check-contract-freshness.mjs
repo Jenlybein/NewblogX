@@ -188,7 +188,7 @@ for (const { path: p, method } of manifestData.paths) {
 if (!generated.equals(committed)) {
   const head = buf => JSON.stringify(buf.toString('utf8').slice(0, 160));
   cleanup();
-  fail('STALE', `重新生成的契约与已提交产物不逐字一致（生成 ${head(generated)} / 已提交 ${head(committed)}）。\n  请在本地执行 cd backend && make openapi，并把产物与两端 openapi.d.ts 同批提交。`);
+  fail('STALE', `重新生成的契约与已提交产物不逐字一致（生成 ${head(generated)} / 已提交 ${head(committed)}）。\n  请在本地执行 cd backend && make openapi 并提交 backend/docs/swagger.json（两端 openapi.d.ts 为构建期自动派生，不入库）。`);
 }
 
 cleanup();

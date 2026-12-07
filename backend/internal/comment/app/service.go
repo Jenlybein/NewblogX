@@ -446,7 +446,11 @@ func (s *Service) ListReplies(ctx context.Context, articleID, rootID ctype.ID, p
 	}
 
 	ids, userIDs := splitIDs(rows)
-	diggDelta, replyDelta := s.counterBatch(ctx, ids)
+	// 将 rootID 一并并入单次批量计数查询，消除 ListReplies 末尾多出的一次 Redis 往返。
+	counterIDs := make([]uint64, len(ids), len(ids)+1)
+	copy(counterIDs, ids)
+	counterIDs = append(counterIDs, rootID.Uint64())
+	diggDelta, replyDelta := s.counterBatch(ctx, counterIDs)
 	digged := s.diggedSet(ctx, viewerID.Uint64(), ids)
 	relations := s.relationBatch(ctx, viewerID.Uint64(), userIDs)
 
@@ -469,11 +473,7 @@ func (s *Service) ListReplies(ctx context.Context, articleID, rootID ctype.ID, p
 		})
 	}
 
-	_, rootReplyDelta := s.counterBatch(ctx, []uint64{rootID.Uint64()})
-	if rootReplyDelta == nil {
-		rootReplyDelta = map[uint64]int{}
-	}
-	return items, root.ReplyCount + rootReplyDelta[rootID.Uint64()], hasMore, nil
+	return items, root.ReplyCount + replyDelta[rootID.Uint64()], hasMore, nil
 }
 
 // hydrate 补齐历史评论缺失的用户快照。
@@ -577,7 +577,7 @@ func (s *Service) counterBatch(ctx context.Context, ids []uint64) (map[uint64]in
 }
 
 func (s *Service) diggedSet(ctx context.Context, viewerID uint64, ids []uint64) map[uint64]bool {
-	if s.diggs == nil || len(ids) == 0 {
+	if s.diggs == nil || viewerID == 0 || len(ids) == 0 {
 		return map[uint64]bool{}
 	}
 	got, err := s.diggs.DiggedSet(ctx, viewerID, ids)

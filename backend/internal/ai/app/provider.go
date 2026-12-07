@@ -128,18 +128,6 @@ func (s *ProviderService) List() []domain.AIProvider {
 	return out
 }
 
-// Get 读一条（遮蔽后），主要给前端编辑用。
-func (s *ProviderService) Get(_ context.Context, id ctype.ID) (domain.AIProvider, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for _, item := range s.items {
-		if item.ID == id {
-			return s.mask(item), nil
-		}
-	}
-	return domain.AIProvider{}, apperr.New(apperr.CodeAIProviderMissing)
-}
-
 // Create 新增一条配置。
 func (s *ProviderService) Create(ctx context.Context, in ProviderInput) (domain.AIProvider, error) {
 	_, item, err := s.buildAndValidate(in, nil)

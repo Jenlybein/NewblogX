@@ -19,19 +19,12 @@ const { messageMock } = vi.hoisted(() => ({
 
 vi.mock("naive-ui", async () => {
   const { defineComponent, h } = await import("vue");
-
-  function inputStub(name: string) {
-    return defineComponent({
+  const { createSettingsNaiveStubs } = await import("../helpers/naiveStubs");
+  const numericStub = (name: string) =>
+    defineComponent({
       name,
       inheritAttrs: false,
-      props: {
-        value: { default: undefined },
-        min: { type: Number, default: undefined },
-        max: { type: Number, default: undefined },
-        step: { type: Number, default: undefined },
-        precision: { type: Number, default: undefined },
-        disabled: { type: Boolean, default: false },
-      },
+      props: { value: { default: undefined }, min: Number, max: Number, step: Number, precision: Number, disabled: Boolean },
       emits: ["update:value"],
       setup(props, { emit, slots, attrs }) {
         return () =>
@@ -44,89 +37,31 @@ vi.mock("naive-ui", async () => {
               max: props.max,
               step: props.step,
               disabled: props.disabled,
-              onInput: (event: Event) => {
-                const raw = (event.target as HTMLInputElement).value;
+              onInput: (e: Event) => {
+                const raw = (e.target as HTMLInputElement).value;
                 emit("update:value", raw === "" ? null : Number(raw));
               },
             }),
-            slots.suffix ? slots.suffix() : null,
+            slots.suffix?.() ?? null,
           ]);
       },
     });
-  }
-
-  const passthrough = (name: string) =>
-    defineComponent({
-      name,
-      inheritAttrs: false,
-      setup(_, { slots, attrs }) {
-        return () => h("div", { ...attrs, "data-stub": name }, slots.default ? slots.default() : []);
-      },
-    });
-
-  const formItemStub = defineComponent({
-    name: "NFormItem",
-    inheritAttrs: false,
-    props: { label: { type: String, default: "" }, feedback: { type: String, default: "" } },
-    setup(props, { slots, attrs }) {
-      return () =>
-        h("div", { ...attrs, "data-stub": "NFormItem", "data-label": props.label }, [
-          h("span", { "data-role": "label" }, slots.label ? slots.label() : props.label),
-          slots.default ? slots.default() : null,
-          h("span", { "data-role": "feedback" }, slots.feedback ? slots.feedback() : props.feedback),
-        ]);
+  return createSettingsNaiveStubs({
+    messageMock,
+    overrides: {
+      NInputNumber: numericStub("NInputNumber"),
+      NSlider: numericStub("NSlider"),
+      NSwitch: defineComponent({
+        name: "NSwitch",
+        inheritAttrs: false,
+        props: { value: { type: Boolean, default: false } },
+        emits: ["update:value"],
+        setup(props, { attrs }) {
+          return () => h("div", { ...attrs, "data-stub": "NSwitch", "data-value": String(props.value) });
+        },
+      }),
     },
   });
-
-  const cardStub = defineComponent({
-    name: "NCard",
-    inheritAttrs: false,
-    setup(_, { slots, attrs }) {
-      return () =>
-        h("div", { ...attrs, "data-stub": "NCard" }, [
-          slots.header ? slots.header() : null,
-          slots["header-extra"] ? slots["header-extra"]() : null,
-          ...(slots.default ? slots.default() : []),
-        ]);
-    },
-  });
-
-  const popoverStub = defineComponent({
-    name: "NPopover",
-    inheritAttrs: false,
-    setup(_, { slots, attrs }) {
-      return () =>
-        h("span", { ...attrs, "data-stub": "NPopover" }, [
-          slots.trigger ? slots.trigger() : null,
-          slots.default ? slots.default() : null,
-        ]);
-    },
-  });
-
-  const switchStub = defineComponent({
-    name: "NSwitch",
-    inheritAttrs: false,
-    props: { value: { type: Boolean, default: false } },
-    emits: ["update:value"],
-    setup(props, { attrs }) {
-      return () => h("div", { ...attrs, "data-stub": "NSwitch", "data-value": String(props.value) });
-    },
-  });
-
-  return {
-    NAlert: passthrough("NAlert"),
-    NButton: passthrough("NButton"),
-    NCard: cardStub,
-    NForm: passthrough("NForm"),
-    NFormItem: formItemStub,
-    NInputNumber: inputStub("NInputNumber"),
-    NPopover: popoverStub,
-    NRadio: passthrough("NRadio"),
-    NRadioGroup: passthrough("NRadioGroup"),
-    NSlider: inputStub("NSlider"),
-    NSwitch: switchStub,
-    useMessage: () => messageMock,
-  };
 });
 
 // Nuxt 自动导入（script setup 顶层就用到 ref / onMounted）：测试里先挂到全局，

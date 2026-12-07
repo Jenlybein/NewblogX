@@ -188,12 +188,13 @@ func (s *Service) SearchArticles(ctx context.Context, rewrite *aisearch.ArticleS
 
 	if len(rewrite.TagList) > 0 {
 		page, err := s.searcher.Search(ctx, searchdomain.Request{
-			PageInfo:      searchdomain.PageInfo{Page: 1, Limit: searchAnswerLimit},
-			Type:          1,
-			Sort:          rewrite.Sort,
-			PageMode:      searchdomain.PageModeHasMore,
-			LegacyTagList: rewrite.TagList,
-			Key:           key,
+			PageInfo:            searchdomain.PageInfo{Page: 1, Limit: searchAnswerLimit},
+			Type:                1,
+			Sort:                rewrite.Sort,
+			PageMode:            searchdomain.PageModeHasMore,
+			LegacyTagList:       rewrite.TagList,
+			Key:                 key,
+			IncludeContentParts: true,
 		})
 		if err != nil {
 			return searchdomain.Response{}, err
@@ -202,11 +203,12 @@ func (s *Service) SearchArticles(ctx context.Context, rewrite *aisearch.ArticleS
 	}
 
 	page, err := s.searcher.Search(ctx, searchdomain.Request{
-		PageInfo: searchdomain.PageInfo{Page: 1, Limit: searchAnswerLimit},
-		Type:     1,
-		Sort:     rewrite.Sort,
-		PageMode: searchdomain.PageModeHasMore,
-		Key:      key,
+		PageInfo:            searchdomain.PageInfo{Page: 1, Limit: searchAnswerLimit},
+		Type:                1,
+		Sort:                rewrite.Sort,
+		PageMode:            searchdomain.PageModeHasMore,
+		Key:                 key,
+		IncludeContentParts: true,
 	})
 	if err != nil {
 		return searchdomain.Response{}, err
@@ -580,16 +582,18 @@ func (s *Service) EnsureScoreIfMissing(ctx context.Context, articleID uint64) er
 	if !article.Published {
 		return nil
 	}
+	title := strings.TrimSpace(article.Title)
+	content := strings.TrimSpace(article.Content)
+	expectedHash := scoreContentHash(content)
+
 	existing, err := s.scores.Latest(ctx, articleID)
 	if err != nil {
 		return err
 	}
-	if existing != nil {
+	// 仅当已有评分记录且正文哈希与当前版本一致时跳过；改稿后必须重新评分（INV-PUB-009）。
+	if existing != nil && existing.ContentHash != "" && existing.ContentHash == expectedHash {
 		return nil
 	}
-
-	title := strings.TrimSpace(article.Title)
-	content := strings.TrimSpace(article.Content)
 	// 这条 ctx 来自 outbox 中继而不是 HTTP 请求。作者归属仍然补上（日志要能回答
 	// "这篇补评分是谁的文章"），但计费档位是"只记日志不计费"：它不是作者主动
 	// 触发的动作，而且与闸门评分存在竞态，重复计量没有意义（ADR-0028）。
@@ -628,6 +632,11 @@ func (s *Service) requireAuthor(ctx context.Context, viewerID, articleID uint64)
 	return article, nil
 }
 
+func scoreContentHash(content string) string {
+	hashBytes := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(hashBytes[:])
+}
+
 // persistScore 把评分结果转成记录并落库。
 //
 // 一律走 Upsert：同一篇文章再次评分覆盖既有那行，作者改稿后看到的就是新结论。
@@ -652,13 +661,12 @@ func persistScore(
 	if err != nil {
 		return nil, err
 	}
-	hashBytes := sha256.Sum256([]byte(content))
 	updatedAt := article.UpdatedAt
 	record := &domain.ScoreRecord{
 		ArticleID:        article.ID,
 		UserID:           article.AuthorID,
 		TitleSnapshot:    title,
-		ContentHash:      hex.EncodeToString(hashBytes[:]),
+		ContentHash:      scoreContentHash(content),
 		ContentLength:    len([]rune(content)),
 		ArticleUpdatedAt: &updatedAt,
 		AITotalScore:     resp.AITotalScore,

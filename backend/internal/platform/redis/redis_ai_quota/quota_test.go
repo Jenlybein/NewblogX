@@ -135,3 +135,32 @@ func TestReserveAIDailyQuotaUnlimitedDoesNotWrite(t *testing.T) {
 		}
 	}
 }
+
+// INV-QUOTA-006 边界记录：Reservation.Release 在执行 Lua releaseScript 之前先 Swap(true)。
+// 若首次 Release 遭遇 Redis 瞬断返回错误，后续重试会因 released=true 直接返回 nil 而不补扣减，
+// 宁可当日少还 1 次额度，也不在超时不确定场景下双次 DECR 放大额度（守住 INV-QUOTA-001 上界）。
+func TestReleaseLatchesTrueOnRedisErrorBoundary(t *testing.T) {
+	mr := testutil.SetupMiniRedis(t)
+	deps := testRedisOptions()
+	now := dayStart()
+	user := ctype.NewID(19)
+
+	res, allowed, err := redis_ai_quota.ReserveAIDailyQuota(deps, "scoring", user, now, 1)
+	if err != nil || !allowed || res == nil {
+		t.Fatalf("首次预占应放行: allowed=%v err=%v", allowed, err)
+	}
+
+	mr.SetError("ERR transient redis outage")
+	if err := res.Release(deps); err == nil {
+		t.Fatal("Redis 报错时首次 Release 应返回错误")
+	}
+
+	// Redis 恢复后重试 Release：因 Swap(true) 已落锁，返回 nil 且不扣减（边界行为 INV-QUOTA-006）。
+	mr.SetError("")
+	if err := res.Release(deps); err != nil {
+		t.Fatalf("重试 Release 应幂等返回 nil，实际 %v", err)
+	}
+	if _, allowedAgain, err := redis_ai_quota.ReserveAIDailyQuota(deps, "scoring", user, now, 1); err != nil || allowedAgain {
+		t.Fatalf("边界记录：首次 Release 报错后该 1 次额度未归还（allowed=%v err=%v）", allowedAgain, err)
+	}
+}

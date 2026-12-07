@@ -242,12 +242,12 @@ export function useArticleComments(deps: ArticleCommentsDeps) {
       return;
     }
 
-    if (!(await deps.requireLogin())) {
-      return;
-    }
-
     diggingIds.value = [...diggingIds.value, commentId];
     try {
+      if (!(await deps.requireLogin())) {
+        return;
+      }
+
       await deps.diggComment(commentId);
       deps.notify.success(isDigg ? "已取消评论点赞" : "评论点赞成功");
 
@@ -319,13 +319,13 @@ export function useArticleComments(deps: ArticleCommentsDeps) {
       return false;
     }
 
-    if (!(await deps.requireLogin())) {
-      return false;
-    }
-
     submitting.value = true;
-    const target = replyTarget.value;
     try {
+      if (!(await deps.requireLogin())) {
+        return false;
+      }
+
+      const target = replyTarget.value;
       const created = await deps.createComment({
         article_id: deps.articleId(),
         content: trimmed,

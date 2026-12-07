@@ -25,120 +25,23 @@ vi.mock("~/services/admin", () => ({
 
 vi.mock("naive-ui", async () => {
   const { defineComponent, h } = await import("vue");
-
-  const passthrough = (name: string) =>
-    defineComponent({
-      name,
-      inheritAttrs: false,
-      setup(_, { slots, attrs }) {
-        return () => h("div", { ...attrs, "data-stub": name }, slots.default ? slots.default() : []);
-      },
-    });
-
-  const buttonStub = defineComponent({
-    name: "NButton",
-    inheritAttrs: false,
-    props: { type: { type: String, default: "default" } },
-    setup(props, { slots, attrs }) {
-      return () =>
-        h(
-          "button",
-          { type: "button", ...attrs, "data-stub": "NButton", "data-type": props.type },
-          slots.default?.(),
-        );
+  const { createPassthroughStub, createSettingsNaiveStubs } = await import("../helpers/naiveStubs");
+  return createSettingsNaiveStubs({
+    messageMock,
+    overrides: {
+      NSwitch: defineComponent({
+        name: "NSwitch",
+        inheritAttrs: false,
+        props: { value: { type: Boolean, default: false } },
+        emits: ["update:value"],
+        setup(props, { emit, attrs }) {
+          return () =>
+            h("button", { type: "button", ...attrs, "data-stub": "NSwitch", "data-value": String(props.value), onClick: () => emit("update:value", !props.value) });
+        },
+      }),
+      NTag: createPassthroughStub("NTag", "span"),
     },
   });
-
-  const inputStub = defineComponent({
-    name: "NInput",
-    inheritAttrs: false,
-    props: { value: { type: String, default: "" } },
-    emits: ["update:value"],
-    setup(props, { emit, attrs }) {
-      return () =>
-        h("input", {
-          ...attrs,
-          "data-stub": "NInput",
-          value: props.value,
-          onInput: (event: Event) => emit("update:value", (event.target as HTMLInputElement).value),
-        });
-    },
-  });
-
-  const switchStub = defineComponent({
-    name: "NSwitch",
-    inheritAttrs: false,
-    props: { value: { type: Boolean, default: false } },
-    emits: ["update:value"],
-    setup(props, { emit, attrs }) {
-      return () =>
-        h("button", {
-          type: "button",
-          ...attrs,
-          "data-stub": "NSwitch",
-          "data-value": String(props.value),
-          onClick: () => emit("update:value", !props.value),
-        });
-    },
-  });
-
-  const selectStub = defineComponent({
-    name: "NSelect",
-    inheritAttrs: false,
-    props: {
-      value: { type: String, default: "" },
-      options: { type: Array as () => Array<{ label: string; value: string }>, default: () => [] },
-    },
-    emits: ["update:value"],
-    setup(props, { emit, attrs }) {
-      return () =>
-        h(
-          "select",
-          {
-            ...attrs,
-            "data-stub": "NSelect",
-            value: props.value,
-            onChange: (event: Event) =>
-              emit("update:value", (event.target as HTMLSelectElement).value),
-          },
-          props.options.map(option => h("option", { value: option.value }, option.label)),
-        );
-    },
-  });
-
-  const spanStub = (name: string) =>
-    defineComponent({
-      name,
-      inheritAttrs: false,
-      setup(_, { slots, attrs }) {
-        return () => h("span", { ...attrs, "data-stub": name }, slots.default?.());
-      },
-    });
-
-  const popoverStub = defineComponent({
-    name: "NPopover",
-    inheritAttrs: false,
-    setup(_, { slots, attrs }) {
-      return () =>
-        h("span", { ...attrs, "data-stub": "NPopover" }, [
-          slots.trigger ? slots.trigger() : null,
-          slots.default ? slots.default() : null,
-        ]);
-    },
-  });
-
-  return {
-    NAlert: passthrough("NAlert"),
-    NButton: buttonStub,
-    NCard: passthrough("NCard"),
-    NInput: inputStub,
-    NPopover: popoverStub,
-    NSelect: selectStub,
-    NSpace: passthrough("NSpace"),
-    NSwitch: switchStub,
-    NTag: spanStub("NTag"),
-    useMessage: () => messageMock,
-  };
 });
 
 const { default: SidebarCardsEditor } = await import("~/components/settings/SidebarCardsEditor.vue");

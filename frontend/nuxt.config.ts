@@ -199,8 +199,8 @@ export default defineNuxtConfig({
         "zod",
         "@tabler/icons-vue",
         "markdown-it/index.mjs",
-            "markdown-it-ins/index.mjs",
-        "highlight.js",
+        "markdown-it-ins/index.mjs",
+        "highlight.js/lib/core",
       ],
     },
     build: {

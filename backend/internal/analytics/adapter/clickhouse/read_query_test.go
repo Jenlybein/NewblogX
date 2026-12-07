@@ -191,7 +191,7 @@ func TestBuildLoginWhereNewFilters(t *testing.T) {
 }
 
 func TestBuildCdcAndReplayWhereNewFilters(t *testing.T) {
-	cdcWhere, _, err := buildCdcWhere(CdcEventQuery{
+	cdcWhere, _, err := buildPipelineWhere(CdcEventQuery{
 		Key:       "es_timeout",
 		TargetKey: "article:42",
 	})
@@ -209,7 +209,7 @@ func TestBuildCdcAndReplayWhereNewFilters(t *testing.T) {
 		}
 	}
 
-	replayWhere, _, err := buildReplayWhere(ReplayEventQuery{
+	replayWhere, _, err := buildPipelineWhere(ReplayEventQuery{
 		Key:       "unsupported",
 		TargetKey: "article:99",
 	})
@@ -223,7 +223,7 @@ func TestBuildCdcAndReplayWhereNewFilters(t *testing.T) {
 		t.Fatalf("expected replay keyword filter, got %s", replayWhere)
 	}
 
-	_, _, err = buildReplayWhere(ReplayEventQuery{
+	_, _, err = buildPipelineWhere(ReplayEventQuery{
 		LogTimeRange: LogTimeRange{StartAt: "2026-10-01 00:00:00", EndAt: "2026-10-20 00:00:00"},
 		Key:          "too-wide",
 	})

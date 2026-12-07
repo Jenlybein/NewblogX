@@ -41,7 +41,7 @@
 
 @layer components {
   /*
-   * 后台外壳固定一屏高，左右两栏各自滚动（票 票 481）。
+   * 后台外壳固定一屏高，左右两栏各自滚动（票 481）。
    *
    * 以前这里是 `min-height: 100vh`：外壳高度不受限，sider 被 flex 拉到整行文档高度，
    * 于是"左栏的滚动位置"其实就是 window 的 scrollTop，而每次路由切换 Nuxt 都会把
@@ -2229,4 +2229,15 @@
     font-size: 1.125rem;
     cursor: pointer;
   }
+}
+
+.settings-footer {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.settings-dirty-hint {
+  color: var(--color-ink-muted);
+  font-size: 0.75rem;
 }

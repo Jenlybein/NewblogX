@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
@@ -34,6 +35,13 @@ import (
 	"myblogx/internal/platform/cdc/deadletter"
 	"myblogx/internal/platform/safego"
 )
+
+// maxQueuedPayloadBytes 限制 Sweep 预取行随队列缓存的最大 payload 字节数：
+// 1024 条队列上限下最多占 8MiB（适配 3.6G 单机内存预算），超大载荷自动退回按 ID 回查。
+const maxQueuedPayloadBytes = 8 << 10
+
+// claimableWaitingStatuses 为包级只读切片，避免每次 claim 重复分配。
+var claimableWaitingStatuses = []string{OutboxStatusPending, OutboxStatusFailed}
 
 // Event 是一条待投递事件（落库形态）。
 type Event struct {
@@ -143,29 +151,35 @@ func (o Options) withDefaults() Options {
 // 两种可领取情形：
 //   - pending/failed 且 available_at 已到（正常首次投递、或失败后退避结束）；
 //   - processing 且租约已过期（领取它的 worker 崩溃了，需要补偿）。
-func (r *Relay) claimable(q *gorm.DB) *gorm.DB {
+func (r *Relay) claimable(q *gorm.DB, now time.Time) *gorm.DB {
 	if len(r.opts.SkipEventNames) > 0 {
 		q = q.Where("event_name NOT IN ?", r.opts.SkipEventNames)
 	}
 	return q.Where(
 		"((status IN ? AND available_at <= ?) OR (status = ? AND updated_at <= ?))",
-		[]string{OutboxStatusPending, OutboxStatusFailed},
-		time.Now(),
+		claimableWaitingStatuses,
+		now,
 		OutboxStatusProcessing,
-		time.Now().Add(-r.opts.LeaseDuration),
+		now.Add(-r.opts.LeaseDuration),
 	)
+}
+
+type queueItem struct {
+	id  ctype.ID
+	row *outboxRow
 }
 
 // Relay 投递 outbox 事件。
 type Relay struct {
-	db   *gorm.DB
-	log  *logrus.Logger
-	opts Options
+	db      *gorm.DB
+	log     *logrus.Logger
+	opts    Options
+	skipSet map[string]struct{}
 
 	mu   sync.RWMutex
 	subs map[string][]Subscriber
 
-	queue     chan ctype.ID
+	queue     chan queueItem
 	ctx       context.Context
 	cancel    context.CancelFunc
 	wg        sync.WaitGroup
@@ -176,32 +190,48 @@ type Relay struct {
 func New(db *gorm.DB, log *logrus.Logger, opts Options) *Relay {
 	opts = opts.withDefaults()
 	ctx, cancel := context.WithCancel(context.Background())
+
+	var skipSet map[string]struct{}
+	if len(opts.SkipEventNames) > 0 {
+		skipSet = make(map[string]struct{}, len(opts.SkipEventNames))
+		for _, name := range opts.SkipEventNames {
+			skipSet[name] = struct{}{}
+		}
+	}
+
 	return &Relay{
-		db:     db,
-		log:    log,
-		opts:   opts,
-		subs:   make(map[string][]Subscriber),
-		queue:  make(chan ctype.ID, opts.QueueSize),
-		ctx:    ctx,
-		cancel: cancel,
+		db:      db,
+		log:     log,
+		opts:    opts,
+		skipSet: skipSet,
+		subs:    make(map[string][]Subscriber),
+		queue:   make(chan queueItem, opts.QueueSize),
+		ctx:     ctx,
+		cancel:  cancel,
 	}
 }
 
 // On 注册某事件名的订阅者。nil 订阅者被忽略。
+// 使用写时复制替换切片，使热路径 subscribers(name) 读锁下零分配直接返回只读切片。
 func (r *Relay) On(name string, s Subscriber) *Relay {
 	if r == nil || s == nil {
 		return r
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.subs[name] = append(r.subs[name], s)
+	prev := r.subs[name]
+	next := make([]Subscriber, len(prev)+1)
+	copy(next, prev)
+	next[len(prev)] = s
+	r.subs[name] = next
 	return r
 }
 
 func (r *Relay) subscribers(name string) []Subscriber {
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return append([]Subscriber(nil), r.subs[name]...)
+	subs := r.subs[name]
+	r.mu.RUnlock()
+	return subs
 }
 
 // EnqueueID 把一个事件 ID 放进队列（CDC 路径）。
@@ -209,11 +239,15 @@ func (r *Relay) subscribers(name string) []Subscriber {
 // 队列满时**丢弃**并返回 false：绝不能阻塞 canal 的事件循环。
 // 丢掉不影响正确性——补偿扫描下一轮会把这行重新捞回来。
 func (r *Relay) EnqueueID(id ctype.ID) bool {
+	return r.enqueue(queueItem{id: id})
+}
+
+func (r *Relay) enqueue(item queueItem) bool {
 	if r == nil {
 		return false
 	}
 	select {
-	case r.queue <- id:
+	case r.queue <- item:
 		return true
 	default:
 		return false
@@ -263,9 +297,9 @@ func (r *Relay) worker() {
 	defer r.wg.Done()
 	for {
 		select {
-		case id := <-r.queue:
-			if err := r.Dispatch(r.ctx, id); err != nil && r.log != nil {
-				r.log.Errorf("outbox 投递失败: id=%s 错误=%v", id, err)
+		case item := <-r.queue:
+			if err := r.dispatchItem(r.ctx, item); err != nil && r.log != nil {
+				r.log.Errorf("outbox 投递失败: id=%s 错误=%v", item.id, err)
 			}
 		case <-r.ctx.Done():
 			return
@@ -297,28 +331,179 @@ func (r *Relay) sweepLoop() {
 	}
 }
 
+func (r *Relay) isSkippedEvent(name string) bool {
+	if len(r.skipSet) == 0 {
+		return false
+	}
+	_, ok := r.skipSet[name]
+	return ok
+}
+
+func (r *Relay) applySkipFilter(q *gorm.DB) *gorm.DB {
+	if len(r.opts.SkipEventNames) > 0 {
+		return q.Where("event_name NOT IN ?", r.opts.SkipEventNames)
+	}
+	return q
+}
+
+// reapExhausted 把已耗尽重试且不再处于有效租约的行（末次尝试崩溃的 processing
+// 或历史遗留的 exhausted failed）原子转入 dead 并写入 cdc_dead_letter（INV-OUTBOX-003）。
+//
+// 拆为两条复合索引友好查询（idx_outbox_status_updated + status），消除 OR 导致的全表扫。
+func (r *Relay) reapExhausted(ctx context.Context) error {
+	cutoff := time.Now().Add(-r.opts.LeaseDuration)
+	limit := r.opts.SweepLimit
+	db := r.db.WithContext(ctx)
+
+	var expiredProc []outboxRow
+	q1 := r.applySkipFilter(db.Model(&outboxRow{}).
+		Where("status = ? AND updated_at <= ? AND attempts >= ?", OutboxStatusProcessing, cutoff, r.opts.MaxAttempts))
+	if err := q1.Order("updated_at asc, id asc").Limit(limit).Find(&expiredProc).Error; err != nil {
+		return err
+	}
+	for _, row := range expiredProc {
+		if err := r.reapExhaustedRow(ctx, row, cutoff); err != nil {
+			return err
+		}
+	}
+
+	remain := limit - len(expiredProc)
+	if remain <= 0 {
+		return nil
+	}
+
+	var exhaustedFailed []outboxRow
+	q2 := r.applySkipFilter(db.Model(&outboxRow{}).
+		Where("status = ? AND attempts >= ?", OutboxStatusFailed, r.opts.MaxAttempts))
+	if err := q2.Order("id asc").Limit(remain).Find(&exhaustedFailed).Error; err != nil {
+		return err
+	}
+	for _, row := range exhaustedFailed {
+		if err := r.reapExhaustedRow(ctx, row, cutoff); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Relay) reapExhaustedRow(ctx context.Context, row outboxRow, cutoff time.Time) error {
+	if row.Attempts < r.opts.MaxAttempts || r.isSkippedEvent(row.EventName) {
+		return nil
+	}
+	if row.Status != OutboxStatusFailed && !(row.Status == OutboxStatusProcessing && !row.UpdatedAt.After(cutoff)) {
+		return nil
+	}
+	msg := row.LastError
+	if msg == "" {
+		msg = "outbox lease expired on final attempt"
+	}
+	msg = truncate(msg, 500)
+	now := time.Now().Truncate(time.Millisecond)
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		q := tx.Model(&outboxRow{}).
+			Where("id = ? AND status = ? AND attempts = ?", row.ID, row.Status, row.Attempts)
+		if row.Status == OutboxStatusProcessing {
+			q = q.Where("updated_at <= ?", cutoff)
+		}
+		res := q.Updates(map[string]any{
+			"status":     OutboxStatusDead,
+			"last_error": msg,
+			"updated_at": now,
+		})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return nil
+		}
+		return r.saveDeadLetterTx(tx, row, row.Attempts, msg)
+	})
+}
+
 // Sweep 扫描"可领取"的事件并入队（补偿路径），返回入队条数。
 //
-// 可领取 = 状态 pending/failed 且 available_at 已到且未耗尽重试。
+// 可领取 = 状态 pending/failed 且 available_at 已到，或 processing 且租约已过期，且未耗尽重试。
+// 优化：
+//  1. 拆分 OR 为三条复合索引范围扫描（idx_outbox_status_available / idx_outbox_status_updated）；
+//  2. 直接预取受控体积的 outboxRow 入队，worker 跳过初始 SELECT Take（3→2 次 SQL 往返），
+//     同时保持 claim() 的 (attempts, status, available_at/updated_at) CAS 围栏不变量。
 func (r *Relay) Sweep(ctx context.Context) (int, error) {
 	if r == nil || r.db == nil {
 		return 0, nil
 	}
-
-	var ids []ctype.ID
-	q := r.claimable(r.db.WithContext(ctx).Model(&outboxRow{}))
-	err := q.
-		Where("attempts < ?", r.opts.MaxAttempts).
-		Order("id asc").
-		Limit(r.opts.SweepLimit).
-		Pluck("id", &ids).Error
-	if err != nil {
+	if err := r.reapExhausted(ctx); err != nil {
 		return 0, err
 	}
 
+	now := time.Now()
+	leaseCutoff := now.Add(-r.opts.LeaseDuration)
+	limit := r.opts.SweepLimit
+	db := r.db.WithContext(ctx)
+
+	rows := make([]outboxRow, 0, min(limit, 32))
+	var seen map[ctype.ID]struct{}
+	appendUnique := func(batch []outboxRow) {
+		if len(batch) == 0 {
+			return
+		}
+		if len(rows) == 0 {
+			rows = append(rows, batch...)
+			return
+		}
+		if seen == nil {
+			seen = make(map[ctype.ID]struct{}, len(rows)+len(batch))
+			for i := range rows {
+				seen[rows[i].ID] = struct{}{}
+			}
+		}
+		for i := range batch {
+			if _, dup := seen[batch[i].ID]; dup {
+				continue
+			}
+			seen[batch[i].ID] = struct{}{}
+			rows = append(rows, batch[i])
+		}
+	}
+
+	// 1) pending & 到点：命中 idx_outbox_status_available (status, available_at, id)
+	var pendingRows []outboxRow
+	qPending := r.applySkipFilter(db.Model(&outboxRow{}).
+		Where("status = ? AND available_at <= ? AND attempts < ?", OutboxStatusPending, now, r.opts.MaxAttempts))
+	if err := qPending.Order("available_at asc, id asc").Limit(limit).Find(&pendingRows).Error; err != nil {
+		return 0, err
+	}
+	appendUnique(pendingRows)
+
+	// 2) failed & 退避结束：命中 idx_outbox_status_available (status, available_at, id)
+	if remain := limit - len(rows); remain > 0 {
+		var failedRows []outboxRow
+		qFailed := r.applySkipFilter(db.Model(&outboxRow{}).
+			Where("status = ? AND available_at <= ? AND attempts < ?", OutboxStatusFailed, now, r.opts.MaxAttempts))
+		if err := qFailed.Order("available_at asc, id asc").Limit(remain).Find(&failedRows).Error; err != nil {
+			return 0, err
+		}
+		appendUnique(failedRows)
+	}
+
+	// 3) processing & 租约过期：命中 idx_outbox_status_updated (status, updated_at, id)
+	if remain := limit - len(rows); remain > 0 {
+		var expiredRows []outboxRow
+		qExpired := r.applySkipFilter(db.Model(&outboxRow{}).
+			Where("status = ? AND updated_at <= ? AND attempts < ?", OutboxStatusProcessing, leaseCutoff, r.opts.MaxAttempts))
+		if err := qExpired.Order("updated_at asc, id asc").Limit(remain).Find(&expiredRows).Error; err != nil {
+			return 0, err
+		}
+		appendUnique(expiredRows)
+	}
+
 	enqueued := 0
-	for _, id := range ids {
-		if !r.EnqueueID(id) {
+	for i := range rows {
+		item := queueItem{id: rows[i].ID}
+		if len(rows[i].Payload) <= maxQueuedPayloadBytes {
+			rowCopy := rows[i]
+			item.row = &rowCopy
+		}
+		if !r.enqueue(item) {
 			break // 队列满了，剩下的等下一轮
 		}
 		enqueued++
@@ -398,11 +583,12 @@ func (r *Relay) Cleanup(ctx context.Context) (int, error) {
 //   - 单批删除量严格可控，且能准确拿到 RowsAffected。
 func (r *Relay) purge(ctx context.Context, status string, before time.Time, limit int) (int, error) {
 	deleted := 0
+	ids := make([]ctype.ID, 0, min(limit, 256))
 	for batch := 0; batch < maxCleanupBatches; batch++ {
-		var ids []ctype.ID
+		ids = ids[:0]
 		err := r.db.WithContext(ctx).Model(&outboxRow{}).
 			Where("status = ? AND updated_at < ?", status, before).
-			Order("id asc").
+			Order("updated_at asc, id asc").
 			Limit(limit).
 			Pluck("id", &ids).Error
 		if err != nil {
@@ -427,6 +613,13 @@ func (r *Relay) purge(ctx context.Context, status string, before time.Time, limi
 	return deleted, nil
 }
 
+func (r *Relay) dispatchItem(ctx context.Context, item queueItem) error {
+	if item.row != nil {
+		return r.dispatchRow(ctx, *item.row)
+	}
+	return r.Dispatch(ctx, item.id)
+}
+
 // Dispatch 领取并投递一条事件。
 //
 // 流程：读行 → 原子领取（条件 UPDATE）→ 执行订阅者 → 记账（done / failed / dead）。
@@ -444,47 +637,65 @@ func (r *Relay) Dispatch(ctx context.Context, id ctype.ID) error {
 		}
 		return err
 	}
+	return r.dispatchRow(ctx, row)
+}
 
-	claimed, err := r.claim(ctx, id)
+func (r *Relay) dispatchRow(ctx context.Context, row outboxRow) error {
+	if r == nil || r.db == nil {
+		return nil
+	}
+	// 终态行与本进程跳过事件无需发起无效的条件 UPDATE 往返。
+	if r.isSkippedEvent(row.EventName) || row.Status == OutboxStatusDone || row.Status == OutboxStatusDead {
+		return nil
+	}
+
+	claimedAttempts, leaseAt, claimed, err := r.claim(ctx, row)
 	if err != nil {
 		return err
 	}
 	if !claimed {
+		if row.Attempts >= r.opts.MaxAttempts {
+			return r.reapExhaustedRow(ctx, row, time.Now().Add(-r.opts.LeaseDuration))
+		}
 		return nil
 	}
 
-	dispatchErr := r.runSubscribers(ctx, row)
+	dispatchErr := r.runSubscribers(ctx, row, claimedAttempts)
 	if dispatchErr == nil {
-		return r.markDone(ctx, id)
+		return r.markDone(ctx, row.ID, claimedAttempts, leaseAt)
 	}
 	// 订阅者可以要求「把这条事件推迟到将来」：它既不是完成也不是失败，
 	// 记账阶段必须走第三条路径，否则会被 markDone / markFailed 覆盖。
 	var reschedule *RescheduleError
 	if errors.As(dispatchErr, &reschedule) && reschedule != nil {
-		return r.markScheduled(ctx, id, row, reschedule)
+		return r.markScheduled(ctx, row.ID, claimedAttempts, leaseAt, reschedule)
 	}
-	return r.markFailed(ctx, row, dispatchErr)
+	return r.markFailed(ctx, row, claimedAttempts, leaseAt, dispatchErr)
 }
 
-// claim 原子领取：只有成功把状态从 pending/failed 改成 processing 的 worker 才继续。
-//
-// 这是幂等的第一道防线：并发投递同一行时，条件 UPDATE 保证只有一个赢家。
-func (r *Relay) claim(ctx context.Context, id ctype.ID) (bool, error) {
-	q := r.claimable(r.db.WithContext(ctx).Model(&outboxRow{}).Where("id = ?", id))
+// claim 原子领取：按 attempts 快照做 CAS 条件 UPDATE，确保只有一个 worker 赢家
+// 且返回精确的 (claimedAttempts, leaseAt) 作为后续记账的租约围栏（INV-OUTBOX-003/004）。
+func (r *Relay) claim(ctx context.Context, row outboxRow) (int, time.Time, bool, error) {
+	now := time.Now()
+	leaseAt := now.Truncate(time.Millisecond)
+	q := r.claimable(r.db.WithContext(ctx).Model(&outboxRow{}).Where("id = ?", row.ID), now)
 	res := q.
-		Where("attempts < ?", r.opts.MaxAttempts).
+		Where("attempts = ? AND attempts < ?", row.Attempts, r.opts.MaxAttempts).
 		Updates(map[string]any{
 			"status":     OutboxStatusProcessing,
 			"attempts":   gorm.Expr("attempts + 1"),
-			"updated_at": time.Now(),
+			"updated_at": leaseAt,
 		})
 	if res.Error != nil {
-		return false, res.Error
+		return 0, time.Time{}, false, res.Error
 	}
-	return res.RowsAffected > 0, nil
+	if res.RowsAffected == 0 {
+		return 0, time.Time{}, false, nil
+	}
+	return row.Attempts + 1, leaseAt, true, nil
 }
 
-func (r *Relay) runSubscribers(ctx context.Context, row outboxRow) error {
+func (r *Relay) runSubscribers(ctx context.Context, row outboxRow, claimedAttempts int) error {
 	subs := r.subscribers(row.EventName)
 	// 没人订阅不算失败：事件已经发生，只是当前没有下游关心它。
 	if len(subs) == 0 {
@@ -497,22 +708,32 @@ func (r *Relay) runSubscribers(ctx context.Context, row outboxRow) error {
 		AggregateType: row.AggregateType,
 		AggregateID:   row.AggregateID,
 		Payload:       row.Payload,
-		Attempts:      row.Attempts + 1,
+		Attempts:      claimedAttempts,
+	}
+
+	if len(subs) == 1 {
+		return subs[0](ctx, e)
 	}
 
 	var errs []error
 	for _, s := range subs {
 		if err := s(ctx, e); err != nil {
+			var reschedule *RescheduleError
+			if errors.As(err, &reschedule) && reschedule != nil {
+				// 推迟重投立即短路后续订阅者，避免前置判定未通过却触发下游通知。
+				return err
+			}
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func (r *Relay) markDone(ctx context.Context, id ctype.ID) error {
-	now := time.Now()
+func (r *Relay) markDone(ctx context.Context, id ctype.ID, claimedAttempts int, leaseAt time.Time) error {
+	now := time.Now().Truncate(time.Millisecond)
 	return r.db.WithContext(ctx).Model(&outboxRow{}).
-		Where("id = ?", id).
+		Where("id = ? AND status = ? AND attempts = ? AND updated_at = ?",
+			id, OutboxStatusProcessing, claimedAttempts, leaseAt).
 		Updates(map[string]any{
 			"status":        OutboxStatusDone,
 			"dispatched_at": now,
@@ -521,37 +742,45 @@ func (r *Relay) markDone(ctx context.Context, id ctype.ID) error {
 		}).Error
 }
 
-func (r *Relay) markFailed(ctx context.Context, row outboxRow, dispatchErr error) error {
-	attempts := row.Attempts + 1
+func (r *Relay) markFailed(ctx context.Context, row outboxRow, claimedAttempts int, leaseAt time.Time, dispatchErr error) error {
 	msg := truncate(dispatchErr.Error(), 500)
+	now := time.Now().Truncate(time.Millisecond)
 
-	if attempts >= r.opts.MaxAttempts {
-		// 重试耗尽：这个事件交给人工处理（死信队列），不再自动重试。
-		if err := r.db.WithContext(ctx).Model(&outboxRow{}).
-			Where("id = ?", row.ID).
-			Updates(map[string]any{
-				"status":     OutboxStatusDead,
-				"last_error": msg,
-				"updated_at": time.Now(),
-			}).Error; err != nil {
-			return err
-		}
-		return r.saveDeadLetter(row, attempts, msg)
+	if claimedAttempts >= r.opts.MaxAttempts {
+		// 重试耗尽：同事务原子标记 dead 并写入死信队列（INV-OUTBOX-003）。
+		return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			res := tx.Model(&outboxRow{}).
+				Where("id = ? AND status = ? AND attempts = ? AND updated_at = ?",
+					row.ID, OutboxStatusProcessing, claimedAttempts, leaseAt).
+				Updates(map[string]any{
+					"status":     OutboxStatusDead,
+					"last_error": msg,
+					"updated_at": now,
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				return nil
+			}
+			return r.saveDeadLetterTx(tx, row, claimedAttempts, msg)
+		})
 	}
 
-	backoff := time.Duration(r.opts.BackoffMS*attempts) * time.Millisecond
+	backoff := time.Duration(r.opts.BackoffMS*claimedAttempts) * time.Millisecond
 	return r.db.WithContext(ctx).Model(&outboxRow{}).
-		Where("id = ?", row.ID).
+		Where("id = ? AND status = ? AND attempts = ? AND updated_at = ?",
+			row.ID, OutboxStatusProcessing, claimedAttempts, leaseAt).
 		Updates(map[string]any{
 			"status":       OutboxStatusFailed,
 			"available_at": time.Now().Add(backoff),
 			"last_error":   msg,
-			"updated_at":   time.Now(),
+			"updated_at":   now,
 		}).Error
 }
 
-func (r *Relay) saveDeadLetter(row outboxRow, attempts int, msg string) error {
-	return deadletter.SaveBatch(r.db, []deadletter.Item{{
+func (r *Relay) saveDeadLetterTx(tx *gorm.DB, row outboxRow, attempts int, msg string) error {
+	return deadletter.SaveBatch(tx, []deadletter.Item{{
 		Stream:      "outbox_relay",
 		CdcJobID:    fmt.Sprintf("outbox:%s", row.ID),
 		SourceTable: "outbox_event_models",
@@ -565,12 +794,19 @@ func (r *Relay) saveDeadLetter(row outboxRow, attempts int, msg string) error {
 	}})
 }
 
-// truncate 截断字符串，避免超长错误把列写爆（last_error 列宽 512）。
+// truncate 按 UTF-8 字符边界截断字符串，避免超长错误撑爆列宽或劈开多字节中文序列（last_error 列宽 512）。
 func truncate(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
 	if len(s) <= max {
 		return s
 	}
-	return s[:max]
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 var (

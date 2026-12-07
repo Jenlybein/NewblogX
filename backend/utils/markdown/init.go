@@ -112,24 +112,33 @@ func getRawHTML(md string) (out string) {
 }
 
 func normalizeMarkdownSyntax(md string) string {
-	if md == "" {
-		return ""
+	if md == "" || !strings.Contains(md, "](#") {
+		return md
 	}
 
-	return reMalformedHeadingLink.ReplaceAllStringFunc(md, func(match string) string {
-		submatches := reMalformedHeadingLink.FindStringSubmatch(match)
-		if len(submatches) != 4 {
-			return match
-		}
+	indices := reMalformedHeadingLink.FindAllStringSubmatchIndex(md, -1)
+	if len(indices) == 0 {
+		return md
+	}
 
-		linkText := submatches[1]
-		title := strings.TrimSpace(submatches[3])
+	var b strings.Builder
+	b.Grow(len(md))
+	last := 0
+	for _, loc := range indices {
+		b.WriteString(md[last:loc[0]])
+		linkText := md[loc[2]:loc[3]]
+		title := strings.TrimSpace(md[loc[6]:loc[7]])
 		if title == "" {
-			return match
+			b.WriteString(md[loc[0]:loc[1]])
+		} else {
+			b.WriteByte('[')
+			b.WriteString(linkText)
+			b.WriteString("](#")
+			b.WriteString(strings.Join(strings.Fields(title), "-"))
+			b.WriteByte(')')
 		}
-
-		title = strings.Join(strings.Fields(title), "-")
-
-		return "[" + linkText + "](#" + title + ")"
-	})
+		last = loc[1]
+	}
+	b.WriteString(md[last:])
+	return b.String()
 }

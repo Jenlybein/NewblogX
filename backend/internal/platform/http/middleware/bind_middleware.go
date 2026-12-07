@@ -76,3 +76,20 @@ func GetBindQuery[T any](c *gin.Context) T {
 func GetBindUri[T any](c *gin.Context) T {
 	return c.MustGet("requestUri").(T)
 }
+
+// GetBound 安全读取中间件写入 context 的已绑定参数；context 已中止、缺键或类型不匹配时返回 (zero, false)。
+func GetBound[T any](c *gin.Context, key string) (T, bool) {
+	var zero T
+	if c.IsAborted() {
+		return zero, false
+	}
+	raw, ok := c.Get(key)
+	if !ok {
+		return zero, false
+	}
+	typed, ok := raw.(T)
+	if !ok {
+		return zero, false
+	}
+	return typed, true
+}

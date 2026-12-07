@@ -2,7 +2,6 @@ package writer
 
 import (
 	"context"
-	"encoding/json"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -197,8 +196,12 @@ func buildSink(deps Options, withCH bool, rootDir, appName, walRoot string, rt r
 	}
 
 	// 上次进程遗留的 WAL 先灌回主出口（文件模式则直接补写进文件）。
-	if _, err := persist.ReplayWAL(context.Background(), walDir, primary); err != nil {
-		warnf(deps, "重放日志 WAL 失败（%s），文件保留待下次重试: %v", rt.dir, err)
+	// 设 30s 启动超时上限，避免断库或慢盘时无限阻塞进程启动；未重放文件仍安全保留在盘上。
+	replayCtx, replayCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	_, replayErr := persist.ReplayWAL(replayCtx, walDir, primary)
+	replayCancel()
+	if replayErr != nil {
+		warnf(deps, "重放日志 WAL 失败（%s），文件保留待下次重试: %v", rt.dir, replayErr)
 	}
 
 	if withCH {
@@ -223,16 +226,16 @@ func (p *pipeline) close(ctx context.Context) error {
 	return firstErr
 }
 
-// emit 把一条已编码的行投递到对应类别的管道。
-func (p *pipeline) emit(kind platformlog.Kind, level platformlog.Level, line []byte) {
-	if p == nil || int(kind) >= kindCount {
+// emitEncoded 把一条延迟编码的表格式日志投递到对应类别的管道。
+func (p *pipeline) emitEncoded(kind platformlog.Kind, level platformlog.Level, enc platformlog.LineEncoder) {
+	if p == nil || int(kind) >= kindCount || enc == nil {
 		return
 	}
 	em := p.emitters[kind]
 	if em == nil {
 		return
 	}
-	em.EmitLine(context.Background(), level, line)
+	em.EmitEncoded(context.Background(), level, enc)
 }
 
 // getPipeline 返回当前管道；尚未初始化时惰性建一条"只写文件"的管道。
@@ -270,27 +273,13 @@ func getPipeline(deps Options) *pipeline {
 	return p
 }
 
-// emitRow 把一条表格式日志（runtime / audit / login / cdc / replay）送进管道。
-//
-// 编码放在业务侧而不是写协程里，理由有三：
-//  1. 有界队列的预算是按字节算的，编码完才知道真实大小；
-//  2. 这些结构体本身就是表的行形态，编码即最终形态，不需要再过一层映射；
-//  3. platform/log 因此不必接受 any，Event 的字段集合保持封闭。
-//
-// 真正从请求路径上被移除的是文件写、全局锁与 fsync——这些才是阻塞项；
-// json.Marshal 是纯 CPU、无锁、微秒级，留在原地不构成瓶颈。
-func emitRow(deps Options, kind platformlog.Kind, level platformlog.Level, row any) {
+// emitEncodedRow 把一条表格式日志（runtime / audit / login / cdc / replay / ai_call）
+// 投递到有界异步管道，JSON 序列化延迟到后台单写协程的复用字节竞技场中执行（请求路径零 json.Marshal）。
+func emitEncodedRow(deps Options, kind platformlog.Kind, level platformlog.Level, row platformlog.LineEncoder) {
 	if row == nil {
 		return
 	}
-	line, err := json.Marshal(row)
-	if err != nil {
-		// 编码失败只可能是结构体写错（例如塞了不可序列化的值），
-		// 这条日志确实发不出去，必须留下痕迹而不是静默丢弃。
-		errorf(deps, "结构化日志编码失败（%s）: %v", kind, err)
-		return
-	}
-	getPipeline(deps).emit(kind, level, line)
+	getPipeline(deps).emitEncoded(kind, level, row)
 }
 
 // parseLevel 把日志级别字符串映射为平台级别，未知值按 info 处理。

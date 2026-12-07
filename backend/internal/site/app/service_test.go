@@ -7,7 +7,6 @@ import (
 	sitecfg "myblogx/internal/platform/config"
 	siteapp "myblogx/internal/site/app"
 	"myblogx/internal/site/apptest"
-	"myblogx/internal/site/domain"
 	"testing"
 )
 
@@ -61,7 +60,7 @@ func TestAdminViewsMaskSecret(t *testing.T) {
 	if env.Service.PublicAI().Nickname == "" {
 		t.Fatal("公开 AI 信息应包含昵称")
 	}
-	if got := env.Service.AdminMail().SecretKey; got != domain.SensitivePlaceholder {
+	if got := env.Service.AdminMail().SecretKey; got != sitecfg.SensitivePlaceholder {
 		t.Fatalf("邮件密钥仍应遮蔽，得到 %s", got)
 	}
 }
@@ -150,13 +149,13 @@ func TestAdminViewsMaskNewSecrets(t *testing.T) {
 		t.Fatalf("更新 QQ 配置失败: %v", err)
 	}
 
-	if got := env.Service.AdminMail().SecretKey; got != domain.SensitivePlaceholder {
+	if got := env.Service.AdminMail().SecretKey; got != sitecfg.SensitivePlaceholder {
 		t.Fatalf("邮件密钥应被遮蔽，得到 %s", got)
 	}
-	if got := env.Service.AdminStorage().SecretKey; got != domain.SensitivePlaceholder {
+	if got := env.Service.AdminStorage().SecretKey; got != sitecfg.SensitivePlaceholder {
 		t.Fatalf("七牛密钥应被遮蔽，得到 %s", got)
 	}
-	if got := env.Service.AdminOAuth().AppKey; got != domain.SensitivePlaceholder {
+	if got := env.Service.AdminOAuth().AppKey; got != sitecfg.SensitivePlaceholder {
 		t.Fatalf("QQ AppKey 应被遮蔽，得到 %s", got)
 	}
 
@@ -177,7 +176,7 @@ func TestUpdateNewSectionsKeepSecretOnPlaceholder(t *testing.T) {
 	if err := env.Service.UpdateMail(conf.Mail{SecretKey: "mail-secret", Region: "ap-guangzhou"}); err != nil {
 		t.Fatalf("更新邮件配置失败: %v", err)
 	}
-	if err := env.Service.UpdateMail(conf.Mail{SecretKey: domain.SensitivePlaceholder, Region: "ap-hongkong"}); err != nil {
+	if err := env.Service.UpdateMail(conf.Mail{SecretKey: sitecfg.SensitivePlaceholder, Region: "ap-hongkong"}); err != nil {
 		t.Fatalf("更新邮件配置失败: %v", err)
 	}
 	if got := env.Runtime.Snapshot().Mail; got.SecretKey != "mail-secret" || got.Region != "ap-hongkong" {
@@ -187,7 +186,7 @@ func TestUpdateNewSectionsKeepSecretOnPlaceholder(t *testing.T) {
 	if err := env.Service.UpdateStorage(conf.QiNiu{SecretKey: "qiniu-secret", Bucket: "b1"}); err != nil {
 		t.Fatalf("更新存储配置失败: %v", err)
 	}
-	if err := env.Service.UpdateStorage(conf.QiNiu{SecretKey: domain.SensitivePlaceholder, Bucket: "b2"}); err != nil {
+	if err := env.Service.UpdateStorage(conf.QiNiu{SecretKey: sitecfg.SensitivePlaceholder, Bucket: "b2"}); err != nil {
 		t.Fatalf("更新存储配置失败: %v", err)
 	}
 	if got := env.Runtime.Snapshot().Storage; got.SecretKey != "qiniu-secret" || got.Bucket != "b2" {

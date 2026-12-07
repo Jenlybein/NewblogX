@@ -69,10 +69,13 @@ func Apply(db *gorm.DB) error {
 		}
 	}
 
-	// 建表之后再补列：CREATE TABLE IF NOT EXISTS 对既有表是空操作，
-	// 所以只在建表语句里加列，已有库永远拿不到这一列（详见 migrate.go）。
+	// 建表之后再补列与补二级索引：CREATE TABLE IF NOT EXISTS 对既有表是空操作，
+	// 所以只在建表语句里加列/加索引，已有库永远拿不到（详见 migrate.go）。
 	if err := ApplyColumnAdditions(db); err != nil {
 		return fmt.Errorf("补齐既有表的列失败: %w", err)
+	}
+	if err := ApplyIndexAdditions(db); err != nil {
+		return fmt.Errorf("补齐既有表的二级索引失败: %w", err)
 	}
 	return nil
 }

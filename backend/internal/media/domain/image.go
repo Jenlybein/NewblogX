@@ -293,6 +293,8 @@ type Repository interface {
 	FindByIDs(ctx context.Context, ids []ImageID) ([]Image, error)
 	Create(ctx context.Context, img *Image) error
 	UpdateStatus(ctx context.Context, id ImageID, status Status) error
+	// CompareAndUpdateStatus 仅在当前库中状态等于 from 时原子更新为 to（防并发覆盖终局 block）。
+	CompareAndUpdateStatus(ctx context.Context, id ImageID, from, to Status) (bool, error)
 	List(ctx context.Context, q Query) ([]Image, int64, error)
 	SoftDeleteMany(ctx context.Context, ids []ImageID) error
 	// DeleteWithRefs 在一个事务里删引用再硬删图片。

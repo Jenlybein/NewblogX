@@ -1,6 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h } from 'vue'
 
 import FavoriteFolderModal from '~/components/favorite/FavoriteFolderModal.vue'
 
@@ -27,42 +26,12 @@ vi.mock('~/services/favorite', () => favoriteApi)
 vi.mock('~/services/article', () => articleApi)
 vi.mock('~/composables/usePointerSpecular', () => ({ usePointerSpecular: () => ({ handlePointerMove: vi.fn() }) }))
 
-vi.mock('naive-ui', async () => {
-  const passthrough = (name: string) =>
-    defineComponent({ name, setup: (_, { slots }) => () => h('div', [slots.default?.()]) })
-  return {
-    NModal: defineComponent({
-      name: 'NModal',
-      props: { show: { type: Boolean, default: false } },
-      setup(props, { slots }) {
-        return () => (props.show ? h('div', slots.default?.()) : null)
-      },
-    }),
-    NCard: passthrough('NCard'),
-    NButton: defineComponent({
-      name: 'NButton',
-      props: { disabled: Boolean, loading: Boolean },
-      setup(props, { slots }) {
-        return () => h('button', { disabled: props.disabled || undefined }, slots.default?.())
-      },
-    }),
-    NInput: defineComponent({
-      name: 'NInput',
-      props: { value: { type: String, default: '' } },
-      emits: ['update:value'],
-      setup(props, { emit }) {
-        return () =>
-          h('input', {
-            value: props.value,
-            onInput: (e: Event) => emit('update:value', (e.target as HTMLInputElement).value),
-          })
-      },
-    }),
-    NEmpty: defineComponent({ name: 'NEmpty', setup: () => () => h('div') }),
-    NSkeleton: defineComponent({ name: 'NSkeleton', setup: () => () => h('div') }),
-    useMessage: () => messageMock,
-  }
-})
+vi.mock('naive-ui', async () =>
+  (await import('../helpers/naiveStubs')).createNaiveStubs({
+    message: messageMock,
+    inputTag: 'input',
+  }),
+)
 
 function folder(overrides: Record<string, unknown> = {}) {
   return {

@@ -1,0 +1,1821 @@
+# 隐式不变量三态台账（Invariant Ledger，ADR-0040 / #560）
+#
+# 最小字段契约（由 scripts/check-verification.mjs 机械校验，见 docs/verification/README.md）：
+#   - id                唯一编号（INV-<MODULE>-<NNN>）
+#   - module            所属模块
+#   - statement         不变量陈述
+#   - tier              验证层级：tla | deductive+property | static
+#   - status            三态结论：已证明 | 已证伪 | 不可判定
+#   - assumptions       显式前置假设（非空列表）
+#   - bounds            模型/验证边界（非空字符串或键值映射）
+#   - evidence_ref      证据引用（仓库相对路径，.tla#Symbol 会核验符号真实存在）
+#   - counterexample_ref 最小反例引用（仅 status=已证伪 必填；已证明 必须为 null）
+#   - resolution        处置结论（已证伪 / 不可判定 必填）
+
+version: 1
+
+invariants:
+  # ── 协议 ⑧a：图形验证码原子取删与入口闸门（ADR-0033） ────────────────
+
+  - id: INV-CAPTCHA-001
+    module: platform/captcha
+    statement: "同一 captcha_id 在 clear=true 校验下最多通过 1 次（不可重放）；并发请求在原子取删与 equalFoldTrim 比较之间任意交错，无论提交正确答案还是错误答案，首次取出后键即从存储消失。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "生成侧与校验侧在 app.WireHTTP 装配同一 store 实例（RedisStore 或 TtlMemoryStore）。"
+      - "base64Captcha 每次 Generate 产出唯一 captcha_id，不重复签发同一 ID。"
+      - "Redis GETDEL 在服务端单命令原子执行；TtlMemoryStore.Get 在 sync.Mutex 保护下原子完成过期判定与 delete。"
+      - "CaptchaGate 校验路径始终传入 clear=true。"
+    bounds:
+      CaptchaIDs: "{1, 2}"
+      Workers: "{w1, w2}"
+      TTLValues: "{1, 2}"
+      MaxTime: 2
+      RawInputs: "{AB, ' ab ', XX}"
+      Stores: "{redis, memory}"
+    evidence_ref:
+      - docs/verification/tla/captcha_getdel.tla#AtMostOncePass
+      - docs/verification/tla/captcha_getdel.tla#ConsumedAbsentFromStore
+      - docs/verification/tla/captcha_getdel.cfg
+      - backend/internal/platform/captcha/store_redis.go:88-112
+      - backend/internal/platform/captcha/store_memory.go:49-73
+      - backend/internal/platform/captcha/store_redis_test.go:157-169
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过；已与 RedisStore / TtlMemoryStore 实现对齐。"
+
+  - id: INV-CAPTCHA-002
+    module: platform/captcha
+    statement: "未签发或已过期（now >= expiresAt）的验证码永不校验通过；任何通过的请求其原子取删时刻必然严格早于该 ID 签发时锁定的 expiresAt。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "Redis 键过期与 TtlMemoryStore 的 `!e.expires.After(now)` 均将 now >= expiresAt 视为过期。"
+      - "系统时钟在单条验证码生命周期内单调非降。"
+    bounds:
+      CaptchaIDs: "{1, 2}"
+      Workers: "{w1, w2}"
+      TTLValues: "{1, 2}"
+      MaxTime: 2
+    evidence_ref:
+      - docs/verification/tla/captcha_getdel.tla#NoPassExpiredOrUnissued
+      - backend/internal/platform/captcha/store_memory.go:56-59
+      - backend/internal/platform/captcha/store_redis_test.go:176-185
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过。"
+
+  - id: INV-CAPTCHA-003
+    module: platform/captcha
+    statement: "答案比较口径为去首尾空白并忽略大小写（equalFoldTrim），RedisStore 与 TtlMemoryStore 共用同一函数；空串与错误答案永不通过，大小写及首尾空白等价变体在有效期内一致通过。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "NormalizeCaptcha / dedupCaptchaSource 已剥离字符集空白字符，签发答案非空且不含首尾空白。"
+      - "Go 运行期 strings.EqualFold(strings.TrimSpace(want), strings.TrimSpace(answer)) 满足等价类抽象 Normalize。"
+    bounds:
+      RawInputs: "{AB, ab, ' ab ', XX, ''}"
+      Stores: "{redis, memory}"
+    evidence_ref:
+      - docs/verification/tla/captcha_getdel.tla#NormalizedAnswerSound
+      - backend/internal/platform/captcha/store_redis.go:106-120
+      - backend/internal/platform/captcha/store_memory.go:67-73
+      - backend/internal/site/app/captcha.go:227-248
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 与 ASSUME 穷举校验 0 违例通过。"
+
+  - id: INV-CAPTCHA-004
+    module: platform/http/middleware
+    statement: "CaptchaGate(scope) 仅在总开关 captcha.captcha 与对应已登记入口闸门（login / email_verify / phone_verify / register）同时开启时校验；未知 scope 显式跳过（ADR-0033 约束 10）；闸门开启且 ImageCaptchaStore == nil 时失败关闭拒绝。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "RuntimeSite 缺失时中间件按既有契约直接放行（captcha_middleware.go:53-55），生产 WireHTTP 始终注入 RuntimeSite。"
+      - "四条已登记入口共享相同的 switch-case 合取逻辑（ASSUME 穷举全部 4 入口 × 未知 scope 真值表）。"
+    bounds:
+      AllRegisteredScopes: "{login, email_verify, phone_verify, register}"
+      StateMachineScopes: "{login, unknown}"
+      TruthTableStates: 64
+    evidence_ref:
+      - docs/verification/tla/captcha_getdel.tla#ScopeGateSound
+      - backend/internal/platform/http/middleware/captcha_middleware.go:52-97
+      - docs/adr/0033-captcha-configurable-and-redis-store.md
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 与全量 4 入口真值表 ASSUME 0 违例通过。"
+
+  - id: INV-CAPTCHA-005
+    module: platform/captcha
+    statement: "存储实现仅在装配期决定（infra.Redis == nil 才降级到 TtlMemoryStore），运行期 Redis 抖动绝不自动切回内存；运行期修改 expire_seconds 只影响新签发验证码，不改变已签发条目的过期时间。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "Redis 写/读失败时返回错误或空串，不触发 store 重建或进程内兜底写入。"
+      - "TTLFunc 回调仅在 Set 时读取一次，已写入的 expiresAt 不可变。"
+    bounds:
+      CaptchaIDs: "{1, 2}"
+      TTLValues: "{1, 2}"
+      MaxTime: 2
+      RedisOutageToggle: "boolean"
+    evidence_ref:
+      - docs/verification/tla/captcha_getdel.tla#NoRuntimeFallbackAndTTLImmutable
+      - backend/app/wiring_http.go:31-42
+      - backend/internal/platform/captcha/store_redis.go:52-100
+      - backend/internal/platform/captcha/store_redis_test.go:101-126
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过。"
+
+  # ── 协议 ⑧b：私信双通道与派生主键排序/水位（ADR-0018） ───────────────
+
+  - id: INV-CHAT-001
+    module: chat
+    statement: "写消息以 HTTP 事务落库为唯一真相；WS 仅作无正文下行通知并拒绝一切上行写请求；每条已提交消息在同事务内落一条 chat.message.sent 发件箱事件；离线 0 连接推送与 WS 丢包不产生死信；river 角色（DeliverChatPush=false）跳过私信事件。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "MySQL 事务提供原子性与隔离性，msgRow 插入与 emitEvent(tx, ...) 同事务提交或回滚。"
+      - "main 角色映射正确传入 OutboxWiringOptions{DeliverChatPush}（api/all 为 true，river 为 false）。"
+      - "Handler.Ws 读取任意上行帧均返回错误提示而不调用 Service.Send。"
+    bounds:
+      MaxTime: 2
+      PageSize: 1
+      MaxMsgs: 2
+      DeepVerifiedBounds: "MaxTime=2, PageSize=2, MaxMsgs=3 (11,167,201 generated / 1,065,172 distinct, 0 violations)"
+      WsInFlightCap: 2
+    evidence_ref:
+      - docs/verification/tla/chat_dual_channel.tla#HttpTxSingleTruth
+      - docs/verification/tla/chat_dual_channel.cfg
+      - backend/internal/chat/adapter/mysql/chat.go:126-250
+      - backend/internal/chat/adapter/mysql/outbox.go:46-68
+      - backend/internal/chat/adapter/http/handler.go:402-411
+      - backend/app/chat_wiring.go:93-140
+      - backend/app/outbox_wiring.go:89-93
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过。"
+
+  - id: INV-CHAT-002
+    module: chat
+    statement: "client_msg_id 经 msgid.FromClientKey(sender, key) 派生到 [2^62, 2^63) 保留区间（与雪花 ID < 2^62 不相交），重复提交撞主键回滚事务并释放限流预占额度，不产生重复消息或重复未读；跨发送人哈希碰撞由 existing.SenderID != cmd.SenderID 失败关闭拒绝。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "GORM 启用 TranslateError，MySQL 唯一键冲突稳定映射为 gorm.ErrDuplicatedKey。"
+      - "雪花 ID 纪元 2024、41 位毫秒在 2058 年前严格小于 2^62。"
+      - "同一发送人复用同一 client_msg_id 视为同一次发送的重试（ADR-0018 决策 4，不按 receiver 区分）。"
+    bounds:
+      DerivedBase: 100
+      SnowflakeIDs: "{1}"
+      DerivedIDs: "{102, 105, 109}"
+      MaxMsgs: 2
+    evidence_ref:
+      - docs/verification/tla/chat_dual_channel.tla#IdempotencyAndQuotaSound
+      - backend/internal/chat/domain/msgid/msgid.go:30-43
+      - backend/internal/chat/domain/msgid/msgid_test.go:15-33
+      - backend/internal/chat/app/service.go:134-153
+      - backend/internal/chat/adapter/mysql/chat.go:116-156
+      - backend/internal/chat/adapter/mysql/chat.go:251-265
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过。"
+
+  - id: INV-CHAT-003
+    module: chat
+    statement: "在派生主键严格非单调（较新消息 ID 小于较旧消息 ID）且存在雪花/派生混排与同毫秒并列时，按 (send_time ASC, id ASC) 排序与复合游标 (before_send_time, before_id) 逐页前翻的结果严格等于全量可见集，无重复、无跳条、无错序。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "id 仅用于 send_time 相等时的确定性并列裁决，不单独作为时序键。"
+      - "ListMessages 游标参数必须成对出现且 RFC3339Nano 解析精确保持 datetime(3) 毫秒。"
+    bounds:
+      MaxTime: 2
+      PageSize: 1
+      MaxMsgs: 2
+      NonMonotonicPair: "k_high=109, k_low=102, snowflake=1"
+    evidence_ref:
+      - docs/verification/tla/chat_dual_channel.tla#OrderingAndCursorSound
+      - backend/internal/chat/adapter/mysql/chat.go:368-434
+      - backend/internal/chat/domain/chat.go:115-139
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过。"
+
+  - id: INV-CHAT-004
+    module: chat
+    statement: "WebSocket 通知帧经历任意丢包、重复投递或乱序到达后，客户端通过 HTTP ListMessages 刷新得到的消息序列始终与权威数据库可见集的升序结果逐项一致。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "WS 通知仅触发客户端走 HTTP 拉取，不直接把通知体拼接为消息真相。"
+      - "客户端断线重连后执行权威刷新（onReconnected -> refreshSummary / ListMessages）。"
+    bounds:
+      MaxTime: 2
+      PageSize: 1
+      MaxMsgs: 2
+      DeepVerifiedBounds: "MaxTime=2, PageSize=2, MaxMsgs=3 (11,167,201 generated / 1,065,172 distinct, 0 violations)"
+      WsInFlightCap: 2
+    evidence_ref:
+      - docs/verification/tla/chat_dual_channel.tla#ClientViewSorted
+      - backend/internal/chat/domain/chat.go:179-190
+      - backend/app/chat_wiring.go:82-125
+      - docs/adr/0018-chat-dual-channel-http-write-ws-notify.md
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过。"
+
+  - id: INV-CHAT-005
+    module: chat
+    statement: "清空会话水位 clear_before_msg_id 按 (send_time DESC, id DESC) 选取（非 MAX(id)）并以 Unscoped 子查询反查 send_time：send_time <= watermark.send_time 的历史永不复活（即使水位行被软删或旧消息派生主键更大），且 send_time 严格晚于水位毫秒的新消息必然可见（除非用户级删除）。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "清空后新发送消息的 send_time（datetime(3)）严格大于水位消息的 send_time（同毫秒边界见已证伪条目 INV-CHAT-007）。"
+      - "clear_before_msg_id 指向的行仅软删而不被物理删除，Unscoped 子查询可稳定读回其 send_time。"
+      - "ListMessages、MarkReadSession、ReconcileChatUnread 三处均复用 visibilityScope 同一实现。"
+    bounds:
+      MaxTime: 2
+      PageSize: 1
+      MaxMsgs: 2
+      ClearCountCap: 1
+      SoftDeleteWatermarkRow: true
+    evidence_ref:
+      - docs/verification/tla/chat_dual_channel.tla#ClearWatermarkTimeBased
+      - backend/internal/chat/adapter/mysql/visibility.go:70-173
+      - backend/internal/chat/adapter/mysql/chat.go:602-653
+      - backend/internal/chat/adapter/mysql/unread_reconcile.go:36-74
+      - backend/internal/chat/adapter/mysql/chat_visibility_integration_test.go:64-152
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过；已将同毫秒前提显式收敛（关联 INV-CHAT-007）。"
+
+  - id: INV-CHAT-006
+    module: chat
+    statement: "sendGuard.check 一次判定五项发送资格并一律失败关闭：任一依赖未装配（blocks/relations/stranger/limiter 及图片消息的 imageCheck）、双向屏蔽/拉黑、非本站图片 URL、陌生人两级开关（站点总闸 AND 接收方个人开关）任一级关闭或限流拒绝，均阻止落库与额度提交。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "sendGuard 为 Service.Send 进入 write.Send 前的唯一资格判定入口。"
+      - "外部依赖查询报错时原样返回 error，不降级为默认放行。"
+    bounds:
+      GuardBooleanSpace: "2^10 = 1024 exhaustive ASSUME combinations"
+      CanonicalDenyCases: 8
+    evidence_ref:
+      - docs/verification/tla/chat_dual_channel.tla#EligibilityFailClosed
+      - backend/internal/chat/app/eligibility.go:48-199
+      - backend/internal/chat/module.go:143-160
+    counterexample_ref: null
+    resolution: "TLC 启动期 ASSUME 穷举全部 1,024 组布尔组合 + 状态机不变量 0 违例通过。"
+
+  - id: INV-CHAT-007
+    module: chat
+    statement: "【过强隐式假设】清空会话（DeleteSessions）后任意时刻写入的新消息（包含与水位消息落在同一 datetime(3) 毫秒内的新消息）都对清空方立即可见。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "允许清空会话与紧随其后的新消息发送共享同一 datetime(3) 毫秒 send_time。"
+      - "遵循 ADR-0018 零 DDL 约束（A1），chat_msg_models 不新增单调序号列，且派生主键非单调。"
+    bounds:
+      MaxTime: 2
+      PageSize: 1
+      MaxMsgs: 2
+      CounterexampleDepth: 4
+    evidence_ref:
+      - docs/verification/tla/chat_dual_channel.tla#PostClearSameMsVisible
+      - backend/internal/chat/adapter/mysql/visibility.go:100-105
+      - backend/internal/chat/adapter/mysql/chat.go:193-228
+      - backend/internal/platform/mysql/ddl/schema.sql:238-253
+    counterexample_ref: docs/verification/counterexamples/INV-CHAT-007-same-ms-watermark.md
+    resolution: "TLC 在深度 4（173 generated / 116 distinct，exit=12）证伪：因 visibility.go 采用严格 `send_time > watermark.send_time`，同毫秒新消息被过滤；对端同毫秒发送时 unread_count 暂升为 1 直至 30 分钟 ReconcileChatUnread 覆盖回 0。属零 DDL + 非单调 FNV-1a 主键的数学边界（无越权/数据损坏风险），已修订 INV-CHAT-005 显式声明严格大于水位毫秒前提；若后续需消除 1ms 窗口，须另立 ADR 评估在 Send 中将 send_time 钳至 > watermark.send_time 或新增序号列。"
+
+  # ── 协议 ⑦：运行时配置多段原子写、密钥脱敏回写与现读快照（ADR-0020 / #566） ──
+
+  - id: INV-CFG-001
+    module: platform/config
+    statement: "敏感占位符 SensitivePlaceholder（\"******\"）永不作为真实密钥落库（无论明文还是密文）且永不进入进程内运行时配置缓存；ResolveSensitive 在写锁内先做回滚，sealSectionForStore 另设纵深防线拒绝未回滚的字面量 \"******\"。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "全部敏感配置字段均登记在 sectionRegistry.Secrets（当前 4 项：mail.secret_key / storage.secret_key / oauth.app_key / sms.access_key_secret）。"
+      - "所有运行时配置写路径均经由 RuntimeConfigService.Mutate -> sealSectionForStore 落库。"
+      - "库内初始不存在人工手工注入的字面量 \"******\" 历史行；若存在，再次保存时由 sealSectionForStore 失败关闭拦截，迫使管理员显式清空或轮换。"
+    bounds:
+      Writers: "{w1, w2}"
+      RealSecrets: "{s1, s2}"
+      MaxOps: 2
+      RegisteredSections: 11
+      SecretSections: 4
+    evidence_ref:
+      - docs/verification/tla/runtime_config_secrets.tla#PlaceholderNeverPersisted
+      - docs/verification/tla/runtime_config_secrets.cfg
+      - backend/internal/platform/config/effective.go:433-447
+      - backend/internal/platform/config/secrets.go:45-85
+      - backend/internal/platform/config/runtime_invariants_test.go
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过；已补齐 sealSectionForStore 纵深拦截与单测 TestMutate_RejectsUnresolvedSensitivePlaceholder。"
+
+  - id: INV-CFG-002
+    module: platform/config
+    statement: "密钥脱敏与回写严格满足三语义闭环：后台出站经 MaskSecrets 恒返回 \"******\"（永不回显明文）；入站 \"******\" 保留 writeMu 下当前明文、\"\" 真清除（空串不加密）、其余非空字符串覆盖并经 secretbox AES-256-GCM 加密落库；缺少主密钥（sealer == nil）时写非空密钥失败关闭拒绝，不静默存明文。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "4 个含密钥段（mail / storage / oauth / sms）均经由 site/app.Service 调用 config.ResolveSectionSecrets。"
+      - "公开可读段仅 site / deco，与 4 个含密钥段严格不相交（由 ASSUME 静态校验）。"
+      - "secretbox.Box.Seal 对空串返回空串、对 nil Box 写非空值返回 ErrNoMasterKey。"
+    bounds:
+      Writers: "{w1, w2}"
+      InboundSecrets: "{'******', '', s1, s2}"
+      MaxOps: 2
+      ResolveTruthTablePairs: 12
+    evidence_ref:
+      - docs/verification/tla/runtime_config_secrets.tla#SecretSealedAtRest
+      - docs/verification/tla/runtime_config_secrets.tla#AdminOutboundAlwaysMasked
+      - docs/verification/tla/runtime_config_secrets.tla#ResolveSemanticsExact
+      - backend/internal/platform/config/registry.go:55-266
+      - backend/internal/platform/config/secrets.go:45-126
+      - backend/internal/platform/secretbox/secretbox.go:120-139
+      - backend/internal/platform/config/secrets_test.go:15-204
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC + 全量 12 组 ResolveSensitive 真值表 ASSUME 0 违例通过。"
+
+  - id: INV-CFG-003
+    module: platform/config
+    statement: "RuntimeConfigService.Mutate 在 writeMu 串行化下执行「读-改-写」并在单数据库事务内原子 upsert 所有已声明段（含 Unscoped() 恢复软删行）；任意回调/加密/事务失败均零副作用回滚；提交后仅将本次声明的段应用到缓存，未声明段的回调改写绝不泄漏进内存；并发 Snapshot() 永不观测到撕裂的多段半提交视图。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "底层关系库事务提供 ACID 原子性，同事务内多条 upsertPayload 要么全提交要么全回滚。"
+      - "缓存指针切换与读取受 mu sync.RWMutex 保护，且 Mutate 仅通过 entry.Apply 同步本次 sections 列表内的段。"
+      - "CommitDB 至 SwapCache 的极短窗口内，并发读者仍观测到上一份完整自洽的多段快照，直至指针原子切换。"
+    bounds:
+      Writers: "{w1, w2}"
+      SectionSets: "{{site}, {mail}, {site, mail}}"
+      MaxOps: 2
+      UnlistedMutationInjected: true
+      SoftDeleteRevival: true
+    evidence_ref:
+      - docs/verification/tla/runtime_config_secrets.tla#MultiSectionAtomicVisibility
+      - docs/verification/tla/runtime_config_secrets.tla#CacheCoherentWhenQuiescent
+      - backend/internal/platform/config/runtime.go:471-565
+      - backend/internal/platform/config/secrets_test.go:206-257
+      - backend/internal/platform/config/runtime_invariants_test.go
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 0 违例通过；已修复 Mutate 将未声明段改动直接换入 s.cache 的真实缺陷（TestMutate_UnlistedSectionEditsDoNotLeakIntoCache + 并发多段快照 -race 单测通过）。"
+
+  - id: INV-CFG-004
+    module: platform/config
+    statement: "Provider 现读闭包与 Snapshot() 每次返回当前已提交配置的完整深拷贝（覆盖全部 11 段内的切片、map 与指针，含 AI.QuickPrompts 与 AI.Active 及其 Fields）：写提交完成后立即可见无陈旧捕获，且调用方修改返回副本或入参切片/指针永不污染 live cache 或 defaults。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "消费方持有 EffectiveConfig / aiConfLoader 现读闭包，而非在进程启动期缓存静态结构体副本。"
+      - "RuntimeConfig.clone() 与 setCache() 均执行全字段深拷贝（已核对全部 11 个 conf.* 结构定义）。"
+    bounds:
+      Writers: "{w1, w2}"
+      MaxOps: 2
+      SnapshotMutationChecked: true
+    evidence_ref:
+      - docs/verification/tla/runtime_config_secrets.tla#ProviderReadFreshAndIsolated
+      - backend/internal/platform/config/runtime.go:48-120
+      - backend/internal/platform/config/effective.go:449-533
+      - backend/app/ai_wiring.go:66-80
+      - backend/internal/platform/config/runtime_invariants_test.go
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 0 违例通过；已修复 RuntimeConfig.clone() 遗漏深拷贝 AI.QuickPrompts 切片与 AI.Active 指针（含 Fields map）及 setCache 浅拷贝的高风险缺陷（TestSnapshot_DeepClonesAIQuickPromptsAndActive -race 通过）。"
+
+  - id: INV-CFG-005
+    module: site/app
+    statement: "词表段保存后触发的 contentFilterChanged 回调通过 contentFilterMu 串行化并重读 runtime.Snapshot().ContentFilter，所有并发保存的提交后钩子执行完毕后，线上 AC 过滤引擎词表必与最新已提交缓存一致。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "UpdateArticleReview / UpdateContentFilter / PatchContentFilter 统一通过 notifyContentFilterChanged 在 contentFilterMu 锁内读取最新 runtime.Snapshot().ContentFilter 后重建过滤引擎。"
+      - "contentfilter.Engine.Rebuild 原子切换匹配器，且单次调用结束后释放 contentFilterMu。"
+    bounds:
+      Writers: "{w1, w2}"
+      MaxOps: 2
+      FixContentFilterHookOrder: true
+    evidence_ref:
+      - docs/verification/tla/runtime_config_secrets.tla#PostCommitHookMatchesCache
+      - docs/verification/tla/runtime_config_secrets.cfg
+      - docs/verification/counterexamples/INV-CFG-005-content-filter-hook-order.md
+      - backend/internal/site/app/service.go:472-490
+      - backend/internal/site/app/service.go:575-625
+      - backend/internal/site/app/content_filter_hook_order_test.go
+      - backend/internal/platform/contentfilter/contentfilter.go:133-143
+    counterexample_ref: null
+    resolution: "修复前 TLC（FixContentFilterHookOrder=FALSE）在深度 9（23,472 generated / 5,135 distinct，exit=12）证伪（归档于 evidence_ref 反例文档）。已在 site/app/service.go 引入 contentFilterMu + notifyContentFilterChanged 重读最新快照（零 DDL），补齐确定性与 12 并发 -race 回归用例；修复后 TLC（FixContentFilterHookOrder=TRUE，21,902 generated / 4,236 distinct）0 违例通过。"
+
+  # ── 纯领域逻辑演绎 / 结构归纳证明（#566） ─────────────────────────────
+
+  - id: INV-PURE-001
+    module: platform/config
+    statement: "mergeMaps / mergeJSON 满足 JSON 深度合并契约：未提及键与 override 中值为 null 的键不覆盖基线默认值；双侧同为 JSON object 时按树深严格递减递归合并；标量、数组与类型不匹配一律以 override 整体替换；空串/\"null\" 载荷回退基线；对任意有限无环 map 满足幂等性 mergeMaps(x, x) == x。"
+    tier: deductive+property
+    status: 已证明
+    assumptions:
+      - "输入为有限无环 JSON 值树，且结构体持久化字段均带 snake_case json tag（由 TestAllSections_都有jsonTag 守护）。"
+      - "整数绝对值 <= 2^53（IEEE-754 float64 精确整数域）。"
+      - "结合律仅在模式同构树上成立；(map, scalar, map) 跨类型三元组不满足结合律（已给出反例）。"
+    bounds: "按 JSON 树深 d(v) ∈ N 的无界结构归纳 + 单元/代数用例验证"
+    evidence_ref:
+      - docs/verification/proofs/pure-logic-invariants.md
+      - backend/internal/platform/config/merge.go:22-88
+      - backend/internal/platform/config/merge_test.go:10-149
+      - backend/internal/platform/config/runtime_invariants_test.go
+    counterexample_ref: null
+    resolution: "已完成结构归纳证明，并补充幂等性与非同构结合律反例单测。"
+
+  - id: INV-PURE-002
+    module: platform/config
+    statement: "【过强隐式假设】从运行时配置动态 map（如 ai.scene_skills）中删除一个在 site_default_settings.yaml 中存在默认值的键后，进程重启合并不会将该键复活。"
+    tier: deductive+property
+    status: 已证伪
+    assumptions:
+      - "site_default_settings.yaml:200-212 为 ai.scene_skills 预置了 search_answer / moderation / scoring 三个默认键。"
+      - "decodeSection 经由 mergeMaps 对所有 JSON object 执行无 schema 递归合并。"
+    bounds: "最小 2 键 map 反例（search_answer + moderation）"
+    evidence_ref:
+      - docs/verification/proofs/pure-logic-invariants.md
+      - backend/internal/platform/config/merge.go:69-88
+      - backend/config/site_default_settings.yaml:200-216
+      - backend/internal/platform/config/runtime_invariants_test.go
+    counterexample_ref: docs/verification/counterexamples/INV-PURE-002-scene-skills-resurrection.md
+    resolution: "保留 mergeMaps 深度合并契约以守住「新增结构体字段零迁移」；删除 map 键会重启复活，显式写入空数组 [] 可靠覆盖（数组整体替换）。后续若需真删默认 map 键须引入显式整表替换路径白名单。"
+
+  - id: INV-PURE-003
+    module: platform/contentfilter
+    statement: "contentfilter.Engine.Filter 对任意合法 UTF-8 输入保持 1:1 foldRune 长度、影子串下标 shadowIndex 严格递增、回映区间满足 0 <= start < end <= N、mergeSpans 产出两两严格不交的精确并集，且输出 Masked 与输入按 rune 严格等长（仅非白名单覆盖区间替换为 '*'）。"
+    tier: deductive+property
+    status: 已证明
+    assumptions:
+      - "输入 text 为合法 UTF-8（非法字节在替换路径由 []rune 转为 U+FFFD，与 RuneCountInString 口径一致）。"
+      - "findSpans 显式过滤越界与空 emit（0 <= Begin < End <= len(shadowIndex)）。"
+      - "白名单覆盖命中仍保留在 result.Hits 中且 Masked=false，调用方判拒发必须检查 hit.Masked。"
+    bounds: "按原文 rune 长度 N ∈ N 与排序后区间数 |S| ∈ N 的无界循环归纳"
+    evidence_ref:
+      - docs/verification/proofs/pure-logic-invariants.md
+      - backend/internal/platform/contentfilter/normalize.go:18-94
+      - backend/internal/platform/contentfilter/match.go:22-186
+      - backend/internal/platform/contentfilter/contentfilter.go:154-164
+    counterexample_ref: null
+    resolution: "已完成归纳证明；白名单命中保留在 Hits（Masked=false）与全角大写折叠缺陷（见 INV-PURE-004）已显式拆出。"
+
+  - id: INV-PURE-004
+    module: platform/contentfilter
+    statement: "contentfilter.foldRune 对全角与半角大小写 ASCII 拉丁字母满足完全归一化与幂等性（foldRune(foldRune(r)) == foldRune(r)），全角大写拉丁词无法绕过小写词表匹配。"
+    tier: deductive+property
+    status: 已证明
+    assumptions:
+      - "foldRune 在大小写 switch 之前先将全角 ASCII（U+FF01..U+FF5E）减去 0xFEE0 折叠至半角。"
+      - "词表经 compact() 存储小写拉丁 key，AC 自动机按精确 rune 匹配。"
+    bounds: "全部 Unicode 标量值（含 26 个全角大写拉丁字母 U+FF21..U+FF3A）；PR rapid 固定 seed 属性测试 + 演绎证明"
+    evidence_ref:
+      - docs/verification/proofs/pure-logic-invariants.md
+      - docs/verification/counterexamples/INV-PURE-004-foldrune-fullwidth-upper.md
+      - backend/internal/platform/contentfilter/normalize.go:18-35
+      - backend/internal/platform/contentfilter/contentfilter_prop_test.go:183-223
+    counterexample_ref: null
+    resolution: "修复前 T6 演绎证明发现 foldRune('Ａ') 返回半角大写 'A' 后提前退出 switch 导致 \"ＶＰＮ\" 绕过 \"vpn\"（归档于 evidence_ref 反例文档）。T8（#568）已在 normalize.go 改为先折全角 ASCII 再转小写，并补 TestEngineNormalizationIdempotenceProperty 守卫，T11（#571）核验源码与属性测试后收口为已证明。"
+
+  - id: INV-PURE-005
+    module: utils/markdown
+    statement: "maskMathBlocks 对任意 L 行输入必然终止且总行扫描次数 <= 61*L（O(L)，单个未闭合 $$ 最多前瞻 mathBlockSpan=60 行后按原文保留）；在 LF 行尾、正文无保留 token、等长三字符围栏前提下，restoreMathBlocks 永不静默丢失非空块级公式，且空公式块被剔除以规避 goldmark-mathjax panic。"
+    tier: deductive+property
+    status: 已证明
+    assumptions:
+      - "终止性与 O(L) 扫描上界无前置假设。"
+      - "无损往返前提：输入行尾为 LF（非 CRLF）；正文不含字面量 jellymathblock<k>x7f3a；围栏为等长三字符（``` / ~~~）且公式块内不穿插围栏；块高 <= 60 行。"
+    bounds: "任意行数 L ∈ N，前瞻常数 mathBlockSpan = 60"
+    evidence_ref:
+      - docs/verification/proofs/pure-logic-invariants.md
+      - backend/utils/markdown/math_blocks.go:35-212
+    counterexample_ref: null
+    resolution: "已完成终止性与有界往返演绎证明，并在证明文档 §3 逐行列出 6 处超出前置假设时的已知边界缺陷（4 反引号提前闭合、固定 token 冲突、CRLF 残留 \\r、跨围栏配对、空列表项丢标记、tab 字节宽度）。"
+
+  - id: INV-PURE-006
+    module: kernel/page
+    statement: "PageInfo.GetLimit() 恒落在 [1, 100]、NormalizePage() >= 1；在 count <= math.MaxInt - limit + 1 前提下，GetPage(count) 落在 [1, max(1, ceil(count/limit))]，count > 0 时 0 <= GetOffset(count) < count，且归一化满足幂等性。"
+    tier: deductive+property
+    status: 已证明
+    assumptions:
+      - "count <= math.MaxInt - limit + 1（充分条件 count <= math.MaxInt - 99），避免 page.go:43 `(count + limit - 1) / limit` 有符号整数溢出。"
+      - "GetOffsetNoCount() 假设 NormalizePage() - 1 <= math.MaxInt / GetLimit()。"
+    bounds: "int 域（64 位下 count <= 2^63 - 100），Limit ∈ int，Page ∈ int"
+    evidence_ref:
+      - docs/verification/proofs/pure-logic-invariants.md
+      - backend/internal/kernel/page/page.go:15-68
+    counterexample_ref: null
+    resolution: "已完成整数除法分情况演绎证明，并显式标出 (count + limit - 1) 溢出边界（建议后续改写为 (count-1)/limit + 1）。"
+
+  - id: INV-PURE-007
+    module: site/app
+    statement: "NormalizeCaptcha 严格区分「0/空串回落默认值」（driver / width / height / expire_seconds / length / source / bg_color）与「0 合法保留」（noise_count / max_skew / dot_count），按驱动清零不适用字段（max_skew / dot_count 刻意不清零），越界一律返回 CodeSiteCaptchaInvalid（不静默夹取），且对合法非 NaN 输出满足幂等性。"
+    tier: deductive+property
+    status: 已证明
+    assumptions:
+      - "input.MaxSkew 非 math.NaN()（HTTP JSON 入口由 RFC 8259 / encoding/json 保证）。"
+      - "captcha.ParseBGColor 正确判定 #RRGGBB / #RRGGBBAA。"
+    bounds: "3 种驱动枚举 × 12 个配置字段全量分情况分析"
+    evidence_ref:
+      - docs/verification/proofs/pure-logic-invariants.md
+      - backend/internal/site/app/captcha.go:86-256
+    counterexample_ref: null
+    resolution: "已完成逐字段演绎证明，并记录 2 处边界 caveat：MaxSkew=NaN 绕过 `< 0 || > 1`、dedupCaptchaSource 仅去 ASCII 空白且区分大小写（\"aA\" 可通过 >= 2）。"
+
+  - id: INV-PURE-008
+    module: ai
+    statement: "ResolveRoute 严格执行 Scene -> Profile -> Provider -> Active 三层优先级（未绑定路由的 agent_router 优先复用有效 fast 档位，其余回落 default）；当档位显式绑定了 provider_id 但模型池中缺失时失败关闭返回 CodeAIProviderMissing（绝不静默退回无关 Active）；备用模型永不与主模型同 ID；保存期内置 default 档位不可删除。"
+    tier: deductive+property
+    status: 已证明
+    assumptions:
+      - "aiConf.Active 与 aiConf.Providers 由装配层现读注入，Provider.ID 唯一。"
+      - "若需显式传递 Temperature == 0，须注意 routing.go:38 `if profile.Temperature > 0` 会回退到全局 aiConf.Temperature。"
+    bounds: "无循环 6 条控制流全路径穷举分析"
+    evidence_ref:
+      - docs/verification/proofs/pure-logic-invariants.md
+      - backend/internal/ai/routing.go:26-143
+      - backend/internal/site/app/ai_routing.go:320-424
+    counterexample_ref: null
+    resolution: "已完成全路径演绎证明，并记录 Temperature==0 被全局值覆盖、NaN 放行与 map 键 TrimSpace 无序碰撞 3 处边界 caveat。"
+
+  - id: INV-PURE-009
+    module: article
+    statement: "文章发布质量闸门 evaluateQuality（同步 judgeQuality 与异步 assessDeferredQuality 共用）满足木桶规则：Passed <=> (total >= PassScore + GrayBandWidth) && (对所有维度 d, d.Score >= PassScore)；驳回时 Gap = max(0, PublishLine - total) >= 0 且 (Gap > 0 || len(WeakDimensions) >= 1)；端口缺失时失败关闭返回 CodeArticleScoreUnavailable。"
+    tier: deductive+property
+    status: 已证明
+    assumptions:
+      - "空 dims 切片空真通过维度检查，有意退化为仅判总分（quality_gate.go:132-134）。"
+      - "QualityGate.Effective() 将 PassScore 收敛至 [0,100]、GrayBandWidth 收敛至 [0,20]，不做交叉校验（PassScore+GrayBandWidth > 100 时不可达）。"
+    bounds: "任意 total ∈ int 与有限维度切片 dims（含 len(dims)=0）"
+    evidence_ref:
+      - docs/verification/proofs/pure-logic-invariants.md
+      - backend/internal/article/app/quality_gate.go:61-155
+      - backend/internal/article/app/quality_deferred.go:16-42
+      - backend/conf/site/enter.go:288-310
+      - backend/internal/ai/scoring/ai_scoring_shape.go:139-199
+    counterexample_ref: null
+    resolution: "已完成演绎证明，并同步记录 ai_scoring_shape.go Greeting 分支未设 structureCap 的不对称性（总分仍受 lowest+15 与 totalCap=30 封顶）。"
+
+  - id: INV-PURE-010
+    module: comment
+    statement: "【过强隐式假设】comment 与 user 两个模块的禁言天数归一化函数对输入 raw = 0 具有统一业务语义。"
+    tier: deductive+property
+    status: 已证伪
+    assumptions:
+      - "两模块分别使用 int 0 作为领域哨兵值，未引入独立枚举或指针三态。"
+    bounds: "最小单点反例 raw = 0（及 MuteUntilAt days > 106751 溢出边界）"
+    evidence_ref:
+      - docs/verification/proofs/pure-logic-invariants.md
+      - backend/internal/comment/domain/admin.go:149-161
+      - backend/internal/user/domain/rule.go:114-139
+    counterexample_ref: docs/verification/counterexamples/INV-PURE-010-mute-days-zero-inversion.md
+    resolution: "comment.NormalizeAdminMuteDays(0) 表示永久禁言（返回 0），user.NormalizeMuteDays(0) 表示未传参（返回默认 7 天），语义完全相反。已显式隔离两套函数契约，严禁跨模块裸传 0；后续统一接口时应改为独立布尔/指针三态。"
+
+  # ── 结构 / 类型 / 契约 / 零 DDL 静态守卫收口（#566） ───────────────────
+
+  - id: INV-ARCH-001
+    module: tools/archcheck
+    statement: "硬约束 A3 下沉为可执行静态规则 archcheck R13（id-no-lex-compare）：基于 go/types 进程内精确类型解析（含 type Alias = ctype.ID、import 别名、跨包字段/方法返回值及内部/外部 _test.go），禁止对 ctype.ID 直接使用 < / <= / > / >=，强制改用 .Uint64()；全仓生产与测试两遍扫描 0 违规。"
+    tier: static
+    status: 已证明
+    assumptions:
+      - "第三方与标准库包无法 import myblogx，因此不会返回 myblogx/internal/kernel/ctype.ID。"
+      - "R13 覆盖直接二元比较符 < / <= / > / >=；泛型 slices.Sort([]ctype.ID) 绕过路径另见 INV-ARCH-005。"
+      - "review.Task.ID() 实际返回 uint64（非 ctype.ID），故 subdomain.go:539 与 apptest/repo_social.go:646 不属 R13 违规。"
+    bounds: "backend/ 全量 Go 源码（--skip-tests=true 与 --skip-tests=false 两遍，棘轮 ARCH_MAX_VIOLATIONS=0）"
+    evidence_ref:
+      - backend/tools/archcheck/rules_id_compare.go
+      - backend/tools/archcheck/main.go
+      - backend/tools/archcheck/rules.go
+      - backend/tools/archcheck/rules_test.go
+      - backend/internal/platform/readmodel/support.go:36-38
+      - backend/internal/platform/readmodel/support_test.go
+      - backend/internal/platform/cdc/river/article_search_projection.go:140
+      - backend/internal/platform/cdc/river/article_search_projection_id_order_test.go
+      - backend/internal/article/apptest/repo_article.go:229
+      - backend/internal/article/apptest/risk_repo.go:73
+      - backend/internal/article/apptest/id_order_test.go
+      - scripts/arch-baseline.env
+    counterexample_ref: null
+    resolution: "R13 上线即实测捕获 4 处真实 ctype.ID 字典序 < 缺陷（readmodel/support.go:37、cdc/river/article_search_projection.go:140、article/apptest/repo_article.go:229、article/apptest/risk_repo.go:73），已全部按 TDD 补齐 \"10\" vs \"9\" 回归测试并修复为 .Uint64()，两遍棘轮维持 0。"
+
+  - id: INV-ARCH-002
+    module: tools/archcheck
+    statement: "archcheck R1–R12 守卫分层依赖（禁 api 层 *gorm.DB / repository、禁业务层 gin、禁 domain time.Now）、禁 type Deps struct、单文件 <= 2200 行、禁裸 go、错误协议（禁中文 errors.New / HTTP 适配器统一 res.Fail）、日志 Input 禁 any、禁共享 models、禁跨模块 import adapter、ID 字段禁裸整型（R12），且每条规则均有 rules_test.go 人造违规自检，基线 0。"
+    tier: static
+    status: 已证明
+    assumptions:
+      - "CI 经 scripts/gates/run.mjs --group backend 强制运行 rules_test.go + 两遍棘轮（含 --skip-tests=false）。"
+      - "已知残余盲区（R1 未查 domain/app *gorm.DB、R4 可被 time 别名绕过、R8 未查 fmt.Errorf(\"中文\")、R9 未解包 map 类型、R12 未查小写 id/map/函数签名）已在 proof 文档 §9 显式列明。"
+    bounds: "backend/ 全量 Go 源码，ARCH_MAX_VIOLATIONS=0，13/13 规则受 TestAllRulesHaveSelfCheck 覆盖"
+    evidence_ref:
+      - backend/tools/archcheck/rules.go
+      - backend/tools/archcheck/rules_id.go
+      - backend/tools/archcheck/rules_test.go
+      - backend/tools/archcheck/rules_id_test.go
+      - scripts/arch-baseline.env
+      - docs/verification/proofs/pure-logic-invariants.md
+    counterexample_ref: null
+    resolution: "既有 12 条规则 + 新增 R13 共 13 条全部通过人造违规自检与两遍 0 违规棘轮。"
+
+  - id: INV-ARCH-003
+    module: platform/http/router
+    statement: "OpenAPI 契约以 Go 注解为单一来源：swagger.json 新鲜度（含条目数只增不减与静默跳过检测）、两端 openapi.d.ts 构建期派生门禁（未入库/已忽略 + 临时重生成非空且 paths/schemas 完整覆盖 swagger.json 与基线）、契约与 Gin 路由表双向对账、admin 鉴权行为探测构成闭环；可空性三态（RequiredSchema / Nullable / OptionalFields）由契约派生工具与前端 typecheck 守护。"
+    tier: static
+    status: 已证明
+    assumptions:
+      - "swag 版本钉死在 scripts/tool-versions.env 并带 --v3.1。"
+      - "RequiredSchema / Nullable / OptionalFields 语义选型与注解禁写 map[string]any 仍需人工 review 配合。"
+    bounds: "backend/docs/swagger.json + frontend & frontend_admin 构建期派生 openapi.d.ts + 8 条 test-contract-freshness 行为用例 + 12 条 check-contract-types --self-test 用例"
+    evidence_ref:
+      - scripts/gates/gates.json
+      - scripts/check-contract-freshness.mjs
+      - scripts/check-contract-types.mjs
+      - scripts/test-contract-freshness.mjs
+      - scripts/contract-structures.json
+      - backend/internal/platform/http/router/contract_routes_test.go
+      - backend/internal/platform/http/router/admin_gate_test.go
+    counterexample_ref: null
+    resolution: "全部纳入单一来源门禁清单 scripts/gates/gates.json 与 verify-gates.sh 演练（第 5/6/7/8 节）。"
+
+  - id: INV-ARCH-004
+    module: platform/mysql/ddl
+    statement: "零 DDL 加法硬约束（A1）：schema.sql 仅包含 CREATE TABLE IF NOT EXISTS，既有表新增列与唯一索引统一经 ddl.columnAdditions 在 `-db` 幂等补齐（先查 information_schema，只 ADD 不改名/改类型/删列）；新建库与删列后补列两条路径逐列一致。"
+    tier: static
+    status: 已证明
+    assumptions:
+      - "生产部署每次变更 schema.sql / columnAdditions 后均按 AGENTS.md 执行 `-db`。"
+      - "禁止任何绕过 columnAdditions 的手工破坏性 ALTER（由 review 与 ADR 例外制度守护）。"
+    bounds: "schema.sql 全表 + ddl.columnAdditions 登记清单 + 真 MySQL migrate_roundtrip_test"
+    evidence_ref:
+      - backend/internal/platform/mysql/ddl/schema.sql
+      - backend/internal/platform/mysql/ddl/migrate.go
+      - backend/internal/platform/mysql/ddl/migrate_roundtrip_test.go
+      - docs/architecture/overview.md:570-592
+    counterexample_ref: null
+    resolution: "由 schema.sql + ddl.Apply 幂等补列 + migrate_roundtrip_test.go 闭环守护。"
+
+  - id: INV-ARCH-005
+    module: platform/es/articlesync
+    statement: "全仓所有对 ctype.ID 集合的排序操作均按数值顺序（Uint64()）而非字符串字典序执行。"
+    tier: static
+    status: 已证明
+    assumptions:
+      - "ctype.ID 底层类型为 string，直接比较运算符由 archcheck R13 拦截。"
+      - "全仓 backend/ 已零残留 slices.Sort([]ctype.ID) 等泛型 ~string 字典序调用；articlesync 三处均显式传入 cmp.Compare(a.Uint64(), b.Uint64())。"
+    bounds: "backend/ 全仓 slices.{Sort,Min,Max,IsSorted,BinarySearch,Compare} / cmp.Less 扫描（0 处 ctype.ID 泛型字典序）+ rapid 跨位数 ID 排序属性测试"
+    evidence_ref:
+      - docs/verification/proofs/pure-logic-invariants.md
+      - docs/verification/counterexamples/INV-ARCH-005-slices-sort-ctype-id.md
+      - backend/internal/platform/es/articlesync/article_sync_load.go:137-139
+      - backend/internal/platform/es/articlesync/article_sync_load.go:172-174
+      - backend/internal/platform/es/articlesync/article_sync_update.go:53-55
+      - backend/internal/platform/es/articlesync/id_order_prop_test.go:21-62
+    counterexample_ref: null
+    resolution: "修复前 T6 扫描发现 platform/es/articlesync 中 3 处 slices.Sort([]ctype.ID) 对 [10, 9] 产出字典序（归档于 evidence_ref 反例文档）。T9（#569）已将 3 处全部改为 slices.SortFunc(..., cmp.Compare(a.Uint64(), b.Uint64())) 并补 TestArticleSyncIDNormalizationNumericOrderProperty；T11（#571）复扫全仓确认零残留泛型 ctype.ID 排序后收口为已证明（注：archcheck R13 仍仅拦二元关系运算符，后续可继续扩展泛型实例化拦截）。"
+
+  # ── 协议 ①：文章发布合规链、额度延迟重审与 24h 兜底扫描（ADR-0023/0025/0028/0030/0037） ──
+
+  - id: INV-PUB-001
+    module: article/app
+    statement: "关键词三档处置（release / draft / reject，旧值 mask 与空串归一为 release，watch_action 最高到 draft，两档同中取最重 reject > draft > release）满足严格串行短路：命中非 release 时跳过同步风险扫描、质量闸门与异步 AI 合规调用；提交动作（Create/Update isSubmit=true）保留当日投稿配额，普通存草稿不占配额且不发 article.filter_drafted；HitReject 不论新建/更新、草稿/提交一律落 StatusRejected + 待处理 risk_check 复盘任务 + article.rejected。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "内容过滤层仅回报真被打星的事实（BlockTierMasked / WatchTierMasked），档位判定唯一收口在 Service.dispositionAfterFilter。"
+      - "Create 与 Update 共用 submitPipeline.prepareSubmit 与 resolveSubmitLanding 纯落点表。"
+      - "配置缺失或未知档位字符串按 ADR-0032 决策 11 回落 release。"
+    bounds:
+      KeywordTruthTable: "2 * 2 * 5 * 4 = 80 exhaustive ASSUME combinations"
+      MaxRev: 2
+      MaxDay: 2
+      Dispositions: "{release, draft, reject}"
+    evidence_ref:
+      - docs/verification/tla/publish_compliance.tla#KeywordThreeTierShortCircuit
+      - docs/verification/tla/publish_compliance.tla#DispositionAfterFilter
+      - docs/verification/tla/publish_compliance.cfg
+      - backend/internal/article/app/filter.go:194-250
+      - backend/internal/article/app/submit_pipeline.go:79-205
+      - backend/internal/article/app/submit_pipeline_test.go:17-212
+      - backend/internal/article/app/content_dispose_test.go:54-100
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC + 80 组关键词真值表 ASSUME 0 违例通过。"
+
+  - id: INV-PUB-002
+    module: article/app
+    statement: "同步落点与异步发布判定共用 PublishPolicy.NeedsAsyncJudge()：score_enabled=false 时强制关闭质量闸门；仅免审核或（异步质量闸门与 AI 合规同关）时干净提交才直落 Published+visible，否则必落 Published+pending_review；pending_review 对匿名访客永不可见且作者/管理员不得手改可见性；任何转入公开可见的路径必须持有合法 QualityClearance（gate_passed 或 gate_not_configured）；ai_failure_action（未知回落 manual）仅支配重试 1 次后仍失败的非额度错误，额度耗尽固定延迟重审、模型结论（violation 且 risk_level >= 2 自动拒，其余存疑/低危转人工）均不受其支配。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "生产装配 via effectivePublishPolicyReader 同步与异步共读同一份 PublishPolicyReader，且 Deferred=true。"
+      - "domain.QualityClearance 构造器仅暴露 QualityClearancePassed 与 QualityClearanceNotConfigured，零值被 PublishForCompliance 拒绝。"
+      - "质量闸门木桶规则同时校验 total >= passScore + grayBand 与所有维度 >= passScore（维度 JSON 为空/损坏时回退总分判定）。"
+    bounds:
+      PolicyToggleMatrix: "2^5 = 32 exhaustive ASSUME combinations"
+      VerdictRiskMatrix: "4 verdicts * 4 riskLevels = 16 ASSUME combinations"
+      FailureActions: "{manual, hold, draft, release, '', RELEASE_NOW}"
+    evidence_ref:
+      - docs/verification/tla/publish_compliance.tla#PolicyToggleAndQualityClearanceSound
+      - docs/verification/tla/publish_compliance.tla#NeedsAsyncJudge
+      - docs/verification/tla/publish_compliance.tla#ComplianceDispatch
+      - docs/verification/tla/publish_compliance.cfg
+      - backend/internal/article/app/publish_policy.go:24-59
+      - backend/internal/article/app/submit_outcome.go:41-61
+      - backend/internal/article/app/publish_judge.go:79-238
+      - backend/internal/article/app/quality_deferred.go:16-42
+      - backend/internal/article/domain/article.go:148-150
+      - backend/internal/article/domain/article.go:261-263
+      - backend/internal/article/domain/article.go:453-471
+      - backend/internal/article/app/publish_judge_test.go:187-602
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC + 全量 32 组策略开关 / 16 组结论门槛 ASSUME 0 违例通过。"
+
+  - id: INV-PUB-003
+    module: article/app
+    statement: "在质量失败计数 Redis 健康且发件箱正常投递（或次日 05:10 兜底扫描按期触发）前提下，任何进入 Published+pending_review 或延迟重审态（StatusExamining 且无待处理人工任务）的文章终必到达终态（Published+visible / StatusDraft / StatusRejected / 挂有待处理人工任务的 StatusExamining），即使延迟重审的发件箱事件意外丢失也不会永久悬挂。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "qualityFailures 计数端口健康时连续失败 3 次单调递增至 scoreEscalateFailures=3；当计数端口缺失或 Redis 报错时按保守策略立即转人工（见已证明条目 INV-PUB-011）。"
+      - "常规 outbox 事件投递、判定提交、日历推进与每日 05:10 兜底扫描满足弱公平性（WF）。"
+      - "每日 05:10 兜底扫描在装配了 aiService 的 api/all 进程角色上按期执行（grace=24h）。"
+    bounds:
+      MaxRev: 2
+      MaxDay: 2
+      MaxOutboxAttempts: 3
+      ScoreEscalateThreshold: 3
+      FailureCounterDown: true
+      FixFailureCounterDegraded: true
+    evidence_ref:
+      - docs/verification/tla/publish_compliance.tla#PendingReviewEventuallyTerminal
+      - docs/verification/tla/publish_compliance.cfg
+      - backend/internal/article/app/publish_judge.go:69-296
+      - backend/internal/article/app/compliance_sweep.go:21-77
+      - backend/internal/article/app/publish_judge_test.go:606-834
+    counterexample_ref: null
+    resolution: "PR 档 TLC 时序活性检验（IsPendingOrDeferred ~> IsTerminal，同时覆盖 Redis 正常与降级双分支）0 违例通过。"
+
+  - id: INV-PUB-004
+    module: article/app
+    statement: "系统直接拒（同步风险命中 risk_check、关键词 HitReject、AI 合规自动拒 compliance，均留有待处理复盘任务）对作者侧为终局：作者通过 Update 发起直接重投（TargetStatus=StatusExamining）、显式退草稿（TargetStatus=StatusDraft）或触发 HitDraft 的非提交编辑，一律被 rejectSystemRejectedResubmit 拒绝（article.invalid_state），不得退出 StatusRejected 或撤销待处理复盘任务；人工驳回（无 risk_check / compliance 待处理任务）仍允许退草稿与改稿重投（#303）。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "系统直接拒在同事务内写入 SourceRiskCheck 或 SourceCompliance 的待处理审核任务。"
+      - "作者只能经 Service.Update 变更自身文章状态；管理员纠错（ForceDemote / 审核关闭任务）属显式授权例外。"
+    bounds:
+      MaxRev: 2
+      MaxDay: 2
+      FixSystemRejectGuard: true
+      BypassModes: "{explicit_draft, hit_draft}"
+    evidence_ref:
+      - docs/verification/tla/publish_compliance.tla#SystemRejectedTerminal
+      - docs/verification/tla/publish_compliance.cfg
+      - docs/verification/counterexamples/INV-PUB-004-system-rejected-draft-bypass.md
+      - backend/internal/article/app/update.go:147-166
+      - backend/internal/article/app/system_rejected.go:22-34
+      - backend/internal/article/app/publish_compliance_invariants_test.go:17-146
+    counterexample_ref: null
+    resolution: "T3 当期捕获并修复：修复前 TLC（FixSystemRejectGuard=FALSE）在深度 3（18 generated / 15 distinct，exit=12）证伪；已在 update.go 扩展守卫至 intent.IsSubmit || landing.ToDraft || landing.CancelTasksReason != ''（零 DDL），回归测试 4 条绕过用例红转绿，修复后 TLC 0 违例通过。"
+
+  - id: INV-PUB-005
+    module: article/app
+    statement: "在单篇写事务串行化前提下，异步发布判定在事务外执行评分与 AI 合规期间，若作者已编辑并重投新版本 v2，v1 捕获的 judgeRevision 快照（标题/摘要/正文/封面/分类/评论开关/submittedAt）与 v2 失配，v1 的陈旧结论（clean / suspect / violation / 额度耗尽 / 失败落草稿）必被安静丢弃，绝不把未经过审的 v2 放行成 Published+visible，也不写入陈旧合规记录或发送陈旧通知。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "作者对已发布/审核中文章做实质性内容编辑时，Update 会更新字段并重发一条新的 article.published 发件箱事件供 v2 重判。"
+      - "tx2 写事务与 Update 写事务在提交边界上串行（同毫秒 MySQL REPEATABLE READ 事务内快照读写偏斜边界见 INV-PUB-007）。"
+    bounds:
+      MaxRev: 2
+      MaxDay: 2
+      FixStaleVerdictGuard: true
+    evidence_ref:
+      - docs/verification/tla/publish_compliance.tla#NoStaleVerdictPromotion
+      - docs/verification/tla/publish_compliance.cfg
+      - docs/verification/counterexamples/INV-PUB-005-stale-verdict-toctou.md
+      - backend/internal/article/app/compliance_transition.go:14-198
+      - backend/internal/article/app/publish_judge.go:79-260
+      - backend/internal/article/app/publish_compliance_invariants_test.go:158-281
+    counterexample_ref: null
+    resolution: "T3 当期捕获并修复：修复前 TLC（FixStaleVerdictGuard=FALSE）在深度 5（115 generated / 83 distinct，exit=12）证伪；已零 DDL 引入 judgeRevision 在 publish_judge.go 与 compliance_transition.go 写回前校验（含同毫秒正文比对），6 组 TOCTOU 回归用例红转绿，修复后 TLC 0 违例通过。"
+
+  - id: INV-PUB-006
+    module: article/app
+    statement: "在单篇写事务串行化前提下，零点额度延迟重审（backToReviewForCompliance / publishForCompliance）与每日 05:10 兜底扫描（EscalateForReview）任意先后交错，对同一延迟态文章最多创建 1 条待处理人工审核任务（manualTasks <= 1），且既有待处理任务存在时异步发布判定一律跳过。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "backToReviewForCompliance 与 EscalateForReview 均通过 FindForUpdate + ListPendingByArticleForUpdate 在 InnoDB REPEATABLE READ 下按文章主键串行化（并发拆分事务验证见已证明条目 INV-PUB-007）。"
+      - "cron 兜底任务持有分布式锁 cron:sweep_deferred_compliance:lock，不出现两个 sweep 实例并发扫同一批。"
+    bounds:
+      MaxRev: 2
+      MaxDay: 2
+      AllowSnapshotSkew: true
+      FixSnapshotSkewLock: true
+    evidence_ref:
+      - docs/verification/tla/publish_compliance.tla#DeferredSweepIdempotentWhenSerialized
+      - docs/verification/tla/publish_compliance.cfg
+      - backend/internal/article/app/compliance_transition.go:100-250
+      - backend/internal/article/app/compliance_sweep.go:21-77
+      - backend/internal/article/app/publish_judge_test.go:662-713
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC（AllowSnapshotSkew=TRUE, FixSnapshotSkewLock=TRUE）0 违例通过。"
+
+  - id: INV-PUB-007
+    module: article/adapter/mysql
+    statement: "在 MySQL InnoDB REPEATABLE READ 下，零点延迟重审（backToReviewForCompliance / deferForCompliance）与每日 05:10 兜底扫描（EscalateForReview）通过 ArticleRepository.FindForUpdate 与 ReviewRepository.ListPendingByArticleForUpdate 串行化，绝不会为同一文章同时插入 2 条待处理人工审核任务。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "合规状态迁移写事务入口均先调用 FindForUpdate（SELECT ... FOR UPDATE 锁 article_models 主键行），再以 ListPendingByArticleForUpdate（加锁当前读）判重。"
+      - "遵守 A1 零 DDL：无需新增数据库唯一索引，完全依赖 InnoDB 行锁与加锁当前读消除写偏斜。"
+    bounds:
+      MaxRev: 2
+      MaxDay: 2
+      AllowSnapshotSkew: true
+      FixSnapshotSkewLock: true
+    evidence_ref:
+      - docs/verification/tla/publish_compliance.tla#NoDoubleManualTaskUnderSnapshotRead
+      - docs/verification/tla/publish_compliance.cfg
+      - docs/verification/counterexamples/INV-PUB-007-snapshot-read-double-task.md
+      - backend/internal/article/adapter/mysql/article_repo.go:24-50
+      - backend/internal/article/adapter/mysql/social_repo.go:799-825
+      - backend/internal/article/app/compliance_transition.go:89-245
+      - backend/internal/article/app/compliance_sweep.go:21-48
+      - backend/internal/article/app/publish_compliance_invariants_test.go
+      - backend/internal/article/adapter/mysql/compliance_lock_integration_test.go
+    counterexample_ref: null
+    resolution: "修复前 TLC（AllowSnapshotSkew=TRUE, FixSnapshotSkewLock=FALSE）在深度 10（2308 generated / 1182 distinct，exit=12）证伪（归档于 evidence_ref 反例文档）。已在 article/domain 与 adapter/mysql 新增零 DDL 的 FindForUpdate + ListPendingByArticleForUpdate 并在 compliance_transition/sweep/update/quality_deferred 事务入口启用，补齐真 MySQL 并发集成测试与端口单测；修复后 TLC（AllowSnapshotSkew=TRUE, FixSnapshotSkewLock=TRUE）0 违例通过。"
+
+  - id: INV-PUB-008
+    module: article/app
+    statement: "【过强隐式假设】连续两日因额度耗尽或 AIFailureHold 健康重调度到第 3 天的延迟重审文章，不会被第 2 天 05:10 的 24h 兜底扫描提前转入人工审核队列。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "第 2 天零点重投再次命中 CodeAIDailyLimitExceeded 或 AIFailureHold。"
+      - "deferForCompliance 在文章已处于 StatusExamining 时因 BackToReview 返回 ErrInvalidTransition 而未刷新 article_models.updated_at。"
+    bounds:
+      MaxRev: 2
+      MaxDay: 2
+      CounterexampleDepth: 8
+    evidence_ref:
+      - docs/verification/tla/publish_compliance.tla#HealthyMultiDayDeferralNotSwept
+      - backend/internal/article/app/compliance_transition.go:118-160
+      - backend/internal/article/app/compliance_sweep.go:16-18
+      - backend/internal/article/app/publish_compliance_invariants_test.go:283-324
+    counterexample_ref: docs/verification/counterexamples/INV-PUB-008-multiday-deferral-premature-sweep.md
+    resolution: "TLC 在深度 8（1339 generated / 723 distinct，exit=12）证伪，且已补 Go 边界测试复现。该行为无越权/数据损坏风险，客观上防止连续多日额度饥饿导致文章永久滞留（有利于活性），仅与 compliance_sweep.go 注释口径偏差；当期保留现有行为并在台账与测试中明示边界。"
+
+  - id: INV-PUB-009
+    module: ai/app
+    statement: "文章编辑改版后，同步风险扫描（scanSubmitRisk）与异步质量闸门（EnsureScoreIfMissing / assessDeferredQuality）校验既有评分记录的 content_hash，忽略过期旧分并触发新版本重评，既不会用旧版低分误永久拒稿重写草稿，也不会用旧版高分放行低质改版。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "article_ai_score_record_models 已有 content_hash 列（零 DDL），persistScore 统一写入 sha256(strings.TrimSpace(content)) 十六进制摘要。"
+      - "articleModerationScores.LatestScores 透传 ContentHash 到 moderation.ScoreFacts；EnsureScoreIfMissing 仅在 content_hash 匹配时跳过重评；scanSubmitRisk 与 assessDeferredQuality 均调用 ScoreFacts.MatchesContent 过滤过期旧分。"
+    bounds:
+      MaxRev: 2
+      MaxDay: 2
+      FixScoreFreshness: true
+    evidence_ref:
+      - docs/verification/tla/publish_compliance.tla#ScoreFreshnessAcrossEdits
+      - docs/verification/tla/publish_compliance.cfg
+      - docs/verification/counterexamples/INV-PUB-009-stale-score-trap-and-bypass.md
+      - backend/internal/platform/mysql/ddl/schema.sql:27-53
+      - backend/app/moderation_wiring.go:41-64
+      - backend/internal/article/domain/moderation/moderation.go:113-145
+      - backend/internal/ai/app/service.go:563-620
+      - backend/internal/ai/app/service_test.go
+      - backend/internal/article/app/submit_risk.go:44-62
+      - backend/internal/article/app/quality_deferred.go:48-75
+      - backend/internal/article/app/publish_compliance_invariants_test.go
+    counterexample_ref: null
+    resolution: "修复前 TLC（FixScoreFreshness=FALSE）在深度 4（65 generated / 48 distinct，exit=12）证伪（归档于 evidence_ref 反例文档）。已零 DDL 透传并校验 content_hash（ai/app EnsureScoreIfMissing + moderation_wiring + submit_risk + assessDeferredQuality），补齐重写草稿放行、同版本低分仍拒、陈旧高分拒放行与改稿重评回归测试；修复后 TLC（FixScoreFreshness=TRUE）0 违例通过。"
+
+  - id: INV-PUB-010
+    module: app/outbox_wiring
+    statement: "仅当文章真正处于 StatusPublished 且 VisibilityVisible 时，outbox 订阅者 notifySubscriber 才向作者发送「您的文章《X》已发布!」站内信。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "notifySubscriber 处理 article.published 事件前从主库回查 publish_status 与 visibility_status，非 StatusPublished 或非 VisibilityVisible 时直接返回 nil。"
+      - "outboxrelay 遇到 RescheduleError 时短路后续订阅者（另见 INV-OUTBOX-004）。"
+    bounds:
+      MaxRev: 2
+      MaxDay: 2
+      FixNotifyVisibilityGuard: true
+    evidence_ref:
+      - docs/verification/tla/publish_compliance.tla#PublishNoticeOnlyWhenTrulyVisible
+      - docs/verification/tla/publish_compliance.cfg
+      - docs/verification/counterexamples/INV-PUB-010-premature-published-notice.md
+      - backend/app/outbox_wiring.go:50-56
+      - backend/app/outbox_wiring.go:169-174
+      - backend/app/outbox_notify_test.go:230-279
+    counterexample_ref: null
+    resolution: "修复前 T3 TLC（FixNotifyVisibilityGuard=FALSE）在深度 3（12 generated / 12 distinct，exit=12）证伪（归档于 evidence_ref 反例文档）。T4（#564）已在 backend/app/outbox_wiring.go 的 notifySubscriber 补齐 ArticleStatusPublished && ArticleVisibilityVisible 校验与 TestPublishedNoticeSkipsUnvisibleOrNonPublishedArticle；T11（#571）在 publish_compliance.tla/.cfg 开启 FixNotifyVisibilityGuard=TRUE 并纳入 PublishNoticeOnlyWhenTrulyVisible，TLC 0 违例通过。"
+
+  - id: INV-PUB-011
+    module: app/publish_judge
+    statement: "当质量闸门开启、评分服务不可用且 Redis 质量失败计数同时故障或未装配时，redisQualityFailureCounter.Increment 返回真实错误且 settleQualityUnavailable 立即转入人工审核（SourceModelFailure），pending_review 文章必到达终态而不会进 DLQ 永久滞留。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "redisQualityFailureCounter.Increment 在 c.redis == nil 或 pipe.Exec 报错时返回非 nil 错误，不再吞错返回 (0, nil)。"
+      - "settleQualityUnavailable 在 qualityFailures == nil 或 Increment 返回错误时立即调用 backToReviewForCompliance(..., SourceModelFailure)。"
+    bounds:
+      MaxRev: 2
+      MaxDay: 2
+      MaxOutboxAttempts: 3
+      ScoreEscalateThreshold: 3
+      FailureCounterDown: true
+      FixFailureCounterDegraded: true
+    evidence_ref:
+      - docs/verification/tla/publish_compliance.tla#PendingReviewTerminalWhenFailureCounterDegraded
+      - docs/verification/tla/publish_compliance.cfg
+      - docs/verification/counterexamples/INV-PUB-011-failure-counter-degraded-dlq.md
+      - backend/app/publish_judge.go:153-165
+      - backend/app/publish_judge_test.go
+      - backend/internal/article/app/publish_judge.go:276-298
+      - backend/internal/article/app/publish_compliance_invariants_test.go
+    counterexample_ref: null
+    resolution: "修复前 TLC 时序检验（FailureCounterDown=TRUE, FixFailureCounterDegraded=FALSE）产出 exit=13 Lasso 反例（4469 generated / 1869 distinct，归档于 evidence_ref 反例文档）。已修复 redisQualityFailureCounter.Increment 返回真实错误并在 settleQualityUnavailable 计数降级/缺失时直接转人工，补齐 app 与 article/app 单元测试；修复后 TLC（FailureCounterDown=TRUE, FixFailureCounterDegraded=TRUE，覆盖正常+降级双分支）0 违例通过。"
+
+  # ── 协议 ⑤：AI 每日额度、动作级预扣与失败关闭（ADR-0028） ──────────────
+
+  - id: INV-QUOTA-001
+    module: platform/redis/redis_ai_quota
+    statement: "Redis 日桶 Lua 脚本（reserveScript 原子 GET/cmp/INCR/PEXPIRE 26h；releaseScript 原子 GET/used>0/DECR）配合 Go 侧 Reservation.released（atomic.Bool Swap(true)）保证：任意并发交错、重复 Release、跨零点换桶及旧键过期后晚到 Release 下，计数恒满足 0 <= used <= limit（绝不超限、绝不写 -1 放大次日额度），且键存活期间 used >= 已保留完成数 + 未释放预占数（绝不双次 DECR）。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "Redis 单线程原子执行单个 Lua 脚本（reserveScript / releaseScript）。"
+      - "跨自然日采用新键 ai:daily:<scene>:<yyyymmdd>:<userID>，旧键 26h TTL 自然过期，且不发生清空 Redis 实例。"
+      - "limit <= 0 时直接放行且不写入 Redis 键。"
+    bounds:
+      Workers: "{w1, w2}"
+      DailyLimit: 1
+      MaxDay: 1
+      Buckets: "{scoring, agent_chat, article_companion, metainfo}"
+    evidence_ref:
+      - docs/verification/tla/ai_daily_quota.tla#AtomicBucketAtMostLimit
+      - docs/verification/tla/ai_daily_quota.cfg
+      - backend/internal/platform/redis/redis_ai_quota/quota.go:39-129
+      - backend/internal/platform/redis/redis_ai_quota/quota_test.go:24-137
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过。"
+
+  - id: INV-QUOTA-002
+    module: ai
+    statement: "默认出站调用（BillingNormal）每次经 ai.Chat / ai.ChatStream 扣 1 次并在上游/断流失败时归还；多步动作（scoring 长文分块、agent_chat / article_companion 智能体运行态含 agent_router 分流与多轮工具调用）在入口调 BuyActionQuota 预扣 1 次并注入 BillingPrecharged，内部全部子调用不再重复扣费（单次动作恒扣 1 次）；WithCallMeta 合并满足单调性（Billing 不可回退为 BillingNormal，IsAdmin 仅可 false -> true）；智能体用户主动取消保留额度，系统性失败幂等归还。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "所有真实模型出站请求均经 ai.ChatWithLimit 或 ai.ChatStream，且子调用透传携带 BillingPrecharged 的 ctx。"
+      - "RunManager.CreateRun 与 ScoreForGate / Rescore 仅在入口预扣 1 次；注意 ScoreForGate/Rescore 若 persistScore 落库失败时上游模型已成功返回结论，不重复归还。"
+    bounds:
+      Workers: "{w1, w2}"
+      MaxSubSteps: 2
+      WithCallMetaAssume: "3 * 3 * 2 * 2 * 2 * 2 = 144 exhaustive combinations"
+    evidence_ref:
+      - docs/verification/tla/ai_daily_quota.tla#MultiStepPrechargedSingleCharge
+      - docs/verification/tla/ai_daily_quota.tla#MergeCallMeta
+      - docs/verification/tla/ai_daily_quota.cfg
+      - backend/internal/ai/callmeta.go:42-122
+      - backend/internal/ai/quota.go:80-135
+      - backend/internal/ai/llm.go:41-109
+      - backend/internal/ai/app/service.go:416-455
+      - backend/internal/ai/agent/manager.go:365-412
+      - backend/internal/ai/quota_test.go:159-234
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC + 144 组 WithCallMeta 单调性 ASSUME 0 违例通过。"
+
+  - id: INV-QUOTA-003
+    module: ai
+    statement: "额度计数后端故障（Redis 不可用、脚本异常或 client == nil）对所有需计费请求一律失败关闭，返回专用错误码 ai.quota_unavailable（与额度耗尽 ai.daily_limit_exceeded 严格区分），且绝不放行到达上游 LLM。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "生产装配已调用 ai.SetQuotaGate 安装 Redis 适配器（quotaGate == nil 仅用于纯单测与 CLI 工具）。"
+      - "ai.adapter/redis.DailyQuota 将平台层错误原样返回，不伪装成 allowed=false。"
+    bounds:
+      Workers: "{w1, w2}"
+      DailyLimit: 1
+      MaxDay: 1
+      RedisOutageToggle: "boolean"
+    evidence_ref:
+      - docs/verification/tla/ai_daily_quota.tla#FailClosedOnBackendError
+      - docs/verification/tla/ai_daily_quota.cfg
+      - backend/internal/ai/quota.go:106-124
+      - backend/internal/ai/adapter/redis/quota.go:38-48
+      - backend/internal/platform/redis/redis_ai_quota/quota.go:96-122
+      - backend/internal/ai/quota_test.go:179-199
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过。"
+
+  - id: INV-QUOTA-004
+    module: ai
+    statement: "阅读页伴读（SceneArticleCompanion）与全站智能体对话（SceneAgentChat）无论经 RunManager.CreateRun 还是直接调用 BuyActionQuota / chargeCall，均经 quotaBucketScene 归一计入同一个 agent_chat 日桶（合并成功/取消次数 <= DailyLimits.AgentChat），同时调用日志 reportCall 仍保留原始 CallMeta.Scene 维度。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "所有额度预占均经 ai.reserveQuota 统一调用 quotaBucketScene(scene)。"
+      - "reportCall 读取 ctx 上未改写的 CallMeta.Scene。"
+    bounds:
+      Workers: "{w1, w2}"
+      DailyLimit: 1
+      MaxDay: 1
+      FixCompanionBucket: true
+    evidence_ref:
+      - docs/verification/tla/ai_daily_quota.tla#SharedAgentCompanionBucket
+      - docs/verification/tla/ai_daily_quota.tla#BucketScene
+      - docs/verification/tla/ai_daily_quota.cfg
+      - docs/verification/counterexamples/INV-QUOTA-004-companion-double-bucket.md
+      - backend/internal/ai/quota.go:70-71
+      - backend/internal/ai/quota.go:105-124
+      - backend/internal/ai/quota_test.go:236-265
+    counterexample_ref: null
+    resolution: "T3 当期捕获并修复：修复前 TLC（FixCompanionBucket=FALSE）在深度 2（11 generated / 7 distinct，exit=12）证伪（直调 article_companion 落入独立桶导致 2 倍额度泄露）；已在 ai/quota.go 增加 quotaBucketScene 归一到 SceneAgentChat（零 DDL），回归测试红转绿，修复后 TLC 0 违例通过。"
+
+  - id: INV-QUOTA-005
+    module: ai
+    statement: "管理员（IsAdmin=true）、无用户归属系统链路（UserID 为零）、已预扣子调用（BillingPrecharged）、只记日志链路（BillingUnmetered，如异步补评分 EnsureScoreIfMissing）以及不限场景（limit <= 0）绝不访问 QuotaGate.Reserve，且在 Redis 故障期间仍可正常放行。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "IsAdmin 判定留在已鉴权入口（HTTP handler 或异步装配 userIsAdmin 回查），不受站点开关影响。"
+      - "异步补评分 EnsureScoreIfMissing 显式注入 BillingUnmetered。"
+    bounds:
+      Workers: "{w1, w2}"
+      ScenesAssume: "11 Scene* constants + '' + 'unknown' exhaustive ASSUME"
+      RedisOutageToggle: "boolean"
+    evidence_ref:
+      - docs/verification/tla/ai_daily_quota.tla#ExemptionsNeverTouchRedis
+      - docs/verification/tla/ai_daily_quota.tla#IsExemptOutbound
+      - docs/verification/tla/ai_daily_quota.cfg
+      - backend/internal/ai/quota.go:83-114
+      - backend/internal/ai/app/service.go:600-605
+      - backend/internal/ai/quota_test.go:118-157
+      - backend/internal/ai/quota_test.go:201-215
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC（redisReserveCalls == billableAttempts 精确守恒）+ 全场景 ASSUME 0 违例通过。"
+
+  - id: INV-QUOTA-006
+    module: platform/redis/redis_ai_quota
+    statement: "【过强隐式假设】上游失败后调用 Reservation.Release 若遭遇瞬时 Redis 错误，在 Redis 恢复后重试 Release 必能成功归还该次预占额度（零额度泄露）。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "ADR-0028 约束 6 使用单整数计数键 ai:daily:<scene>:<yyyymmdd>:<userID>，无每笔 lease_id 去重集合。"
+      - "Reservation.Release 在 releaseScript.Run 之前执行 r.released.Swap(true)。"
+    bounds:
+      Workers: "{w1, w2}"
+      DailyLimit: 1
+      MaxDay: 1
+      CounterexampleDepth: 5
+    evidence_ref:
+      - docs/verification/tla/ai_daily_quota.tla#NoQuotaLeakOnReleaseError
+      - backend/internal/platform/redis/redis_ai_quota/quota.go:74-87
+      - backend/internal/platform/redis/redis_ai_quota/quota_test.go:139-166
+    counterexample_ref: docs/verification/counterexamples/INV-QUOTA-006-release-error-quota-leak.md
+    resolution: "TLC 在深度 5（960 generated / 507 distinct，exit=12）证伪，且已补 miniredis 边界测试。刻意不改为失败复位 released=false：在网络超时不确定（服务端已 DECR 但回包丢失）时重试会导致双次 DECR、放大当日额度并破坏 INV-QUOTA-001；先 Swap(true) 是单计数键零 DDL 下正确的失败关闭权衡（最坏当日少还 1 次，跨零点自愈）。"
+
+  - id: INV-QUOTA-007
+    module: ai
+    statement: "【过强隐式假设】callmeta.go 中声明的全部 11 个 Scene* 常量在 BillingNormal 直调出站口时均受 SceneDailyLimit 非零上限约束（含 SceneAgentRouter）。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "SceneDailyLimit 未显式列出 case SceneAgentRouter，落入 default: return 0（不限）。"
+      - "允许调用方在未经过 RunManager.CreateRun 预扣上下文时直接以 BillingNormal 携带 SceneAgentRouter 调用 ai.Chat。"
+    bounds:
+      Workers: "{w1, w2}"
+      DailyLimit: 1
+      MaxDay: 1
+      CounterexampleDepth: 2
+    evidence_ref:
+      - docs/verification/tla/ai_daily_quota.tla#DirectAgentRouterMetered
+      - backend/internal/ai/callmeta.go:78
+      - backend/internal/ai/quota.go:54-78
+      - backend/internal/ai/agent/graph_runner.go:341
+      - backend/internal/ai/quota_test.go:267-280
+    counterexample_ref: docs/verification/counterexamples/INV-QUOTA-007-direct-router-unmetered.md
+    resolution: "TLC 在深度 2（12 generated / 8 distinct，exit=12）证伪，且已补 Go 边界测试。现网唯一调用点 graph_runner.go:341 继承自 RunManager 注入的 BillingPrecharged，无现网泄露；为避免擅改 SceneDailyLimit 对外契约，当期如实登记，后续若需防误用可将 SceneAgentRouter 同步映射至 DailyLimits.AgentChat 与 SceneAgentChat 桶。"
+
+  # ── 协议 ②：事务型发件箱、中继重试与死信重投（ADR-0008 / #564） ───────
+
+  - id: INV-OUTBOX-001
+    module: platform/cdc/outboxrelay
+    statement: "业务写与发件箱事件落库在同一数据库事务中原子提交或回滚（事件行存在当且仅当业务已提交）；被进程角色 SkipEventNames 跳过的事件（如 river 角色跳过 chat.message.sent / chat.message.read）保持 pending 且 attempts = 0，不被错误领取或吞掉。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "MySQL InnoDB 事务提供原子性，outboxWriter 持有 WithinTx 传入的同一 *gorm.DB 事务句柄。"
+      - "main 角色映射按进程是否持有 WS 连接池正确配置 SkipEventNames。"
+      - "reapExhausted 与 claimable 共享相同的 SkipEventNames 过滤语义。"
+    bounds:
+      Workers: "{w1, w2}"
+      MaxAttempts: 2
+      LeaseDuration: 1
+      MaxTime: 2
+    evidence_ref:
+      - docs/verification/tla/outbox_dlq.tla#SameTxAtomicity
+      - docs/verification/tla/outbox_dlq.cfg
+      - backend/internal/article/adapter/mysql/outbox.go:38-64
+      - backend/internal/platform/cdc/outboxrelay/relay.go:146-157
+      - backend/internal/platform/cdc/outboxrelay/relay_integration_test.go:436-486
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过。"
+
+  - id: INV-OUTBOX-002
+    module: platform/cdc/dlq
+    statement: "cdc_dead_letter 严格只有 pending / resolved 两态（无 replaying / gave_up 中间态，ADR-0008 §1）；ErrUnsupported（含 image_ref_river 行快照 payload 与未注册 stream）及 ErrSkipped 绝不修改 status 与 retry_count，且回放审计日志（Emit）不虚增 retry_count。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "死信状态仅通过 deadletter.SaveBatch / MarkResolved / BumpRetry 三处写入口变更。"
+      - "image_ref_river 新增/更新类死信 payload 命中 isRowBased() 并返回包装后的 deadletter.ErrUnsupported。"
+    bounds:
+      Workers: "{w1, w2}"
+      ReplayOutcomeMatrix: "4 exhaustive ASSUME branches (success/skipped/unsupported/failed)"
+      MaxAttempts: 2
+      MaxTime: 2
+    evidence_ref:
+      - docs/verification/tla/outbox_dlq.tla#DlqTwoStateNoIntermediate
+      - docs/verification/tla/outbox_dlq.cfg
+      - backend/internal/platform/cdc/deadletter/status.go:48-53
+      - backend/internal/platform/cdc/dlq/service.go:151-265
+      - backend/internal/platform/cdc/imageref/replay.go:71-74
+      - backend/internal/platform/cdc/dlq/service_safety_test.go:67-113
+      - backend/internal/platform/cdc/dlq/dlq_state_machine_prop_test.go
+      - docs/adr/0008-dead-letter-replay.md
+    counterexample_ref: null
+    resolution: "修复前 dlq.Service.emit 对 skipped/unsupported 误记 record.RetryCount+1（TLC 深度 2 捕获）；当期已改为仅 success/failed 自增，PR 档 TLC 与单测全绿。"
+
+  - id: INV-OUTBOX-003
+    module: platform/cdc/outboxrelay
+    statement: "任何耗尽重试（attempts >= MaxAttempts）且不再持有有效租约的事件行，绝不会永久滞留在 failed 或租约过期的 processing 中而不入死信；进入 dead 必与 cdc_dead_letter 写入（status = pending）在同一数据库事务内原子生效（无孤立 dead 行）。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "claim() 使用 WHERE id = ? AND attempts = ? AND attempts < MaxAttempts 条件 CAS。"
+      - "Sweep() 周期性运行并先执行 reapExhausted（Dispatch 在 !claimed 且 attempts >= MaxAttempts 时亦尝试收割）。"
+      - "MySQL InnoDB 支持嵌套事务/保存点，markFailed 耗尽分支与 reapExhaustedRow 将 status=dead 与 deadletter.SaveBatch 包在同一事务中。"
+    bounds:
+      Workers: "{w1, w2}"
+      MaxAttempts: 2
+      LeaseDuration: 1
+      MaxTime: 2
+    evidence_ref:
+      - docs/verification/tla/outbox_dlq.tla#NoStrandedExhaustedOrMissingDlq
+      - docs/verification/tla/outbox_dlq.cfg
+      - docs/verification/counterexamples/INV-OUTBOX-003-stranded-exhausted-and-missing-dlq.md
+      - backend/internal/platform/cdc/outboxrelay/relay.go:300-367
+      - backend/internal/platform/cdc/outboxrelay/relay.go:530-628
+      - backend/internal/platform/cdc/outboxrelay/relay_safety_test.go:49-101
+      - backend/internal/platform/cdc/outboxrelay/relay_safety_test.go:265-415
+    counterexample_ref: null
+    resolution: "修复前 TLC 证伪三处高危缺陷：陈旧 row.Attempts 滞留 failed（深度 8）、末次尝试崩溃卡死 processing（深度 10）、dead 与 SaveBatch 非原子（深度 8）；当期均已零 DDL 修复，PR 档 TLC 与真 MySQL 集成测试/状态机属性测试 0 违例通过。"
+
+  - id: INV-OUTBOX-004
+    module: platform/cdc/outboxrelay
+    statement: "租约过期并被其他 worker 接管（乃至经历死信人工重投 attempts 归零后再次被领取）的慢 worker，其迟到的 markDone / markFailed / markScheduled 受 (status='processing', attempts, updated_at) 租约围栏拦截，绝不覆盖新租约或已终结状态；RescheduleError 不消耗重试预算且短路后续订阅者，notifySubscriber 仅在文章已发布且公开可见时发送「已发布!」通知。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "LeaseDuration 严格大于 MySQL datetime(3) 毫秒粒度（生产默认 2m = 120,000ms），且系统时钟在租约周期内单调前进，保证重投后新租约的 updated_at 严格大于僵尸 worker 的 leaseAt。"
+      - "claim() 写入的 leaseAt 统一经 Truncate(time.Millisecond) 对齐 datetime(3) 精度，避免 MySQL 舍入失配。"
+    bounds:
+      Workers: "{w1, w2}"
+      MaxAttempts: 2
+      LeaseDuration: 1
+      MaxTime: 2
+      RescheduleCap: 1
+    evidence_ref:
+      - docs/verification/tla/outbox_dlq.tla#LeaseFencingNoStaleOverwrite
+      - docs/verification/tla/outbox_dlq.cfg
+      - docs/verification/counterexamples/INV-OUTBOX-004-stale-lease-overwrite.md
+      - backend/internal/platform/cdc/outboxrelay/relay.go:555-628
+      - backend/internal/platform/cdc/outboxrelay/reschedule.go:38-55
+      - backend/app/outbox_wiring.go:169-175
+      - backend/internal/platform/cdc/outboxrelay/relay_safety_test.go:100-235
+      - backend/app/outbox_notify_test.go:230-280
+    counterexample_ref: null
+    resolution: "修复前 TLC 证伪无围栏迟到覆写（深度 8）与 Reschedule 误发「已发布!」通知（深度 5）；当期已补齐 (status, attempts, updated_at) 围栏（含防 Replay ABA）、Reschedule 短路与发布可见性校验，PR 档 TLC 与真 MySQL 集成测试全绿。"
+
+  - id: INV-OUTBOX-005
+    module: platform/cdc/dlq
+    statement: "outbox_relay 人工重投以 WHERE id = ? AND status = 'dead' 幂等重置为 pending (attempts = 0)，每轮死信周期最多成功重置一次（其余并发重投返回 ErrSkipped）；并发重投中一方 MarkResolved 成功后，另一方失败回调 BumpRetry 受 AND status <> 'resolved' 保护，绝不将 resolved 翻回 pending 或抹去错误码（除非事件再次耗尽重试由 SaveBatch 重开）。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "人工重投在 RetentionDead（默认 30 天）物理清理 dead 发件箱行之前发起（超期清理边界见已证伪条目 INV-OUTBOX-006）。"
+      - "MarkResolved 与 BumpRetry 均使用 ANSI SQL CASE WHEN 保证 retry_count 单调递增，不丢并发计数。"
+    bounds:
+      Workers: "{w1, w2}"
+      MaxAttempts: 2
+      LeaseDuration: 1
+      MaxTime: 2
+      ReplayCapPerCycle: 1
+    evidence_ref:
+      - docs/verification/tla/outbox_dlq.tla#ReplayIdempotentAndResolvedTerminal
+      - docs/verification/tla/outbox_dlq.cfg
+      - docs/verification/counterexamples/INV-OUTBOX-005-dlq-bumpretry-reopens-resolved.md
+      - backend/internal/platform/cdc/outboxrelay/replay.go:46-77
+      - backend/internal/platform/cdc/deadletter/status.go:92-127
+      - backend/internal/platform/cdc/deadletter/enter.go:63-79
+      - backend/internal/platform/cdc/dlq/service_safety_test.go:25-66
+    counterexample_ref: null
+    resolution: "修复前 deadletter.BumpRetry 缺少 AND status <> 'resolved'，TLC 在深度 14（8174 generated / 1740 distinct）证伪并发失败将 resolved 翻回 pending；当期已零 DDL 补齐条件更新与单调 retry_count，PR 档 TLC 与真 MySQL 集成测试全绿。"
+
+  - id: INV-OUTBOX-006
+    module: platform/cdc/outboxrelay
+    statement: "【过强隐式假设】超过 RetentionDead（默认 30 天）且已被 Cleanup 物理删除的 dead 发件箱行，其对应的 pending cdc_dead_letter 记录仍可通过 outboxrelay.Replayer 人工重投补救或推进至 resolved。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "AllowDeadCleanup = TRUE，允许 Relay.Cleanup 在人工重投前物理删除过期 dead 发件箱行。"
+      - "维持 ADR-0008 零 DDL 两态死信契约（无 expired/gave_up 状态）。"
+    bounds:
+      Workers: "{w1, w2}"
+      MaxAttempts: 2
+      LeaseDuration: 1
+      MaxTime: 2
+      AllowDeadCleanup: true
+      CounterexampleDepth: 12
+    evidence_ref:
+      - docs/verification/tla/outbox_dlq.tla#PurgedDeadOutboxStillReplayable
+      - backend/internal/platform/cdc/outboxrelay/relay.go:360-392
+      - backend/internal/platform/cdc/outboxrelay/replay.go:56-76
+      - backend/internal/platform/cdc/outboxrelay/relay_safety_test.go:248-264
+    counterexample_ref: docs/verification/counterexamples/INV-OUTBOX-006-purged-dead-outbox-replay-stuck.md
+    resolution: "TLC 在深度 12（1967 generated / 476 distinct，exit=12）证伪：Cleanup 硬删 dead 行后，Replayer.Replay 条件更新 RowsAffected=0 返回 ErrSkipped（提示“业务侧已经处理过”），导致 cdc_dead_letter 永久滞留 pending。已在 INV-OUTBOX-005 显式声明须在 RetentionDead 内重投；后续如需消除滞留与误导提示，须另立 ADR 评估行缺失时返回 ErrUnsupported 或联动 Cleanup 跳过仍有 pending 死信的行。"
+
+  # ── 协议 ⑥：图片七态审核终局、早到回调与引用账本/孤儿图 GC（ADR-0034 / #564） ──
+
+  - id: INV-MEDIA-001
+    module: media
+    statement: "图片审核状态 block 为不可逆终局态（everBlocked => status = block），任何并发通道（同步 CensorNow / 七牛回调 / 暂存回调 / 超时扫描 / 人工放行）任意交错均不可将其翻回 pass 或 review；并发双 block 竞争下违规计分副作用（+20）最多触发 1 次。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "所有审核状态变更统一经 media/app.Service.applyTransition 执行，且底层使用 WHERE id = ? AND status = ? 条件 CAS（CompareAndUpdateStatus）。"
+      - "仅 CAS 返回 RowsAffected > 0 的唯一赢家执行违规计分与对象删除副作用。"
+      - "MySQL 单行 UPDATE 具备原子性与行锁串行化保证。"
+    bounds:
+      Statuses: 7
+      Sources: 5
+      CanTransitionTriples: 245
+      ConcurrentCallbacks: 2
+      SyncCensorVerdicts: "{pass, block}"
+    evidence_ref:
+      - docs/verification/tla/media_audit_imageref.tla#BlockIsTerminalAndSingleViolation
+      - docs/verification/tla/media_audit_imageref.cfg
+      - docs/verification/counterexamples/INV-MEDIA-001-concurrent-pass-overwrites-block.md
+      - backend/internal/media/domain/image.go:289-302
+      - backend/internal/media/domain/audit.go:34-71
+      - backend/internal/media/adapter/mysql/image.go:146-156
+      - backend/internal/media/app/service.go:568-600
+      - backend/internal/media/app/audit.go:42-88
+      - backend/internal/media/app/audit_concurrency_test.go:49-208
+      - backend/internal/media/adapter/mysql/audit_cas_test.go:18-47
+    counterexample_ref: null
+    resolution: "修复前 applyTransition 仅做内存 CanTransition 检查后无条件 UPDATE，TLC 在深度 6（709 generated / 425 distinct）证伪并发 pass 覆盖终局 block 且双 block 重复记分；当期已零 DDL 改为 CompareAndUpdateStatus 有界 CAS 重读循环，PR 档 TLC 与并发单测全绿。"
+
+  - id: INV-MEDIA-002
+    module: media
+    statement: "同步机审（api）、七牛回调（callback / callback-pending）、超时转人工（timeout）三条自动通道严格服从严重度格 block(3) > review(2) > pass(1) 单调升级：全量 245 组 (cur, next, source) 转移与并发交错下，无人工放行时已落库结论永不降级；timeout 仅推进 pending -> review 并通过 EndAt 截止时间避免被大量新 pending 图饿死。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "media/domain.Status.CanTransition 为全仓唯一转移判定函数。"
+      - "deleted 与 orphaned 不再接受自动通道覆盖。"
+      - "SweepAuditTimeout 下推 EndAt = time.Unix(beforeUnix, 0) 到 Repo.List。"
+    bounds:
+      CanTransitionTriples: "7 * 7 * 5 = 245 exhaustive ASSUME checks"
+      ConcurrentChannels: "api + 2 callbacks + timeout + manual"
+    evidence_ref:
+      - docs/verification/tla/media_audit_imageref.tla#ThreeChannelsStrictestWins
+      - docs/verification/tla/media_audit_imageref.cfg
+      - docs/verification/counterexamples/INV-MEDIA-001-concurrent-pass-overwrites-block.md
+      - backend/internal/media/domain/audit.go:34-85
+      - backend/internal/media/app/audit.go:95-123
+      - backend/internal/media/app/audit_state_machine_test.go:33-121
+      - backend/internal/media/app/audit_concurrency_test.go:318-371
+    counterexample_ref: null
+    resolution: "CAS 修复消除并发自动降级（修复前 TLC 深度 6 证伪），并同步修复 SweepAuditTimeout 漏传 EndAt 导致的 id DESC 饥饿缺陷；PR 档 TLC 与全量 245 组 ASSUME 0 违例通过。"
+
+  - id: INV-MEDIA-003
+    module: media
+    statement: "persist() 为 image_models 唯一入库点，审核开启（AuditEnabled=true）时新图初始状态为 pending，且在暂存回调与同步 CensorNow 落地前绝不将上传任务标为 ready；审核闸门生效（AuditEnabled && AuditGateEnabled）时 resolveUploadURL 仅对 status = pass 返回非空可见地址，block / deleted / orphaned / unknown 在任何闸门配置下均返回空串。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "六大上传入口统一走 POST /api/images/upload-tasks -> media/app.Service.persist()（ADR-0034 决策 1）。"
+      - "GetStatus 按 task.ImageID 重读图行当前 status 而非任务快照（ADR-0034 决策 12）。"
+      - "CAS 失配时 applyTransition 同步刷新内存 image.Status，使 persist() 返回快照反映并发落库的 block/review。"
+    bounds:
+      ResolveUploadURLTable: "2 * 2 * 7 = 28 exhaustive ASSUME combinations"
+      ConcurrentChannels: "persist + api + 2 callbacks + timeout + manual"
+    evidence_ref:
+      - docs/verification/tla/media_audit_imageref.tla#NoVisibleURLBeforePass
+      - docs/verification/tla/media_audit_imageref.cfg
+      - backend/internal/media/app/service.go:100-146
+      - backend/internal/media/app/service.go:444-505
+      - backend/internal/media/adapter/mysql/visibility.go:33-69
+      - backend/internal/media/app/audit_state_machine_test.go:136-252
+      - backend/internal/media/app/get_status_audit_test.go:16-49
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 与 28 组 resolveUploadURL ASSUME 真值表 0 违例通过。"
+
+  - id: INV-MEDIA-004
+    module: platform/redis/redis_image
+    statement: "早到审核回调写入 Redis 暂存键 image:audit:<objectKey> 时经原子 Lua 脚本按 block > review > pass 取最严（迟到的宽松结论绝不覆盖更严结论）；HandleAuditCallback 在 Store 后执行 Dekker 写后回查（FindByObjectKey），与 persist()（Create -> GETDEL Consume）任意并发交错均不丢唤醒。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "Redis Lua 脚本（storeStrictestAuditStatusScript）与 GETDEL 均在服务端单命令原子执行。"
+      - "MySQL 已提交的 Create 行对随后的 FindByObjectKey 线性可见（非滞后只读副本）。"
+      - "早到回调与 persist() 间隔不超过 auditStatusTTL（24h）。"
+    bounds:
+      ConcurrentCallbacks: 2
+      CallbackVerdicts: "cb1={block}, cb2={pass, review}"
+      SyncCensorVerdicts: "{pass, block}"
+    evidence_ref:
+      - docs/verification/tla/media_audit_imageref.tla#EarlyCallbackNoOverwriteNoLostWakeup
+      - docs/verification/tla/media_audit_imageref.cfg
+      - docs/verification/counterexamples/INV-MEDIA-004-early-callback-overwrite-and-lost-wakeup.md
+      - backend/internal/platform/redis/redis_image/enter.go:110-156
+      - backend/internal/media/app/service.go:522-558
+      - backend/internal/platform/redis/redis_image/audit_store_test.go:25-70
+      - backend/internal/media/app/audit_concurrency_test.go:228-310
+    counterexample_ref: null
+    resolution: "修复前 TLC 证伪两处高危缺陷：plain SET 导致 pass 覆盖 block（深度 5）、Create+Consume 夹在 FindByObjectKey(miss) 与 Store 间导致丢唤醒（深度 6）；当期已以原子 Lua 脚本与 Dekker 写后回查零 DDL 修复，PR 档 TLC、miniredis 与并发单测全绿。"
+
+  - id: INV-MEDIA-005
+    module: media
+    statement: "在仅限已登记 4 张引用源表（article_models / user_models / banner_models / favorite_models）、仅计未软删存活引用（deleted_at IS NULL）且无重扫后并发绑定的前提下，即使 imageref CDC 引用账本任意滞后或漏记，OrphanPurger 因真删前重扫 LiveRefs 且仅清理超过 14 天冷静期的 CleanableStatuses={pass, orphaned}，绝不误删在用图；image_gc.enabled = false 时零删除。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "引用落在已覆盖的 4 张表内（未覆盖表缺口见已证伪条目 INV-MEDIA-006）。"
+      - "不依赖软删文章引用保护（软删口径冲突见已证伪条目 INV-MEDIA-007）。"
+      - "OrphanPurger 的 LiveRefs 重扫与 Remove 之间无并发业务写重新绑定该旧图（TOCTOU 窗口见已证伪条目 INV-MEDIA-008）。"
+      - "LiveRefs 与 imageref 共用 ExtractObjectKey 同一 URL 反解实现且存储前缀一致。"
+    bounds:
+      CoveredTables: 4
+      GraceDays: "14 (abstracted as pastGrace boolean)"
+      CleanableStatuses: "{pass, orphaned}"
+      LedgerLag: "arbitrary (ledgerRef in BOOLEAN independent of coveredLive)"
+    evidence_ref:
+      - docs/verification/tla/media_audit_imageref.tla#GcSafeUnderLedgerLagCoveredStatic
+      - docs/verification/tla/media_audit_imageref.cfg
+      - backend/internal/media/app/orphan.go:44-124
+      - backend/internal/media/app/orphan_purge.go:66-170
+      - backend/internal/media/adapter/mysql/orphan.go:137-187
+      - backend/internal/media/adapter/mysql/orphan_test.go:207-259
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过；已将未覆盖表、软删文章与并发 TOCTOU 三项现实边界拆分为独立已证伪条目 INV-MEDIA-006/007/008。"
+
+  - id: INV-MEDIA-006
+    module: platform/cdc/imageref
+    statement: "【过强隐式假设】开启孤儿图 GC（image_gc.enabled = true）后，OrphanPurger 绝不误删 ADR-0034 统一上传入口产出的任何在用图片（含合集封面 collection_models.cover、项目封面 project_models.cover 与私信图片 chat_msg_models.content）。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "image_gc.enabled = true（当前生产默认 false）。"
+      - "图片已通过审核（pass）、超过 14 天冷静期，且仅被 collection_models / project_models / chat_msg_models 引用。"
+    bounds:
+      CoveredTables: "{article_models, user_models, banner_models, favorite_models}"
+      UncoveredTables: "{collection_models, project_models, chat_msg_models}"
+      CounterexampleDepth: 8
+    evidence_ref:
+      - docs/verification/tla/media_audit_imageref.tla#GcNeverDeletesUncoveredLiveRef
+      - backend/internal/platform/cdc/imageref/river.go:56-58
+      - backend/internal/media/adapter/mysql/orphan.go:155-184
+      - backend/internal/kernel/enum/image_ref_enum/enter.go:10-15
+      - backend/internal/platform/mysql/ddl/schema.sql:238-253
+      - backend/internal/platform/mysql/ddl/schema.sql:313-327
+      - backend/internal/platform/mysql/ddl/schema.sql:566-580
+      - backend/internal/media/adapter/mysql/audit_cas_test.go:112-137
+    counterexample_ref: docs/verification/counterexamples/INV-MEDIA-006-orphan-gc-uncovered-tables.md
+    resolution: "TLC 在深度 8（4120 generated / 2129 distinct，exit=12）证伪：imageref 与 OrphanStore.LiveRefs 仅覆盖 4 张表，超过冷静期的合集封面、项目封面与私信图会被误删。因补齐涉及跨模块扩展 kernel/enum/image_ref_enum、CDC 监听白名单（schema.sql:565 注明 project_models 不接 CDC）及私信载荷解析，未在本票强行修改；须另立 ADR 补齐全部引用源并回填账本前，严禁线上开启 image_gc.enabled = true。"
+
+  - id: INV-MEDIA-007
+    module: platform/cdc/imageref
+    statement: "【过强隐式假设】回收站中已软删（deleted_at IS NOT NULL）的可恢复文章所引用的图片受 OrphanStore.DeletedArticleRefs 保护，在 imageref CDC 正常工作后仍不会被 OrphanPurger 误删。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "image_gc.enabled = true（当前生产默认 false）。"
+      - "imageref.River 正常消费 article_models 软删 binlog UPDATE 事件。"
+    bounds:
+      CounterexampleDepth: 9
+    evidence_ref:
+      - docs/verification/tla/media_audit_imageref.tla#GcProtectsSoftDeletedArticleRefs
+      - backend/internal/platform/cdc/imageref/article_refs.go:24-31
+      - backend/internal/platform/cdc/imageref/orphan_refs.go:20-21
+      - backend/internal/media/adapter/mysql/orphan.go:156-163
+      - backend/internal/media/adapter/mysql/orphan.go:208-235
+      - backend/internal/media/adapter/mysql/audit_cas_test.go:52-92
+    counterexample_ref: docs/verification/counterexamples/INV-MEDIA-007-soft-delete-defeats-gc-guard.md
+    resolution: "TLC 在深度 9（9400 generated / 4395 distinct，exit=12）证伪：imageref.RebuildArticleRefsByRow 在文章软删时立即物理删除 image_ref_models 行，导致 DeletedArticleRefs 返回 0，而 LiveRefs 走 GORM 默认 deleted_at IS NULL 同样忽略软删文章，双闸同时失效。属跨模块软删口径冲突，须另立 ADR 决定由 DeletedArticleRefs 直接 Unscoped 重扫软删文章表，或改为物理删除才清文章账本行，完成后方可开启 image_gc.enabled = true。"
+
+  - id: INV-MEDIA-008
+    module: media
+    statement: "【过强隐式假设】OrphanPurger 在批量 LiveRefs 重扫与 Service.Remove 之间允许并发业务写（含同哈希秒传复用）重新引用已过冷静期的 pass 图时，绝不误删新绑定的在用图。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "image_gc.enabled = true（当前生产默认 false）。"
+      - "OrphanPurger.Purge 在 LiveRefs 重扫与 Remove 之间不持有跨表写锁，也不先将图片置为不可附着状态。"
+    bounds:
+      CounterexampleDepth: 9
+    evidence_ref:
+      - docs/verification/tla/media_audit_imageref.tla#GcSafeUnderConcurrentAttachToctou
+      - backend/internal/media/app/orphan_purge.go:95-135
+      - backend/internal/media/app/service.go:224-229
+      - backend/internal/media/app/service.go:605-625
+    counterexample_ref: docs/verification/counterexamples/INV-MEDIA-008-orphan-gc-concurrent-attach-toctou.md
+    resolution: "TLC 在深度 9（9397 generated / 4393 distinct，exit=12）证伪：LiveRefs 返回 0 后、Remove 执行前的并发窗口内若旧图被新文章/轮播/收藏/头像或同哈希秒传引用，Remove 仍会删掉对象与图片行。已在 INV-MEDIA-005 显式声明静态重扫前提；后续开启 GC 前建议另立 ADR 引入两阶段标记（先 CAS pass -> orphaned 阻断 Attachable() 与秒传，再复扫真删）。"
+
+  # ── 协议 ③：CountLedger 并账、点赞幂等与 30s SWR / 匿名 SSR 缓存（ADR-0016） ──
+
+  - id: INV-LEDGER-001
+    module: article
+    statement: "PUT /articles/{id}/digg {liked: bool} 按目标态收敛且天然幂等：同态重复请求（已赞再传 true、未赞再传 false）绝不修改关系行、计数增量或发件箱通知，并照常返回当前权威 is_digg 与 digg_count；EventArticleDigg 通知严格仅在真实 false -> true 新增时发射。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "HTTP 入参校验强制 liked 字段必填（binding:\"required\"），空体返回 400 而非静默 false。"
+      - "article_digg_models 唯一索引由软删复活逻辑与 Exists/Add/Remove 原子事务保障。"
+      - "仅在单篇文章、2 名对称用户与最多 2 次真实关系变更的 PR 档界内穷举。"
+    bounds:
+      Users: "{u1, u2} (SYMMETRY UserSym)"
+      MaxDiggOps: 2
+      TTL: 1
+      MaxTime: 1
+    evidence_ref:
+      - docs/verification/tla/count_ledger_cache.tla#IdempotentDiggNoSideEffect
+      - docs/verification/tla/count_ledger_cache.cfg
+      - backend/internal/article/app/interaction.go:176-228
+      - backend/internal/article/app/digg_test.go:31-120
+      - docs/adr/0016-reader-rendering-and-cache-strategy.md
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过（171,468 generated / 17,856 distinct / depth 21）。"
+
+  - id: INV-LEDGER-002
+    module: article
+    statement: "digg_count / favor_count 并账采用 COUNT(关系行) 覆盖整列（recomputeArticleCount），即使经历 :syncing 残留的崩溃重放仍天然幂等；历史持久列漂移（初始 persistedDigg=1 而 diggRel={}）与 ADR-0016 §10 瞬时单次双算均在后续并账静默期收敛为严格等于真实关系行数，零累积漂移。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "外层 cron:sync_article:lock（TTL 30m）保证同一时刻至多一个实例执行 FlushArticleCounters。"
+      - "article_digg_models / user_article_favor_models 软删行带 deleted_at IS NOT NULL，COUNT(*) 仅统计活关系行。"
+      - "瞬时窗口内允许 ADR-0016 §10 接受的单次偏斜（见已证伪条目 INV-LEDGER-007）；仅断言 writes settled 且并账落盘后的自愈终态。"
+    bounds:
+      Users: "{u1, u2} (SYMMETRY UserSym)"
+      InitialPersistedDigg: "{0, 1}"
+      MaxDiggOps: 2
+      MaxFlusherCrashes: 1
+    evidence_ref:
+      - docs/verification/tla/count_ledger_cache.tla#ReconcileOverwriteNoCumulativeDrift
+      - backend/internal/article/adapter/mysql/counter_flush.go:63-98
+      - backend/internal/platform/rediscounter/flusher.go:53-144
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC（含历史漂移初态与 1 次 mid-flush 崩溃重放）0 违例通过。"
+
+  - id: INV-LEDGER-003
+    module: article
+    statement: "所有读面与写响应统一经 CountLedger.Authoritative 合成权威绝对计数（persisted + pending，并已修复负值归零钳位防止 :syncing 窗口泄露 -1）；reportArticleWrite 使用写响应权威绝对值回填渲染态（不做本地 ±1），空响应不 patch 不造脏值，且一律主动失效客户端 SWR 正文键 readerArticleCacheKey(id)、不触碰匿名 SSR 缓存。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "所有文章读面（详情、列表、收藏内容、热门置顶、作者置顶、点赞/收藏写响应）均调用 app.CountLedger。"
+      - "CountLedger.Authoritative 通过 clampNonNegative 将负和钳位至 0（CountLedger.Pending 仍保留原始有符号增量）。"
+      - "页面仅通过 useArticlePageSources.reportArticleWrite 上报写结果，不直接操作缓存单例。"
+    bounds:
+      Users: "{u1, u2} (SYMMETRY UserSym)"
+      MaxDiggOps: 2
+      ClampLedger: true
+      ReportKinds: "{none, authoritative, null_resp}"
+    evidence_ref:
+      - docs/verification/tla/count_ledger_cache.tla#UnifiedReadAuthorityAndWriteBackfill
+      - docs/verification/tla/count_ledger_cache.tla#RawCountLedgerNonNegative
+      - docs/verification/counterexamples/INV-LEDGER-003-prefix-raw-negative.md
+      - backend/internal/article/app/ledger.go:66-100
+      - backend/internal/article/app/ledger_clamp_test.go
+      - backend/internal/article/app/list_counters_authority_test.go:17-54
+      - frontend/app/composables/useArticlePageSources.ts:276-295
+    counterexample_ref: null
+    resolution: "修复前 TLC 在深度 6（1,333 generated / 276 distinct，exit=12）抓出 :syncing 窗口负计数 -1；已通过 TDD 在 ledger.go 补充 clampNonNegative 并新增 ledger_clamp_test.go，修复后 TLC 与 go test -race 全绿。"
+
+  - id: INV-LEDGER-004
+    module: frontend/cache
+    statement: "用户私有字段（is_digg / is_favor / relation）永不进入匿名 SSR 缓存、SSR payload 或客户端 30s 共享 SWR 缓存；独立私有态源 article-private-<id>（server:false、getCachedData:()=>undefined）仅回填本次内存渲染态，绝不写回共享缓存。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "SSR 路径下文章详情与评论强制调用匿名接口并通过 withoutPrivateFields 剥离私有字段。"
+      - "文章正文与评论条目为扁平对象（withoutPrivateFields 为顶层浅拷贝，契约若引入嵌套私有字段须同步升级为深过滤）。"
+      - "useReaderSwrAsyncData 在 mode === 'server' 时强制 activeCache = null。"
+    bounds:
+      FieldSubsetsASSUME: "2^6 = 64 exhaustive subsets"
+      TTL: 1
+      MaxTime: 1
+      MaxSsrEntries: 2
+    evidence_ref:
+      - docs/verification/tla/count_ledger_cache.tla#PrivateFieldsNeverInSharedCache
+      - frontend/app/utils/readerPrivateFields.ts:10-80
+      - frontend/app/composables/useArticlePageSources.ts:103-195
+      - frontend/app/composables/useReaderSwrAsyncData.ts:74-130
+      - frontend/server/utils/ssrAnonymousCache.ts:55-135
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC + 全量 64 组字段子集 ASSUME 0 违例通过。"
+
+  - id: INV-LEDGER-005
+    module: frontend/cache
+    statement: "useReaderSwrAsyncData 仅允许 cause === 'initial' 复用 30s SWR fresh/stale 缓存；手工 refresh()（refresh:manual）、钩子刷新（refresh:hook）与 watch 触发一律返回 undefined、真发 handler 请求，绝不在 fresh 缓存上短路。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "Nuxt useAsyncData 正确透传 context.cause（initial / refresh:manual / refresh:hook / watch）。"
+      - "内部第二波初始化（authorInfo）显式调用 refreshIfNeeded 而非修改 refresh() 语义。"
+    bounds:
+      CauseStateTruthTableASSUME: "4 causes x 3 states = 12 combinations"
+      TTL: 1
+      MaxTime: 1
+    evidence_ref:
+      - docs/verification/tla/count_ledger_cache.tla#ManualRefreshNeverShortCircuitsFresh
+      - frontend/app/composables/useReaderSwrAsyncData.ts:86-120
+      - frontend/app/composables/useReaderSwrAsyncData.ts:170-181
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC + 全部 12 组 (cause, cacheState) ASSUME 0 违例通过。"
+
+  - id: INV-LEDGER-006
+    module: frontend/ssr
+    statement: "匿名 SSR 30s 缓存键仅由 pathname + search 决定（不含 cookie / Authorization / UA），仅在非 dev 环境缓存 GET/HEAD 且位于 SSR 白名单（/ 与 /article/**）的 200 + text/html + 无 Set-Cookie 响应；条目数受 FIFO 上限（生产 500）约束，且 HIT 标记阻止 render:response 顺延 expiresAt。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "Nitro 插件在 render:before 命中时写入 event.context.ssrAnonymousCache = 'hit'，render:response 见到该标记立即返回。"
+      - "生产环境为单进程内存 Map，多实例部署各自独立维持 30s TTL（ADR-0016 既定取舍）。"
+    bounds:
+      EligibilityASSUME: "5 methods x 6 paths x 2 isDev + 4 statuses x 8 bool combos"
+      MaxSsrEntries: 2
+      TTL: 1
+      MaxTime: 1
+    evidence_ref:
+      - docs/verification/tla/count_ledger_cache.tla#SsrAnonymousCacheBoundAndTTL
+      - frontend/server/utils/ssrAnonymousCache.ts:24-191
+      - frontend/server/plugins/ssrAnonymousCache.ts:29-80
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC + 全量路由/方法/响应头 ASSUME 0 违例通过。"
+
+  - id: INV-LEDGER-007
+    module: article
+    statement: "【过强隐式假设】任意无在途 HINCRBY 的时刻，CountLedger 原始公式（persistedDigg + activeDigg）严格瞬时等于关系表真实行数 Cardinality(diggRel)。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "允许 MySQL 关系行提交、Redis HINCRBY 与 rediscounter.Flusher 的 RENAME/COUNT/DEL 任意交错。"
+      - "redis_article.GetBatchCounters 仅 HMGET activeKey，不读取 <active>:syncing。"
+    bounds:
+      Users: "{u1, u2} (SYMMETRY UserSym)"
+      MaxDiggOps: 2
+      ClampLedger: false
+      CounterexampleDepth: 7
+    evidence_ref:
+      - docs/verification/tla/count_ledger_cache.tla#StrictDiggInstantExact
+      - backend/internal/article/adapter/mysql/counter_flush.go:53-62
+      - backend/internal/platform/redis/redis_article/enter.go:97-100
+      - docs/adr/0016-reader-rendering-and-cache-strategy.md
+    counterexample_ref: docs/verification/counterexamples/INV-LEDGER-007-transient-reconcile-skew.md
+    resolution: "TLC 在深度 7（2,903 generated / 550 distinct，exit=12）证伪：跨 MySQL/Redis 并账瞬间存在 ADR-0016 §10 已显式接受的单次双算/偏斜（+1 或 -1），且 GetBatchCounters 忽略 :syncing 会短暂回落。下一轮 COUNT(*) 覆盖即自愈且不累积（见 INV-LEDGER-002）；负值外泄症状已在 ledger.go 钳位修复（见 INV-LEDGER-003）。"
+
+  - id: INV-LEDGER-008
+    module: platform/rediscounter
+    statement: "rediscounter.Flusher 在 ApplyDelta 落库后、HDEL/DEL syncKey 前发生进程崩溃时，下一轮续跑残留 :syncing 不会对累加型指标（view_count / comment_count）造成永久双算。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "Flusher.Flush 已在每条 ApplyDelta 成功或回补 activeKey 成功后立即执行单条 HDEL syncKey <fields...>（消除多条批内崩溃导致的整批重放）。"
+      - "仍允许进程在单条 MySQL ApplyDelta 提交之后、紧随其后的 Redis HDEL 之前的亚毫秒跨存储窗口崩溃重启。"
+      - "view_count / comment_count 无等价关系行，且受 A1 零 DDL 约束不能新增 MySQL 批次幂等表，仍使用非幂等 applyArticleDelta（col += delta）。"
+    bounds:
+      Users: "{u1, u2} (SYMMETRY UserSym)"
+      MaxViews: 1
+      MaxFlusherCrashes: 1
+      CounterexampleDepth: 7
+    evidence_ref:
+      - docs/verification/tla/count_ledger_cache.tla#ViewCountNoCrashReplayDoubleCount
+      - backend/internal/platform/rediscounter/flusher.go:53-62
+      - backend/internal/platform/rediscounter/flusher.go:104-160
+      - backend/internal/platform/rediscounter/flusher_test.go
+      - backend/internal/article/adapter/mysql/counter_flush.go:103-112
+    counterexample_ref: docs/verification/counterexamples/INV-LEDGER-008-view-crash-replay-double-count.md
+    resolution: "已在 platform/rediscounter/flusher.go 实现每条 ApplyDelta / 回补后立即 HDEL syncKey（TestFlushMidBatchCrashDoesNotReplayAppliedItems 与 TestFlushRequeueDeletesSyncFieldImmediately 通过），彻底消除批内崩溃导致的已落库多条重放；但 MySQL 与 Redis 跨存储单条提交后、HDEL 前的亚毫秒窗口在零 DDL（A1）下无法引入数据库批次幂等表消除，故按诚实原则维持已证伪（TLC 深度 7：committedViews=1 但单条崩溃重放后 persistedView=2）。"
+
+  # ── 协议 ④：RunHub 异步运行态、XRANGE 补流与 DOM 快照验真（ADR-0038） ──────
+
+  - id: INV-RUNHUB-001
+    module: ai/agent
+    statement: "RunManager.Subscribe 严格先挂内存 RunHub 再以非阻塞 XRANGE 补齐 afterCursor 之后事件，配合严格单调游标去重、batchingEmitter 终态前 Flush，以及缓冲溢出后先重挂 RunHub 再 XRANGE 补齐恢复，保证活跃运行态不因慢消费静默截断、不重复投递、不乱序、不丢终态事件。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "Redis Stream MAXLEN ~ 500 保留最新事件（终态事件恒为最后写入的一条，不会被裁剪）。"
+      - "运行态在当前进程内正常完成或被 CancelRun 终止（后端重启后孤立 running 的活性边界见已证伪条目 INV-RUNHUB-009）。"
+      - "客户端未主动取消 ctx。"
+    bounds:
+      BufCap: "1 (isomorphic to subscriberBufferSize=128 overflow)"
+      MaxDeltas: 2
+      AfterCursors: "{0, Len(stream)}"
+      FixOverflow: true
+    evidence_ref:
+      - docs/verification/tla/agent_runhub.tla#SubscribeHandoffNoTerminalLossNoDup
+      - docs/verification/tla/agent_runhub.cfg
+      - docs/verification/counterexamples/INV-RUNHUB-001-prefix-overflow-truncate.md
+      - backend/internal/ai/agent/manager.go:495-579
+      - backend/internal/ai/agent/hub.go:57-134
+      - backend/internal/ai/agent/manager_t5_regression_test.go
+    counterexample_ref: null
+    resolution: "修复前 TLC 在深度 8（1,112 generated / 506 distinct，exit=12）抓出慢消费溢出后静默 return nil 截断回答（前端误标 done）；已通过 TDD 在 manager.go 实现溢出重挂 RunHub + XRANGE 补齐与闭包 defer 退订，修复后 TLC（18,427 generated / 7,454 distinct / depth 19）与 go test -race 全绿。"
+
+  - id: INV-RUNHUB-002
+    module: ai/agent
+    statement: "同一运行态 run_id 在 Redis Stream 中至多写入 1 条终态事件（done / error / canceled），即使 CancelRun 与 executeRun 释放槽位→写终态→更新 meta 并发交错、VerifyAccess 读到陈旧 running 元数据，或双并发 CancelRun 命中重启后孤立 running 运行态。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "单后端实例部署（ADR-0038 现行前提），m.mu 保护 activeRuns 与 finishingRuns 之间的原子迁移。"
+      - "UpdateRunStatus 成功落盘后 executeRun 才在 defer 中移除 finishingRuns[runID] 并关闭 active.done。"
+      - "snowflake runID 全局唯一且不复用。"
+    bounds:
+      BufCap: 1
+      MaxDeltas: 2
+      FixDualTerminal: true
+    evidence_ref:
+      - docs/verification/tla/agent_runhub.tla#UniqueTerminalEvent
+      - docs/verification/counterexamples/INV-RUNHUB-002-prefix-dual-terminal.md
+      - backend/internal/ai/agent/manager.go:581-637
+      - backend/internal/ai/agent/manager.go:708-790
+      - backend/internal/ai/agent/manager_t5_regression_test.go
+    counterexample_ref: null
+    resolution: "修复前 TLC 在深度 8（550 generated / 253 distinct，exit=12）抓出 <<\"done\", \"canceled\">> 双终态；已通过 TDD 在 manager.go 引入 finishingRuns 原子交接、孤立取消串行占位与最新 GetRunMeta 二次核验（同时保留 done 前释放用户锁与槽位），修复后 TLC 与三条 -race 回归子用例全绿。"
+
+  - id: INV-RUNHUB-003
+    module: platform/redis/redis_ai_run
+    statement: "单用户并发锁 blogx:ai:user_run:<uid> 通过 SET NX EX 130s 获取并经 Lua releaseUserLockScript 原子 compare-and-delete（GET == runID 才 DEL）释放；即使旧运行态 r1 锁过期且新运行态 r2 已接管，r1 延迟执行的释放绝不会误删 r2 的锁。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "Redis 单线程原子执行 Lua 脚本 releaseUserLockScript。"
+      - "不同运行态持有互异的 snowflake runID。"
+    bounds:
+      LockOwnersASSUME: "{none, r1, r2} x {r1, r2} = 6 combinations"
+      MaxLockExpiries: 1
+    evidence_ref:
+      - docs/verification/tla/agent_runhub.tla#UserLockCompareAndDeleteSafe
+      - backend/internal/platform/redis/redis_ai_run/store.go:26-31
+      - backend/internal/platform/redis/redis_ai_run/store.go:61-76
+      - backend/internal/platform/redis/redis_ai_run/store_test.go:19-52
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC（含锁过期被 r2 抢占后 r1 延迟释放交错）+ ASSUME 全表 0 违例通过。"
+
+  - id: INV-RUNHUB-004
+    module: platform/redis/redis_ai_run
+    statement: "运行态事件流键 blogx:ai:run:<id>:events 一旦写入任意事件即必然绑定 5 分钟 TTL（EX 300s），与 CreateRunMeta / UpdateRunStatus 统一通过 Redis TxPipeline 原子执行，绝不出现无 TTL 永久驻留键（ADR-0038 约束 4）。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "调用方传入正数 ttl（RunManager 默认 DefaultRunTTL = 5m）。"
+      - "Redis MULTI/EXEC（TxPipeline）将 XADD 与 EXPIRE 作为同一事务批次提交并返回错误。"
+    bounds:
+      BufCap: 1
+      MaxDeltas: 2
+      FixStreamTTL: true
+    evidence_ref:
+      - docs/verification/tla/agent_runhub.tla#StreamKeyAlwaysHasTTL
+      - docs/verification/counterexamples/INV-RUNHUB-004-prefix-stream-ttl-leak.md
+      - backend/internal/platform/redis/redis_ai_run/store.go:137-176
+      - backend/internal/platform/redis/redis_ai_run/store_test.go:128-190
+    counterexample_ref: null
+    resolution: "修复前 TLC 在深度 4（6 generated / 6 distinct，exit=12）抓出独立 Expire 失败被丢弃导致 streamHasTTL=FALSE；已通过 TDD 在 store.go 改为 TxPipeline 原子 XAdd+Expire 并新增 TestAppendEventSetsTTLAtomicallyInTxPipeline，TLC 与 go test -race 全绿。"
+
+  - id: INV-RUNHUB-005
+    module: ai/agent
+    statement: "4 类第 3 档白名单前端写动作（like_article / bookmark_article / follow_author / create_draft_with_outline）在前后端双端强制 confirm: true（即便 SSE 载荷伪造 confirm: false 仍仅渲染确认卡片、绝不自动执行）；第 2 档自动动作在 executedActionIds 窗口内按 action_id 幂等防重、重连回放绝不重复执行。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "executedActionIds 保留最近 100 条已执行 action_id（useJellyPanel.ts:440），防重覆盖该滑动窗口内重放。"
+      - "本条目覆盖语义白名单 Client Actions 通道；DOM PageAgent 能力矩阵漂移见 INV-RUNHUB-008，第 3 档确认卡跨 Tab 陈旧状态见 INV-RUNHUB-010。"
+    bounds:
+      ClientActionsASSUME: "8 actions x 2 wireConfirm = 16 combinations"
+      MaxAutoDeliveries: "initial + arbitrary duplicates"
+    evidence_ref:
+      - docs/verification/tla/agent_runhub.tla#ClientActionTier3MandatoryConfirmAndDedup
+      - backend/internal/ai/agent/client_actions.go:399-667
+      - frontend/app/composables/useJellyActions.ts:198-233
+      - frontend/app/composables/useJellyActions.ts:345-422
+      - frontend/test/composables/useJellyActions.test.ts:192-258
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC + 全量 16 组 (action, forgedConfirm) ASSUME 0 违例通过。"
+
+  - id: INV-RUNHUB-006
+    module: ai/agent
+    statement: "DOM 工具派发侧（resolveLatestSnapshot）与回执侧（deliverToolResult）对所有非 aborted 调用均强制校验 snapshot_id 非空且严格等于服务端缓存的最新/期望 snapshot_id，陈旧快照一律拒绝；重连回放触发的 aborted=true 回执允许安全释放挂起等待通道且不覆盖 latestSnapshot。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "activeRun.domMu 串行保护 latestSnapshot 与 pendingTools 读写。"
+      - "前端对 replay 标记的 dom_tool_call 帧立即上报 aborted=true。"
+    bounds:
+      SnapshotTableASSUME: "3 latest x 3 req x 2 aborted = 18 combinations"
+    evidence_ref:
+      - docs/verification/tla/agent_runhub.tla#StaleDOMSnapshotAlwaysRejected
+      - backend/internal/ai/agent/dom_tools.go:187-200
+      - backend/internal/ai/agent/manager.go:92-112
+      - backend/internal/ai/agent/dom_agent_test.go
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC + 全量 18 组快照组合 ASSUME 0 违例通过。"
+
+  - id: INV-RUNHUB-007
+    module: ai/agent
+    statement: "CreateRun 与 CancelRun 对 active.cancel 的读写全部受 m.mu 互斥保护（零数据竞争）；若 CancelRun 在 store.CreateRun 落盘后、active.cancel 装配前的窗口内并发到达，CreateRun 装配 cancel 后必须立即触发 cancel() 使 runCtx 处于已取消态。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "store.CreateRun 是 CreateRun 中最后一步可失败操作，成功后必然进入 m.mu 装配 cancel 并启动 executeRun。"
+      - "canceledByUser 使用 atomic.Bool 且在 m.mu 内由 CancelRun 置位。"
+    bounds:
+      BufCap: 1
+      MaxDeltas: 2
+      FixCancelRace: true
+    evidence_ref:
+      - docs/verification/tla/agent_runhub.tla#CreateCancelNoDataRaceAndEarlyCancel
+      - docs/verification/counterexamples/INV-RUNHUB-007-prefix-cancel-data-race.md
+      - backend/internal/ai/agent/manager.go:414-428
+      - backend/internal/ai/agent/manager.go:595-610
+      - backend/internal/ai/agent/manager_t5_regression_test.go
+    counterexample_ref: null
+    resolution: "修复前 TLC 在深度 4（15 generated / 13 distinct，exit=12）与 go test -race 同步抓出 active.cancel 竞态（manager.go:416 vs 569）及早取消漏触发；已通过 TDD 修复并在 -race 下验证通过。"
+
+  - id: INV-RUNHUB-008
+    module: ai/agent
+    statement: "【规约漂移】dom_click 策略严格遵守 ADR-0038（2026-12-01 修订版）：DOMAgentModeReadOnly 对写操作硬拒绝，且点赞/收藏（DOMActionLikeFavorite）强制返回 DOMDecisionConfirm（confirm: true）。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "站点配置 dom_agent_scope = authenticated_users 且采用默认 dom_allowed_actions（含 like_favorite）。"
+      - "PR #557（864c327e）已在前后端与后台设置页同步交付可配置能力矩阵，但未同步修订 ADR-0038 文档。"
+    bounds:
+      DOMModes: "{none, readonly, full}"
+      DefaultAllowedDOMActions: "{like_favorite}"
+      CounterexampleDepth: 0
+    evidence_ref:
+      - docs/verification/tla/agent_runhub.tla#DOMClickMatchesADR0038StrictPolicy
+      - backend/internal/ai/agent/dom_policy.go:552-619
+      - backend/internal/ai/agent/dom_tools.go:308-316
+      - backend/internal/ai/agent/dom_agent_test.go:161-197
+      - docs/adr/0038-ai-agent-multi-model-routing-and-resumable-runs.md
+    counterexample_ref: docs/verification/counterexamples/INV-RUNHUB-008-dom-policy-drift.md
+    resolution: "TLC 静态即刻证伪（exit=151）：EvaluateDOMClickPolicyWithActions 对 readonly 与 full 均返回 DOMDecisionAuto（confirm=false）。因 PR #557 单测（dom_agent_test.go）、jellyDomGuard.ts 与后台 SettingsAiAgent.vue 显式锁定该契约，本票未擅自破坏；需人工拍板在「恢复 confirm:true 与 readonly 隔离」或「追认 PR #557 修订 ADR-0038 与工具描述」间二选一。"
+
+  - id: INV-RUNHUB-009
+    module: ai/agent
+    statement: "后端进程重启后遗留的孤立 running 运行态（meta.Status == 'running' 且 !hub.IsActive(runID)），客户端重新调用 Subscribe 无需显式 CancelRun 即可自动收口退出。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "单后端实例崩溃重启丢失进程内 RunHub 与 activeRuns，Redis meta 仍在 5 分钟 TTL 内保持 running。"
+      - "客户端直接重连 GET /api/ai/agent/runs/:id/stream 而不调用 /cancel。"
+    bounds:
+      BufCap: 1
+      MaxDeltas: 1
+      CounterexampleDepth: 6
+    evidence_ref:
+      - docs/verification/tla/agent_runhub.tla#OrphanRunningRunSubscribeTerminates
+      - backend/internal/ai/agent/manager.go:519-526
+      - docs/adr/0038-ai-agent-multi-model-routing-and-resumable-runs.md
+    counterexample_ref: docs/verification/counterexamples/INV-RUNHUB-009-orphan-subscribe-hang.md
+    resolution: "TLC 在深度 6（117 generated / 71 distinct，exit=12）证伪：Subscribe 仅判断 meta.Status.IsTerminal() && !hub.IsActive(runID)，孤立 running 会阻塞在 sub.Events() 至客户端 ctx.Done()。无数据损坏/越权，用户点击停止（CancelRun）可立即收口；后续可在单实例下结合 activeRuns/finishingRuns 判定优雅补发终态。"
+
+  - id: INV-RUNHUB-010
+    module: frontend/composables
+    statement: "第 3 档写操作确认卡片（含非幂等的 create_draft_with_outline）在 Tab A 确认执行并广播 action_executed 后，Tab B 即使本地 card.status 仍停留在 pending，点击确认也绝不二次调用写接口。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "Tab A 确认成功后调用 markActionExecuted(actionId) 并通过 BroadcastChannel 同步至 Tab B 的 executedActionIds。"
+      - "executeConfirmationCard 入口同时检查 card.status === 'confirmed' || isAlreadyExecuted(card.actionId)。"
+    bounds:
+      BufCap: 1
+      MaxDeltas: 2
+      FixConfirmDedup: true
+    evidence_ref:
+      - docs/verification/tla/agent_runhub.tla#WriteCardCrossTabAtMostOnce
+      - docs/verification/tla/agent_runhub.cfg
+      - docs/verification/counterexamples/INV-RUNHUB-010-confirm-card-crosstab-dup.md
+      - frontend/app/composables/useJellyActions.ts:425-428
+      - frontend/app/composables/useJellyPanel.ts:436-456
+      - frontend/test/composables/jelly-agent.prop.test.ts:200-238
+    counterexample_ref: null
+    resolution: "修复前 T5 TLC（FixConfirmDedup=FALSE）在深度 10（1,397 generated / 659 distinct，exit=12）证伪（归档于 evidence_ref 反例文档）。T10（#570）已在 useJellyActions.ts:426 补齐 isAlreadyExecuted(card.actionId) 守卫与跨 Tab fast-check 属性测试；T11（#571）将 agent_runhub.cfg 切换为 FixConfirmDedup=TRUE 并纳入 WriteCardCrossTabAtMostOnce，TLC 0 违例通过。"

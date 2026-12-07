@@ -11,6 +11,7 @@
 //      其余标签页可无缝按游标接管或解锁。
 
 export const JELLY_CHAT_CHANNEL_NAME = "jelly:chat";
+export const JELLY_CHAT_STORAGE_PREFIX = "jelly:chat:";
 export const JELLY_MAX_MESSAGES_PER_SCOPE = 20;
 export const JELLY_MAX_ARTICLE_SCOPES = 15;
 export const JELLY_RUN_TTL_MS = 5 * 60 * 1000;
@@ -171,7 +172,7 @@ export interface JellySyncTransport {
   close?: () => void;
 }
 
-const STORAGE_FALLBACK_KEY = "jelly:chat:sync-event";
+const STORAGE_FALLBACK_KEY = `${JELLY_CHAT_STORAGE_PREFIX}sync-event`;
 const ARTICLE_SCOPE_PREFIX = "article:";
 
 export function createEmptyJellyBucket(rev = 0): JellyChatBucket {
@@ -213,12 +214,12 @@ export function resolveJellyScopeFromPath(path: string): { scope: string; articl
 export function jellyChatBucketKey(userId: string, scope: string): string {
   const uid = normalizeJellyUserId(userId);
   const normScope = normalizeJellyScope(scope);
-  return `jelly:chat:${uid}:${normScope}`;
+  return `${JELLY_CHAT_STORAGE_PREFIX}${uid}:${normScope}`;
 }
 
 export function jellyArticleLruKey(userId: string): string {
   const uid = normalizeJellyUserId(userId);
-  return `jelly:chat:${uid}:article-lru`;
+  return `${JELLY_CHAT_STORAGE_PREFIX}${uid}:article-lru`;
 }
 
 const KNOWN_CLIENT_ACTIONS: ReadonlySet<string> = new Set<JellyClientActionName>([

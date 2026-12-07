@@ -14,6 +14,8 @@
 package moderation
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -117,6 +119,23 @@ type ScoreFacts struct {
 	DimensionsJSON string
 	// ContentLength 是评分时的正文长度（rune 数）；0 表示该记录没有可用篇幅。
 	ContentLength int
+	// ContentHash 是评分记录对应的正文 SHA-256 十六进制摘要（INV-PUB-009）；
+	// 空串表示未携带版本信息（仅兼容未填该字段的历史/测试夹具）。
+	ContentHash string
+}
+
+// ContentHash 计算与 AI 评分记录一致的正文摘要（sha256(strings.TrimSpace(content))）。
+func ContentHash(content string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(content)))
+	return hex.EncodeToString(sum[:])
+}
+
+// MatchesContent 判断评分记录是否属于当前正文版本（INV-PUB-009）。
+func (f ScoreFacts) MatchesContent(content string) bool {
+	if f.ContentHash == "" {
+		return true
+	}
+	return f.ContentHash == ContentHash(content)
 }
 
 // scoreDimension 是 dimensions_json 里的一个维度，只关心名字与分数。

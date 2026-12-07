@@ -1,7 +1,6 @@
 package writer
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -30,6 +29,7 @@ type dailyFileSink struct {
 	// lastRoot/lastApp 记录上次解析出的落点，配置变更时触发切换。
 	lastRoot string
 	lastApp  string
+	buf      []byte
 	closed   bool
 }
 
@@ -57,14 +57,9 @@ func (s *dailyFileSink) WriteBatch(_ context.Context, lines [][]byte) error {
 		return err
 	}
 
-	var buf bytes.Buffer
-	buf.Grow(len(lines) * 256)
-	for _, line := range lines {
-		buf.Write(line)
-		buf.WriteByte('\n')
-	}
-
-	_, err = file.Write(buf.Bytes())
+	buf := platformlog.AppendJSONLines(s.buf, lines)
+	_, err = file.Write(buf)
+	s.buf = platformlog.RetainLineBuf(buf)
 	return err
 }
 
@@ -77,6 +72,7 @@ func (s *dailyFileSink) Close() error {
 		return nil
 	}
 	s.closed = true
+	s.buf = nil
 	if s.file != nil {
 		err := s.file.Close()
 		s.file = nil

@@ -194,6 +194,25 @@ func SearchBody(client *elasticsearch.Client, index string, body map[string]any)
 	}
 }
 
+// SearchBodyInto 执行完整搜索请求并将 ES JSON 响应直接反序列化到强类型目标，
+// 避免经由 map[string]any 的二次解码与大量中间堆分配。
+func SearchBodyInto(client *elasticsearch.Client, index string, body map[string]any, dst any) error {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req := esapi.SearchRequest{
+		Index: []string{index},
+		Body:  bytes.NewReader(payload),
+	}
+	res, err := doRequest(client, req)
+	if err != nil {
+		return err
+	}
+	defer closeResponse(res)
+	return json.NewDecoder(res.Body).Decode(dst)
+}
+
 // 更新通用文档
 
 // DeleteDocument 删除通用文档

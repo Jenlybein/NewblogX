@@ -1,6 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h } from 'vue'
 
 import NotificationsAdminPage from '~/pages/notifications/index.vue'
 
@@ -16,128 +15,20 @@ const dialogMock = vi.hoisted(() => ({
 }))
 
 vi.mock('~/services/admin', () => adminApi)
-vi.mock('~/components/admin/AdminInfoTip.vue', () => ({
-  default: defineComponent({
-    name: 'AdminInfoTip',
-    props: { text: { type: String, default: '' } },
-    setup(props) {
-      return () => h('span', { 'data-role': 'admin-info-tip', 'data-text': props.text })
-    },
-  }),
-}))
+vi.mock('~/components/admin/AdminInfoTip.vue', async () => (await import('../helpers/naiveStubs')).createAdminInfoTipStub())
 
 vi.mock('naive-ui', async () => {
-  const passthrough = (name: string) =>
-    defineComponent({ name, setup: (_, { slots, attrs }) => () => h('div', attrs, [slots.header?.(), slots.default?.(), slots.footer?.()]) })
-
-  return {
-    NButton: defineComponent({
-      name: 'NButton',
-      props: { disabled: Boolean, loading: Boolean },
-      emits: ['click'],
-      setup(props, { slots, emit, attrs }) {
-        return () => h('button', { ...attrs, disabled: props.disabled, onClick: () => emit('click') }, slots.default?.())
-      },
-    }),
-    NCard: defineComponent({
-      name: 'NCard',
-      setup(_, { slots, attrs }) {
-        return () => h('section', { ...attrs, 'data-role': 'admin-card-instance' }, [slots.header?.(), slots.default?.()])
-      },
-    }),
-    NDataTable: defineComponent({
-      name: 'NDataTable',
-      props: {
-        columns: { type: Array, default: () => [] },
-        data: { type: Array, default: () => [] },
-        scrollX: { type: Number, default: 0 },
-      },
-      setup(props) {
-        return () => h('div', {
-          'data-role': 'notif-table',
-          'data-col-count': String(props.columns.length),
-          'data-scroll-x': String(props.scrollX),
-          'data-col-titles': (props.columns as { title?: string }[]).map(c => c.title).join(','),
-        }, (props.data as Record<string, unknown>[]).map((row, rowIdx) =>
-          h('div', { key: rowIdx, 'data-role': 'notif-row' },
-            (props.columns as { render?: (r: unknown) => unknown }[]).map((col, colIdx) =>
-              col.render ? h('div', { key: colIdx }, [col.render(row) as never]) : null)),
-        ))
-      },
-    }),
-    NDatePicker: passthrough('NDatePicker'),
-    NDrawer: defineComponent({
-      name: 'NDrawer',
-      props: { show: Boolean },
-      emits: ['update:show'],
-      setup(props, { slots }) {
-        return () => (props.show ? h('aside', { 'data-role': 'notif-drawer' }, slots.default?.()) : null)
-      },
-    }),
-    NDrawerContent: defineComponent({
-      name: 'NDrawerContent',
-      props: { title: { type: String, default: '' } },
-      setup(props, { slots }) {
-        return () => h('div', [h('header', props.title), slots.default?.(), h('footer', slots.footer?.())])
-      },
-    }),
-    NEmpty: defineComponent({
-      name: 'NEmpty',
-      props: { description: { type: String, default: '' } },
-      setup(props) {
-        return () => h('div', { 'data-role': 'notif-empty' }, props.description)
-      },
-    }),
-    NForm: passthrough('NForm'),
-    NFormItem: defineComponent({
-      name: 'NFormItem',
-      props: { label: { type: String, default: '' } },
-      setup(props, { slots }) {
-        return () => h('div', { 'data-form-label': props.label }, slots.default?.())
-      },
-    }),
-    NInput: defineComponent({
-      name: 'NInput',
-      props: { value: { type: String, default: '' } },
-      emits: ['update:value'],
-      setup(props, { emit, attrs }) {
-        return () => h('input', { ...attrs, value: props.value, onInput: (e: Event) => emit('update:value', (e.target as HTMLInputElement).value) })
-      },
-    }),
-    NPagination: defineComponent({
-      name: 'NPagination',
-      props: { page: { type: Number, default: 1 }, pageCount: { type: Number, default: 1 } },
-      emits: ['update:page'],
-      setup(props, { emit }) {
-        return () => h('div', { 'data-role': 'notif-pagination', 'data-page-count': String(props.pageCount) }, [
-          h('button', { 'data-role': 'page-2', onClick: () => emit('update:page', 2) }, '2'),
-        ])
-      },
-    }),
-    NSelect: defineComponent({
-      name: 'NSelect',
-      props: { value: { type: String, default: '' }, options: { type: Array, default: () => [] } },
-      emits: ['update:value'],
-      setup(props, { emit, attrs }) {
-        return () => h('select', {
-          ...attrs,
-          value: props.value,
-          onChange: (e: Event) => emit('update:value', (e.target as HTMLSelectElement).value),
-        }, (props.options as { label: string; value: string }[]).map(opt =>
-          h('option', { value: opt.value }, opt.label),
-        ))
-      },
-    }),
-    NSpace: passthrough('NSpace'),
-    NTag: defineComponent({
-      name: 'NTag',
-      setup(_, { slots, attrs }) {
-        return () => h('span', attrs, slots.default?.())
-      },
-    }),
-    useMessage: () => messageMock,
-    useDialog: () => dialogMock,
-  }
+  const { createAdminPageNaiveStubs } = await import('../helpers/naiveStubs')
+  return createAdminPageNaiveStubs({
+    messageMock,
+    dialogMock,
+    cardRole: 'admin-card-instance',
+    table: { role: 'notif-table', rowRole: 'notif-row', includeColTitles: true },
+    drawerRole: 'notif-drawer',
+    drawerDetailedContent: true,
+    emptyRole: 'notif-empty',
+    pagination: { role: 'notif-pagination', countMode: 'pageCount' },
+  })
 })
 
 const sampleNotif = {

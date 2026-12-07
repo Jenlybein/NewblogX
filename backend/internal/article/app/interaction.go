@@ -265,7 +265,7 @@ func (s *Service) ListViewHistory(ctx context.Context, viewer domain.Viewer, q V
 	}
 
 	var page ViewHistoryPage
-	err := s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
+	err := s.readOnly(ctx, func(ctx context.Context, r Repos) error {
 		lq := viewhistory.ListQuery{
 			UserID:           viewer.UserID,
 			Keyword:          q.Keyword,
@@ -326,7 +326,7 @@ func (s *Service) RemoveViewHistory(ctx context.Context, viewer domain.Viewer, a
 // 连同仓储端口上的 `ListArticleIDs`（唯一调用方就是它）。
 func (s *Service) ListTopCards(ctx context.Context, userID domain.UserID) ([]top.Card, error) {
 	var cards []top.Card
-	err := s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
+	err := s.readOnly(ctx, func(ctx context.Context, r Repos) error {
 		var err error
 		cards, err = r.Tops().ListCards(ctx, userID)
 		if err != nil {

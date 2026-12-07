@@ -53,7 +53,7 @@ func (s *Service) StudioStats(ctx context.Context, viewer domain.Viewer) (*Studi
 	authorID := viewer.UserID
 
 	out := &StudioStats{StatusCounts: map[domain.Status]int64{}, Activity: map[string]int{}}
-	err := s.tx.WithinTx(ctx, func(ctx context.Context, repos Repos) error {
+	err := s.readOnly(ctx, func(ctx context.Context, repos Repos) error {
 		stats, err := repos.Articles().AuthorContentStats(ctx, authorID)
 		if err != nil {
 			return err

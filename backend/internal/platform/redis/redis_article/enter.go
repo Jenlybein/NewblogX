@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"myblogx/internal/kernel/ctype"
 	"myblogx/internal/platform/redis"
-	"strconv"
 	"time"
 )
 
@@ -90,7 +89,7 @@ func GetBatchCounters(deps redis_service.Options, articleIDs []ctype.ID) BatchCo
 	}
 
 	ctx := context.Background()
-	fields := buildBatchFields(articleIDs)
+	fields := redis_service.BuildBatchFields(articleIDs)
 	pipe := deps.Client.Pipeline()
 	defer pipe.Close()
 
@@ -104,42 +103,19 @@ func GetBatchCounters(deps redis_service.Options, articleIDs []ctype.ID) BatchCo
 	}
 
 	if values, err := viewCmd.Result(); err == nil {
-		counters.ViewMap = decodeBatchValues(articleIDs, values)
+		counters.ViewMap = redis_service.DecodeBatchValues(articleIDs, values)
 	}
 	if values, err := diggCmd.Result(); err == nil {
-		counters.DiggMap = decodeBatchValues(articleIDs, values)
+		counters.DiggMap = redis_service.DecodeBatchValues(articleIDs, values)
 	}
 	if values, err := favorCmd.Result(); err == nil {
-		counters.FavorMap = decodeBatchValues(articleIDs, values)
+		counters.FavorMap = redis_service.DecodeBatchValues(articleIDs, values)
 	}
 	if values, err := commentCmd.Result(); err == nil {
-		counters.CommentMap = decodeBatchValues(articleIDs, values)
+		counters.CommentMap = redis_service.DecodeBatchValues(articleIDs, values)
 	}
 
 	return counters
-}
-
-func buildBatchFields(articleIDs []ctype.ID) []string {
-	fields := make([]string, 0, len(articleIDs))
-	for _, articleID := range articleIDs {
-		fields = append(fields, articleID.String())
-	}
-	return fields
-}
-
-func decodeBatchValues(articleIDs []ctype.ID, values []any) map[ctype.ID]int {
-	result := make(map[ctype.ID]int, len(articleIDs))
-	for i, raw := range values {
-		if raw == nil || i >= len(articleIDs) {
-			continue
-		}
-		num, err := strconv.Atoi(fmt.Sprint(raw))
-		if err != nil {
-			continue
-		}
-		result[articleIDs[i]] = num
-	}
-	return result
 }
 
 func ClearAllCacheArticle(deps redis_service.Options) error {
@@ -155,80 +131,50 @@ func ClearAllCacheArticle(deps redis_service.Options) error {
 	).Err()
 }
 
-// 设置用户阅读历史
-func SetUserArticleHistoryCache(deps redis_service.Options, articleID, userID int) {
+func setHistoryCache(deps redis_service.Options, key string, articleID int, label string) {
 	if deps.Client == nil {
 		return
 	}
-	key := fmt.Sprintf("user_history_%d", userID)
-	field := fmt.Sprintf("%d", articleID)
-
 	now := time.Now()
 	nextDay := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, now.Location())
-
-	if err := deps.Client.HSet(context.Background(), key, field, "").Err(); err != nil {
+	ctx := context.Background()
+	pipe := deps.Client.Pipeline()
+	defer pipe.Close()
+	hsetCmd := pipe.HSet(ctx, key, fmt.Sprintf("%d", articleID), "")
+	expCmd := pipe.ExpireAt(ctx, key, nextDay)
+	if _, err := pipe.Exec(ctx); err != nil {
 		if deps.Logger != nil {
-			deps.Logger.Errorf("写入用户阅读历史缓存失败: 错误=%v", err)
+			if hsetCmd.Err() != nil {
+				deps.Logger.Errorf("写入%s阅读历史缓存失败: 错误=%v", label, hsetCmd.Err())
+			} else if expCmd.Err() != nil {
+				deps.Logger.Errorf("设置%s阅读历史缓存过期时间失败: 错误=%v", label, expCmd.Err())
+			}
 		}
-		return
-	}
-
-	if err := deps.Client.ExpireAt(context.Background(), key, nextDay).Err(); err != nil {
-		if deps.Logger != nil {
-			deps.Logger.Errorf("设置用户阅读历史缓存过期时间失败: 错误=%v", err)
-		}
-		return
 	}
 }
-func GetUserArticleHistoryCache(deps redis_service.Options, articleID, userID int) bool {
+
+func hasHistoryCache(deps redis_service.Options, key string, articleID int) bool {
 	if deps.Client == nil {
 		return false
 	}
-	key := fmt.Sprintf("user_history_%d", userID)
-	field := fmt.Sprintf("%d", articleID)
+	_, err := deps.Client.HGet(context.Background(), key, fmt.Sprintf("%d", articleID)).Result()
+	return err == nil
+}
 
-	_, err := deps.Client.HGet(context.Background(), key, field).Result()
-	if err != nil {
-		return false
-	}
-	return true
+// 设置用户阅读历史
+func SetUserArticleHistoryCache(deps redis_service.Options, articleID, userID int) {
+	setHistoryCache(deps, fmt.Sprintf("user_history_%d", userID), articleID, "用户")
+}
+
+func GetUserArticleHistoryCache(deps redis_service.Options, articleID, userID int) bool {
+	return hasHistoryCache(deps, fmt.Sprintf("user_history_%d", userID), articleID)
 }
 
 // 访客阅读记录
 func SetGuestArticleHistoryCache(deps redis_service.Options, articleID int, hash string) {
-	if deps.Client == nil {
-		return
-	}
-	key := fmt.Sprintf("guest_history_%s", hash)
-	field := fmt.Sprintf("%d", articleID)
-
-	now := time.Now()
-	nextDay := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, now.Location())
-
-	if err := deps.Client.HSet(context.Background(), key, field, "").Err(); err != nil {
-		if deps.Logger != nil {
-			deps.Logger.Errorf("写入访客阅读历史缓存失败: 错误=%v", err)
-		}
-		return
-	}
-
-	if err := deps.Client.ExpireAt(context.Background(), key, nextDay).Err(); err != nil {
-		if deps.Logger != nil {
-			deps.Logger.Errorf("设置访客阅读历史缓存过期时间失败: 错误=%v", err)
-		}
-		return
-	}
+	setHistoryCache(deps, fmt.Sprintf("guest_history_%s", hash), articleID, "访客")
 }
-func GetGuestArticleHistoryCache(deps redis_service.Options, articleID int, hash string) bool {
-	if deps.Client == nil {
-		return false
-	}
-	key := fmt.Sprintf("guest_history_%s", hash)
-	field := fmt.Sprintf("%d", articleID)
 
-	_, err := deps.Client.HGet(context.Background(), key, field).Result()
-	if err != nil {
-		return false
-	}
-	return true
+func GetGuestArticleHistoryCache(deps redis_service.Options, articleID int, hash string) bool {
+	return hasHistoryCache(deps, fmt.Sprintf("guest_history_%s", hash), articleID)
 }

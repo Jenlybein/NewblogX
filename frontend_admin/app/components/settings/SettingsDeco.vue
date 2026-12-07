@@ -291,11 +291,6 @@ function resetDefaults() {
   gap: 0.75rem;
 }
 
-.settings-dirty-hint {
-  color: var(--color-ink-muted);
-  font-size: 0.75rem;
-}
-
 @media (max-width: 720px) {
   .deco-params-grid {
     grid-template-columns: minmax(0, 1fr);

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"myblogx/conf"
 	siteconf "myblogx/conf/site"
@@ -74,14 +75,18 @@ type CaptchaGates struct {
 
 // Service 是站点服务。
 type Service struct {
-	banners domain.BannerRepository
-	images  domain.ImageResolver
-	runtime RuntimeConfig
-	version string
-	qqURL   func() string
+	banners          domain.BannerRepository
+	images           domain.ImageResolver
+	runtime          RuntimeConfig
+	version          string
+	qqURL            func() string
 	logger           Logger
 	aiReady          func() bool
 	aiProviderExists func(id string) bool
+
+	// contentFilterMu 串行化词表变更后的引擎重建，并总从最新提交快照读取词表，
+	// 防止并发保存乱序执行 Rebuild 把旧词表写回线上过滤引擎（INV-CFG-005）。
+	contentFilterMu sync.Mutex
 
 	// contentFilterChanged 在词表段保存成功后被调用，用来按新词表重建过滤引擎。
 	//
@@ -221,16 +226,27 @@ func (s *Service) SetAIProviderChecker(fn func(id string) bool) {
 	s.aiProviderExists = fn
 }
 
-// UpdateSite 覆盖站点配置。
-//
-// 「开质量闸门」这个动作本身要求 AI 可用（票 306 / ADR-0023）：闸门是失败关闭的，
-// 而 AI 默认是关闭的，两者叠在一起就是"新站点上线第一天所有投稿都被拒"。
-// 因此把失败面从运行期挪到配置期——保存不了，这个状态就不存在。
-func (s *Service) UpdateSite(site conf.Site) error {
+// mutateSection 在 runtime 存在时以写锁更新单个配置段。
+func (s *Service) mutateSection(section config.SectionName, fn func(*config.RuntimeConfig) error) error {
 	if s.runtime == nil {
 		return apperr.New(apperr.CodeSiteConfigMissing)
 	}
-	return s.runtime.Mutate([]config.SectionName{config.SectionSite}, func(cfg *config.RuntimeConfig) error {
+	return s.runtime.Mutate([]config.SectionName{section}, fn)
+}
+
+// mutateSecretSection 在写锁内先做密钥占位符回滚，再将段写回 cfg。
+func (s *Service) mutateSecretSection(section config.SectionName, set func(dst *config.RuntimeConfig), apply func(next, cfg *config.RuntimeConfig) error) error {
+	return s.mutateSection(section, func(cfg *config.RuntimeConfig) error {
+		next := *cfg
+		set(&next)
+		config.ResolveSectionSecrets(section, &next, cfg)
+		return apply(&next, cfg)
+	})
+}
+
+// UpdateSite 覆盖站点配置。
+func (s *Service) UpdateSite(site conf.Site) error {
+	return s.mutateSection(config.SectionSite, func(cfg *config.RuntimeConfig) error {
 		if err := normalizeArticle(&site.Article, s.aiReady); err != nil {
 			return err
 		}
@@ -330,15 +346,8 @@ func validateArticleMaxTags(limit int) error {
 }
 
 // UpdateAI 覆盖站点级 AI 设置。
-//
-// 每日上限在保存时校验（ADR-0028）：0 是合法值（不限），负数与超过上界的值
-// 一律拒绝。这里的拒绝是**否决保存**而不是静默回落 —— 后台是唯一写入口，
-// 悄悄改掉管理员填的数字只会让人以为改成功了。
 func (s *Service) UpdateAI(ai conf.AI) error {
-	if s.runtime == nil {
-		return apperr.New(apperr.CodeSiteConfigMissing)
-	}
-	return s.runtime.Mutate([]config.SectionName{config.SectionAI}, func(cfg *config.RuntimeConfig) error {
+	return s.mutateSection(config.SectionAI, func(cfg *config.RuntimeConfig) error {
 		normalized, err := normalizeAndValidateAI(cfg.AI, ai, s.aiProviderExists)
 		if err != nil {
 			return err
@@ -373,99 +382,62 @@ func validateAIDailyLimits(limits conf.DailyLimits) error {
 }
 
 // AdminMail 返回管理端的邮件配置，密钥由 sectionRegistry.Secrets 统一遮蔽。
-func (s *Service) AdminMail() conf.Mail {
-	return config.MaskSecrets(s.snapshot()).Mail
-}
+func (s *Service) AdminMail() conf.Mail { return config.MaskSecrets(s.snapshot()).Mail }
 
-// UpdateMail 覆盖邮件配置（在写锁内对已登记密钥字段做占位符回滚）。
+// UpdateMail 覆盖邮件配置（写锁内回滚密钥占位符）。
 func (s *Service) UpdateMail(mail conf.Mail) error {
-	if s.runtime == nil {
-		return apperr.New(apperr.CodeSiteConfigMissing)
-	}
-	return s.runtime.Mutate([]config.SectionName{config.SectionMail}, func(cfg *config.RuntimeConfig) error {
-		next := *cfg
-		next.Mail = mail
-		config.ResolveSectionSecrets(config.SectionMail, &next, cfg)
-		cfg.Mail = next.Mail
-		return nil
-	})
+	return s.mutateSecretSection(config.SectionMail,
+		func(dst *config.RuntimeConfig) { dst.Mail = mail },
+		func(next, cfg *config.RuntimeConfig) error { cfg.Mail = next.Mail; return nil },
+	)
 }
 
 // AdminStorage 返回管理端的对象存储配置，密钥由 sectionRegistry.Secrets 统一遮蔽。
-func (s *Service) AdminStorage() conf.QiNiu {
-	return config.MaskSecrets(s.snapshot()).Storage
-}
+func (s *Service) AdminStorage() conf.QiNiu { return config.MaskSecrets(s.snapshot()).Storage }
 
-// UpdateStorage 覆盖对象存储配置。
-//
-// 在写锁内先做密钥占位符回滚，再做字段校验：私有空间那条规则要看到真实密钥才成立。
+// UpdateStorage 覆盖对象存储配置（写锁内先回滚密钥占位符再校验）。
 func (s *Service) UpdateStorage(storage conf.QiNiu) error {
-	if s.runtime == nil {
-		return apperr.New(apperr.CodeSiteConfigMissing)
-	}
-	return s.runtime.Mutate([]config.SectionName{config.SectionStorage}, func(cfg *config.RuntimeConfig) error {
-		next := *cfg
-		next.Storage = storage
-		config.ResolveSectionSecrets(config.SectionStorage, &next, cfg)
-		normalized, err := NormalizeStorage(next.Storage)
-		if err != nil {
-			return err
-		}
-		cfg.Storage = normalized
-		return nil
-	})
+	return s.mutateSecretSection(config.SectionStorage,
+		func(dst *config.RuntimeConfig) { dst.Storage = storage },
+		func(next, cfg *config.RuntimeConfig) error {
+			normalized, err := NormalizeStorage(next.Storage)
+			if err != nil {
+				return err
+			}
+			cfg.Storage = normalized
+			return nil
+		},
+	)
 }
 
 // AdminOAuth 返回管理端的第三方登录配置，AppKey 由 sectionRegistry.Secrets 统一遮蔽。
-func (s *Service) AdminOAuth() conf.QQ {
-	return config.MaskSecrets(s.snapshot()).OAuth
-}
+func (s *Service) AdminOAuth() conf.QQ { return config.MaskSecrets(s.snapshot()).OAuth }
 
-// UpdateOAuth 覆盖第三方登录配置（在写锁内对已登记密钥字段做占位符回滚）。
+// UpdateOAuth 覆盖第三方登录配置（写锁内回滚密钥占位符）。
 func (s *Service) UpdateOAuth(oauth conf.QQ) error {
-	if s.runtime == nil {
-		return apperr.New(apperr.CodeSiteConfigMissing)
-	}
-	return s.runtime.Mutate([]config.SectionName{config.SectionOAuth}, func(cfg *config.RuntimeConfig) error {
-		next := *cfg
-		next.OAuth = oauth
-		config.ResolveSectionSecrets(config.SectionOAuth, &next, cfg)
-		cfg.OAuth = next.OAuth
-		return nil
-	})
+	return s.mutateSecretSection(config.SectionOAuth,
+		func(dst *config.RuntimeConfig) { dst.OAuth = oauth },
+		func(next, cfg *config.RuntimeConfig) error { cfg.OAuth = next.OAuth; return nil },
+	)
 }
 
 // AdminSMS 返回管理端的短信通道配置，密钥由 sectionRegistry.Secrets 统一遮蔽。
-func (s *Service) AdminSMS() conf.SMS {
-	return config.MaskSecrets(s.snapshot()).SMS
-}
+func (s *Service) AdminSMS() conf.SMS { return config.MaskSecrets(s.snapshot()).SMS }
 
-// UpdateSMS 覆盖短信通道配置（在写锁内对已登记密钥字段做占位符回滚）。
+// UpdateSMS 覆盖短信通道配置（写锁内回滚密钥占位符）。
 func (s *Service) UpdateSMS(sms conf.SMS) error {
-	if s.runtime == nil {
-		return apperr.New(apperr.CodeSiteConfigMissing)
-	}
-	return s.runtime.Mutate([]config.SectionName{config.SectionSMS}, func(cfg *config.RuntimeConfig) error {
-		next := *cfg
-		next.SMS = sms
-		config.ResolveSectionSecrets(config.SectionSMS, &next, cfg)
-		cfg.SMS = next.SMS
-		return nil
-	})
+	return s.mutateSecretSection(config.SectionSMS,
+		func(dst *config.RuntimeConfig) { dst.SMS = sms },
+		func(next, cfg *config.RuntimeConfig) error { cfg.SMS = next.SMS; return nil },
+	)
 }
 
 // AdminLog 返回管理端的日志配置。
 func (s *Service) AdminLog() conf.Logrus { return s.snapshot().Log }
 
-// UpdateLog 覆盖日志配置，但**只接受可以在后台改的那部分**。
-//
-// App / Dir / WALDir / StdoutFormat 是进程级配置：在写锁内用当前值覆盖回去，
-// 避免并发写竞态，前端即使提交了也不生效。
+// UpdateLog 覆盖日志配置中允许后台修改的字段，保留进程级字段。
 func (s *Service) UpdateLog(log conf.Logrus) error {
-	if s.runtime == nil {
-		return apperr.New(apperr.CodeSiteConfigMissing)
-	}
-	return s.runtime.Mutate([]config.SectionName{config.SectionLog}, func(cfg *config.RuntimeConfig) error {
+	return s.mutateSection(config.SectionLog, func(cfg *config.RuntimeConfig) error {
 		log.App = cfg.Log.App
 		log.Dir = cfg.Log.Dir
 		log.WALDir = cfg.Log.WALDir
@@ -476,8 +448,6 @@ func (s *Service) UpdateLog(log conf.Logrus) error {
 }
 
 // PublicDeco 返回读者站要的装饰配置。
-//
-// 这段没有任何敏感字段，所以公开读与管理读返回同一份。
 func (s *Service) PublicDeco() conf.Deco { return s.snapshot().Deco }
 
 // AdminImageGC 返回管理端的孤儿图回收运行配置。
@@ -485,10 +455,7 @@ func (s *Service) AdminImageGC() conf.ImageGC { return s.snapshot().ImageGC }
 
 // UpdateImageGC 覆盖孤儿图回收运行配置。
 func (s *Service) UpdateImageGC(imageGC conf.ImageGC) error {
-	if s.runtime == nil {
-		return apperr.New(apperr.CodeSiteConfigMissing)
-	}
-	return s.runtime.Mutate([]config.SectionName{config.SectionImageGC}, func(cfg *config.RuntimeConfig) error {
+	return s.mutateSection(config.SectionImageGC, func(cfg *config.RuntimeConfig) error {
 		cfg.ImageGC = imageGC
 		return nil
 	})
@@ -508,7 +475,20 @@ func (s *Service) AdminContentFilter() conf.ContentFilter { return s.snapshot().
 // `engine.Rebuild(words, whitelist)` 挂到这里，保存即生效的那一半就闭环了。
 // 传 nil 表示不关心（测试与尚未装配引擎的启动路径）。
 func (s *Service) SetContentFilterChangedHook(fn func(conf.ContentFilter)) {
+	s.contentFilterMu.Lock()
 	s.contentFilterChanged = fn
+	s.contentFilterMu.Unlock()
+}
+
+// notifyContentFilterChanged 在互斥锁内重新读取当前已提交的最新词表快照并重建过滤引擎，
+// 保证即使两个并发请求在 Mutate 返回后被乱序调度，最终生效的过滤引擎也与最新提交一致（INV-CFG-005）。
+func (s *Service) notifyContentFilterChanged() {
+	s.contentFilterMu.Lock()
+	defer s.contentFilterMu.Unlock()
+	if s.contentFilterChanged == nil || s.runtime == nil {
+		return
+	}
+	s.contentFilterChanged(s.runtime.Snapshot().ContentFilter)
 }
 
 // AutoDisposePatch 是 content_filter.auto_dispose 的字段级补丁：nil 表示保留现值。
@@ -581,7 +561,6 @@ func (s *Service) UpdateArticleReview(article *siteconf.Article, autoDispose *Au
 		sections = append(sections, config.SectionContentFilter)
 	}
 
-	var updatedFilter conf.ContentFilter
 	if err := s.runtime.Mutate(sections, func(cfg *config.RuntimeConfig) error {
 		if article != nil {
 			nextArticle := *article
@@ -603,15 +582,14 @@ func (s *Service) UpdateArticleReview(article *siteconf.Article, autoDispose *Au
 				return err
 			}
 			cfg.ContentFilter = normalized
-			updatedFilter = normalized
 		}
 		return nil
 	}); err != nil {
 		return err
 	}
 
-	if autoDispose != nil && s.contentFilterChanged != nil {
-		s.contentFilterChanged(updatedFilter)
+	if autoDispose != nil {
+		s.notifyContentFilterChanged()
 	}
 	return nil
 }
@@ -621,73 +599,50 @@ func (s *Service) UpdateArticleReview(article *siteconf.Article, autoDispose *Au
 // 报错点名是哪个字段变了：只看"你越界了"没法排查，而改到发布策略的后果
 // （普通用户突然能发 / 站点突然不显示非管理员文章）比拒绝一次保存严重得多。
 func ensureArticleReviewOwnsOnlyOwnFields(current, incoming siteconf.Article) error {
-	if current.AllowNonAdminPublish != incoming.AllowNonAdminPublish {
-		return apperr.NewWithMessage(apperr.CodeSiteArticleInvalid,
-			"allow_non_admin_publish 属于「文章发布」页，不在这里改")
+	checks := []struct {
+		changed bool
+		field   string
+	}{
+		{current.AllowNonAdminPublish != incoming.AllowNonAdminPublish, "allow_non_admin_publish"},
+		{current.AllowNonAdminDraft != incoming.AllowNonAdminDraft, "allow_non_admin_draft"},
+		{current.ShowNonAdminArticles != incoming.ShowNonAdminArticles, "show_non_admin_articles"},
+		{current.MaxTagsPerArticle != incoming.MaxTagsPerArticle, "max_tags_per_article"},
 	}
-	if current.AllowNonAdminDraft != incoming.AllowNonAdminDraft {
-		return apperr.NewWithMessage(apperr.CodeSiteArticleInvalid,
-			"allow_non_admin_draft 属于「文章发布」页，不在这里改")
+	for _, c := range checks {
+		if c.changed {
+			return apperr.NewWithMessage(apperr.CodeSiteArticleInvalid, c.field+" 属于「文章发布」页，不在这里改")
+		}
 	}
-	if current.ShowNonAdminArticles != incoming.ShowNonAdminArticles {
-		return apperr.NewWithMessage(apperr.CodeSiteArticleInvalid,
-			"show_non_admin_articles 属于「文章发布」页，不在这里改")
+	return nil
+}
+
+func (s *Service) mutateContentFilter(build func(conf.ContentFilter) (conf.ContentFilter, error)) error {
+	if err := s.mutateSection(config.SectionContentFilter, func(cfg *config.RuntimeConfig) error {
+		normalized, err := build(cfg.ContentFilter)
+		if err != nil {
+			return err
+		}
+		cfg.ContentFilter = normalized
+		return nil
+	}); err != nil {
+		return err
 	}
-	if current.MaxTagsPerArticle != incoming.MaxTagsPerArticle {
-		return apperr.NewWithMessage(apperr.CodeSiteArticleInvalid,
-			"max_tags_per_article 属于「文章发布」页，不在这里改")
-	}
+	s.notifyContentFilterChanged()
 	return nil
 }
 
 // PatchContentFilter 按字段级补丁更新全站词表段（缺省字段保留现值）并重建过滤引擎。
 func (s *Service) PatchContentFilter(patch ContentFilterPatch) error {
-	if s.runtime == nil {
-		return apperr.New(apperr.CodeSiteConfigMissing)
-	}
-	var updated conf.ContentFilter
-	if err := s.runtime.Mutate([]config.SectionName{config.SectionContentFilter}, func(cfg *config.RuntimeConfig) error {
-		normalized, err := applyContentFilterPatch(cfg.ContentFilter, patch)
-		if err != nil {
-			return err
-		}
-		cfg.ContentFilter = normalized
-		updated = normalized
-		return nil
-	}); err != nil {
-		return err
-	}
-	if s.contentFilterChanged != nil {
-		s.contentFilterChanged(updated)
-	}
-	return nil
+	return s.mutateContentFilter(func(cur conf.ContentFilter) (conf.ContentFilter, error) {
+		return applyContentFilterPatch(cur, patch)
+	})
 }
 
-// UpdateContentFilter 覆盖全站词表段。
-//
-// 保存前先在用例层把词条整理干净（去空白、去重、校验档位与类目）：词表是唯一写入口，
-// 让坏数据写进库里只会把问题推迟到过滤引擎构建时 —— 那时就会变成启动失败。
-// 写库并刷新缓存后立刻回调，让过滤器按新词表重建（原子切换，不阻塞在跑的请求）。
+// UpdateContentFilter 覆盖全站词表段并重建过滤引擎。
 func (s *Service) UpdateContentFilter(contentFilter conf.ContentFilter) error {
-	if s.runtime == nil {
-		return apperr.New(apperr.CodeSiteConfigMissing)
-	}
-	var updated conf.ContentFilter
-	if err := s.runtime.Mutate([]config.SectionName{config.SectionContentFilter}, func(cfg *config.RuntimeConfig) error {
-		normalized, err := normalizeContentFilter(contentFilter)
-		if err != nil {
-			return err
-		}
-		cfg.ContentFilter = normalized
-		updated = normalized
-		return nil
-	}); err != nil {
-		return err
-	}
-	if s.contentFilterChanged != nil {
-		s.contentFilterChanged(updated)
-	}
-	return nil
+	return s.mutateContentFilter(func(conf.ContentFilter) (conf.ContentFilter, error) {
+		return normalizeContentFilter(contentFilter)
+	})
 }
 
 // normalizeContentFilter 整理并校验词表段。
@@ -857,16 +812,9 @@ func normalizeRetainDays(days int) int {
 	return days
 }
 
-// UpdateDeco 覆盖装饰配置。
-//
-// 写入前先 Normalize：越界钳到边界、缺省补默认值、非法值回落，**不报错**。
-// 钳位放在用例层而不是 HTTP 层，是为了让"从哪条路径写进来"都受同一道防线
-// 保护 —— 将来若多了导入配置的入口，也不会绕过它。
+// UpdateDeco 覆盖装饰配置（写入前先 Normalize 钳位/补默认，不报错）。
 func (s *Service) UpdateDeco(deco conf.Deco) error {
-	if s.runtime == nil {
-		return apperr.New(apperr.CodeSiteConfigMissing)
-	}
-	return s.runtime.Mutate([]config.SectionName{config.SectionDeco}, func(cfg *config.RuntimeConfig) error {
+	return s.mutateSection(config.SectionDeco, func(cfg *config.RuntimeConfig) error {
 		cfg.Deco = deco.Normalize()
 		return nil
 	})

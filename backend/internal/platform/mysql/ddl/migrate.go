@@ -86,11 +86,136 @@ var columnAdditions = []ColumnAddition{
 	},
 }
 
+// IndexAddition 是一条「补二级索引」登记（仅加法，不改动/删除既有列或索引）。
+type IndexAddition struct {
+	// Table 表名（不带反引号）。
+	Table string
+	// Index 索引名（不带反引号）。
+	Index string
+	// Columns 索引列表达式，与 schema.sql 中 KEY `<Index>` (<Columns>) 逐字一致。
+	Columns string
+}
+
+// indexAdditions 是补二级索引的唯一权威清单，由 -db（ddl.Apply）幂等补齐。
+var indexAdditions = []IndexAddition{
+	{
+		Table:   "article_models",
+		Index:   "idx_article_public_created",
+		Columns: "`publish_status`,`visibility_status`,`deleted_at`,`created_at` DESC,`id` DESC",
+	},
+	{
+		Table:   "article_models",
+		Index:   "idx_article_author_created",
+		Columns: "`author_id`,`deleted_at`,`created_at` DESC,`id` DESC",
+	},
+	{
+		Table:   "article_models",
+		Index:   "idx_article_author_views",
+		Columns: "`author_id`,`deleted_at`,`view_count` DESC,`id` DESC",
+	},
+	{
+		Table:   "article_models",
+		Index:   "idx_article_status_updated",
+		Columns: "`publish_status`,`deleted_at`,`updated_at`",
+	},
+	{
+		Table:   "outbox_event_models",
+		Index:   "idx_outbox_status_available_id",
+		Columns: "`status`,`available_at`,`id`",
+	},
+	{
+		Table:   "outbox_event_models",
+		Index:   "idx_outbox_status_updated_id",
+		Columns: "`status`,`updated_at`,`id`",
+	},
+	{
+		Table:   "comment_models",
+		Index:   "idx_comment_article_root_del_status_created",
+		Columns: "`article_id`,`root_id`,`deleted_at`,`status`,`created_at`,`id`",
+	},
+	{
+		Table:   "article_ai_score_record_models",
+		Index:   "idx_ai_score_article_created",
+		Columns: "`article_id`,`created_at` DESC,`id` DESC",
+	},
+	{
+		Table:   "article_review_task_models",
+		Index:   "idx_review_task_status_del_created",
+		Columns: "`status`,`deleted_at`,`created_at`,`id`",
+	},
+	{
+		Table:   "article_review_task_models",
+		Index:   "idx_review_task_article_status_del",
+		Columns: "`article_id`,`status`,`deleted_at`",
+	},
+	{
+		Table:   "article_message_models",
+		Index:   "idx_msg_receiver_read_ts",
+		Columns: "`receiver_id`,`is_read`,`deleted_at`,`created_at` DESC,`id` DESC",
+	},
+	{
+		Table:   "user_article_favor_models",
+		Index:   "idx_favor_folder_del_created",
+		Columns: "`favor_id`,`deleted_at`,`created_at` DESC,`id` DESC",
+	},
+	{
+		Table:   "user_article_view_history_models",
+		Index:   "idx_history_user_del_updated",
+		Columns: "`user_id`,`deleted_at`,`updated_at` DESC,`id` DESC",
+	},
+	{
+		Table:   "user_global_notif_models",
+		Index:   "idx_user_global_notif_user",
+		Columns: "`user_id`,`msg_id`",
+	},
+	{
+		Table:   "image_models",
+		Index:   "idx_image_status_del_created",
+		Columns: "`status`,`deleted_at`,`created_at` DESC",
+	},
+	{
+		Table:   "image_models",
+		Index:   "idx_image_models_url",
+		Columns: "`url`(255)",
+	},
+}
+
 // Additions 返回补列清单的副本（供测试与文档断言，不允许调用方改内部状态）。
 func Additions() []ColumnAddition {
 	out := make([]ColumnAddition, len(columnAdditions))
 	copy(out, columnAdditions)
 	return out
+}
+
+// IndexAdditions 返回补二级索引清单的副本（供测试与文档断言）。
+func IndexAdditions() []IndexAddition {
+	out := make([]IndexAddition, len(indexAdditions))
+	copy(out, indexAdditions)
+	return out
+}
+
+// ApplyIndexAdditions 逐条补齐缺失的二级索引，已存在则跳过（幂等，只做加法）。
+func ApplyIndexAdditions(db *gorm.DB) error {
+	if db == nil {
+		return fmt.Errorf("补索引失败: 数据库未初始化")
+	}
+	for _, add := range indexAdditions {
+		if strings.TrimSpace(add.Table) == "" || strings.TrimSpace(add.Index) == "" || strings.TrimSpace(add.Columns) == "" {
+			return fmt.Errorf("补索引登记不完整: table=%q index=%q columns=%q", add.Table, add.Index, add.Columns)
+		}
+		hasIndex, err := indexExists(db, add.Table, add.Index)
+		if err != nil {
+			return fmt.Errorf("检查索引 %s.%s 是否存在失败: %w", add.Table, add.Index, err)
+		}
+		if hasIndex {
+			continue
+		}
+		stmt := fmt.Sprintf("ALTER TABLE `%s` ADD KEY `%s` (%s)", add.Table, add.Index, add.Columns)
+		if err := db.Exec(stmt).Error; err != nil {
+			return fmt.Errorf("补二级索引 %s.%s 失败: %w\n语句: %s", add.Table, add.Index, err, stmt)
+		}
+	}
+	return nil
 }
 
 // ApplyColumnAdditions 逐条补齐缺失的列与唯一索引，已存在则跳过。

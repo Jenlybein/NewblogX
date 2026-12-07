@@ -186,15 +186,6 @@ func TestValidateOwnerAndTitleRules(t *testing.T) {
 	})
 }
 
-func mustBuild(t *testing.T, nodes []*outline.Node) []outline.TreeNode {
-	t.Helper()
-	tree, err := outline.Build(nodes)
-	if err != nil {
-		t.Fatalf("构造树失败: %v", err)
-	}
-	return tree
-}
-
 func equal(a, b []string) bool {
 	if len(a) != len(b) {
 		return false

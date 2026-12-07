@@ -16,38 +16,9 @@ import RelationCard from "~/components/social/RelationCard.vue";
  */
 
 /** naive-ui 的 `NDropdown` 换成能观察 options 的替身（工厂必须自包含：vi.mock 会被提升）。 */
-vi.mock("naive-ui", async () => {
-  const { defineComponent, h } = await import("vue");
-
-  const DropdownStub = defineComponent({
-    name: "NDropdown",
-    props: { options: { type: Array, default: () => [] } },
-    emits: ["select"],
-    setup(props, { slots, emit }) {
-      return () =>
-        h("div", { class: "dropdown-stub" }, [
-          slots.default?.(),
-          h(
-            "div",
-            { class: "dropdown-stub__options" },
-            (props.options as Array<{ key: string; label: string }>).map((option) =>
-              h(
-                "button",
-                {
-                  class: "dropdown-stub__option",
-                  "data-key": option.key,
-                  onClick: () => emit("select", option.key),
-                },
-                option.label,
-              ),
-            ),
-          ),
-        ]);
-    },
-  });
-
-  return { NDropdown: DropdownStub };
-});
+vi.mock("naive-ui", async () =>
+  (await import("../helpers/naiveStubs")).createNaiveStubs({ dropdownRenderOptions: true }),
+);
 
 function mountCard(props: Record<string, unknown>) {
   return mount(RelationCard, {

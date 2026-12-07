@@ -1,0 +1,2 @@
+go test fuzz v1
+string("- 第一项\n\n  $$\n  x^2\n  $$\n\n- 第二项\n")

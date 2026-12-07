@@ -20,6 +20,8 @@ import (
 	"context"
 	"net/url"
 	"strings"
+
+	"myblogx/internal/kernel/ctype"
 )
 
 // Purpose 是样式槽位。四档对应四个可独立配置的七牛样式名。
@@ -119,12 +121,45 @@ type Item struct {
 // 失败策略：判定接口出错时**按不可展示处理**（fail closed），并返回错误让调用方
 // 决定是否记日志。宁可让图上不了，也不能让未过审的图漏出去。
 func (r *Resolver) Resolve(ctx context.Context, viewer Viewer, items []Item) ([]string, error) {
+	res, err := r.resolve(ctx, viewer, items, false)
+	return res.URLs, err
+}
+
+// ImageMeta 是单张图片在一次批量查询中同时取回的展示元数据（可见性 + 图库 ID）。
+type ImageMeta struct {
+	ID      ctype.ID
+	Visible bool
+}
+
+// MetaPolicy 是 Policy 的可选扩展：在同一次 WHERE url IN ? 查库中同时带回图片 ID，
+// 让文章详情等需要同时派生展示地址与回显图片 ID 的读面把多次查库合并为 1 次。
+type MetaPolicy interface {
+	MetaByURL(ctx context.Context, urls []string) (map[string]ImageMeta, error)
+}
+
+// ResolveResult 是 ResolveWithMeta 的返回结果。
+type ResolveResult struct {
+	// URLs 与输入 items 等长，空串表示不可展示。
+	URLs []string
+	// IDs 记录本次查询命中的本站图库 ID（key 为去首尾空白后的原 URL）。
+	IDs map[string]ctype.ID
+	// Queried 记录本次已在图库表中批量查询过的 URL（查过但不在 IDs 里即明确非图库记录）。
+	Queried map[string]bool
+}
+
+// ResolveWithMeta 批量派生展示地址，并在底层策略支持 MetaPolicy 时顺带返回同批查询到的图库 ID。
+func (r *Resolver) ResolveWithMeta(ctx context.Context, viewer Viewer, items []Item) (ResolveResult, error) {
+	return r.resolve(ctx, viewer, items, true)
+}
+
+func (r *Resolver) resolve(ctx context.Context, viewer Viewer, items []Item, withMeta bool) (ResolveResult, error) {
 	out := make([]string, len(items))
 	for i, item := range items {
 		out[i] = strings.TrimSpace(item.URL)
 	}
+	res := ResolveResult{URLs: out}
 	if r == nil || len(items) == 0 {
-		return out, nil
+		return res, nil
 	}
 	cfg := r.config()
 
@@ -142,7 +177,7 @@ func (r *Resolver) Resolve(ctx context.Context, viewer Viewer, items []Item) ([]
 		keys[i] = key
 	}
 
-	// 一次查库判定可见性。
+	// 一次查库判定可见性（必要时顺带返回图库 ID）。
 	visible := map[string]bool{}
 	gate := r.policy != nil && cfg.GateEnabled && !viewer.IsAdmin
 	if gate {
@@ -153,19 +188,41 @@ func (r *Resolver) Resolve(ctx context.Context, viewer Viewer, items []Item) ([]
 			}
 		}
 		if len(urls) > 0 {
-			got, err := r.policy.Visible(ctx, urls)
-			if err != nil {
-				// fail closed：本站图片一律不展示，但**外链原样保留** ——
-				// 判定接口挂了不该顺手把人家贴的第三方图片也弄没。
-				out = make([]string, len(items))
-				for i := range items {
-					if items[i].URL != "" && keys[i] == "" {
-						out[i] = strings.TrimSpace(items[i].URL)
+			if withMeta {
+				if mp, ok := r.policy.(MetaPolicy); ok {
+					meta, err := mp.MetaByURL(ctx, urls)
+					if err != nil {
+						res.URLs = failClosedURLs(items, keys)
+						return res, err
 					}
+					visible = make(map[string]bool, len(meta))
+					res.IDs = make(map[string]ctype.ID, len(meta))
+					res.Queried = make(map[string]bool, len(urls))
+					for _, u := range urls {
+						res.Queried[u] = true
+					}
+					for u, m := range meta {
+						visible[u] = m.Visible
+						if !m.ID.IsZero() {
+							res.IDs[u] = m.ID
+						}
+					}
+				} else {
+					got, err := r.policy.Visible(ctx, urls)
+					if err != nil {
+						res.URLs = failClosedURLs(items, keys)
+						return res, err
+					}
+					visible = got
 				}
-				return out, err
+			} else {
+				got, err := r.policy.Visible(ctx, urls)
+				if err != nil {
+					res.URLs = failClosedURLs(items, keys)
+					return res, err
+				}
+				visible = got
 			}
-			visible = got
 		}
 	}
 
@@ -180,7 +237,27 @@ func (r *Resolver) Resolve(ctx context.Context, viewer Viewer, items []Item) ([]
 		}
 		out[i] = r.build(cfg, keys[i], items[i].Purpose)
 	}
-	return out, nil
+	res.URLs = out
+	return res, nil
+}
+
+func failClosedURLs(items []Item, keys []string) []string {
+	out := make([]string, len(items))
+	for i := range items {
+		if items[i].URL != "" && keys[i] == "" {
+			out[i] = strings.TrimSpace(items[i].URL)
+		}
+	}
+	return out
+}
+
+// MustResolveWithMeta 是 ResolveWithMeta 的容错版本：出错时展示地址按 fail-closed 全置空。
+func MustResolveWithMeta(ctx context.Context, r *Resolver, viewer Viewer, items []Item) ResolveResult {
+	res, err := r.ResolveWithMeta(ctx, viewer, items)
+	if err != nil {
+		return ResolveResult{URLs: make([]string, len(items))}
+	}
+	return res
 }
 
 // MustResolve 是 Resolve 的"调用点不关心错误"版本：出错时按**全部不可展示**处理。

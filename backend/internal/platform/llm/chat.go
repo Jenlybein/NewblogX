@@ -426,16 +426,3 @@ func (c *Client) Chat(ctx context.Context, msgList []Message) (string, error) {
 	}
 	return Chat(ctx, SharedFactory(), c.spec, msgList)
 }
-
-// ChatStream 发送流式对话，返回内容通道与错误通道。
-func (c *Client) ChatStream(ctx context.Context, msgList []Message) (chan string, chan error) {
-	if !c.enable {
-		contentChan := make(chan string)
-		errChan := make(chan error, 1)
-		errChan <- apperr.New(apperr.CodeAIServiceOff)
-		close(contentChan)
-		close(errChan)
-		return contentChan, errChan
-	}
-	return ChatStream(ctx, SharedFactory(), c.spec, msgList)
-}

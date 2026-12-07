@@ -35,10 +35,6 @@ import (
 // mathBlockSpan 是一个公式块最多跨多少行：超了就当成「漏了闭合分隔符」，按原文留着。
 const mathBlockSpan = 60
 
-// mathContainerPrefixRe 匹配行首的容器前缀：可重复的引用标记 + 缩进（与前端
-// normalizeMathBlocks 的 CONTAINER_PREFIX 同口径）。
-var mathContainerPrefixRe = regexp.MustCompile(`^(?:[ \t]*>[ \t]*)*[ \t]*`)
-
 // mathListMarkerRe 匹配「整行前缀就是一个列表记号」的情况：`- ` / `1. ` / `*  `。
 //
 // 命中时续行要换成等宽的**空格**：`- $$` 的下一行该是 `  x^2` 而不是 `- x^2`。
@@ -50,18 +46,48 @@ var mathListMarkerRe = regexp.MustCompile(`^([ \t]*)(?:[-*+]|\d{1,9}[.)])([ \t]+
 // 所以这里同样搬走，否则它又会走「MathBlock → 裸文本」那条丢缩进的老路。
 var mathOpenerOnMarkerRe = regexp.MustCompile(`^(?:[-*+]|\d{1,9}[.)])[ \t]+\$\$$`)
 
-// mathFenceRe 匹配围栏代码块的起止行（``` 或 ~~~，允许带语言标记）。
-var mathFenceRe = regexp.MustCompile("^(`{3,}|~{3,})")
-
 // mathBlock 是一块被搬走的公式：占位符 + 公式内容行（已去掉容器前缀）。
 type mathBlock struct {
 	token string
 	lines []string
 }
 
+// mathContainerPrefixLen 返回行首容器前缀字节长度（等价于 `^(?:[ \t]*>[ \t]*)*[ \t]*`）。
+func mathContainerPrefixLen(line string) int {
+	i := 0
+	for i < len(line) {
+		switch line[i] {
+		case ' ', '\t', '>':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+// leadingFenceMarker 解析行首围栏代码块标记（等价于对 TrimLeft(line, " \t") 跑 `^(`{3,}|~{3,})`）。
+func leadingFenceMarker(line string) (byte, bool) {
+	i := 0
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	if i+2 >= len(line) {
+		return 0, false
+	}
+	ch := line[i]
+	if ch != '`' && ch != '~' {
+		return 0, false
+	}
+	if line[i+1] == ch && line[i+2] == ch {
+		return ch, true
+	}
+	return 0, false
+}
+
 func stripMathContainerPrefix(line string) string {
-	if prefix := mathContainerPrefixRe.FindString(line); prefix != "" {
-		return line[len(prefix):]
+	if n := mathContainerPrefixLen(line); n > 0 {
+		return line[n:]
 	}
 	return line
 }
@@ -79,21 +105,25 @@ func isBlankLines(lines []string) bool {
 //
 // 围栏代码块里的 `$$` 一律当代码，不动。
 func maskMathBlocks(source string) (string, []mathBlock) {
+	if !strings.Contains(source, "$$") {
+		return source, nil
+	}
+
 	lines := strings.Split(source, "\n")
 	out := make([]string, 0, len(lines))
 	blocks := make([]mathBlock, 0, 2)
 	changed := false
 
 	inFence := false
-	fence := ""
+	var fenceChar byte
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
 
-		if m := mathFenceRe.FindStringSubmatch(strings.TrimLeft(line, " \t")); m != nil {
+		if ch, ok := leadingFenceMarker(line); ok {
 			if !inFence {
-				inFence, fence = true, m[1]
-			} else if strings.HasPrefix(m[1], fence[:1]) {
-				inFence, fence = false, ""
+				inFence, fenceChar = true, ch
+			} else if ch == fenceChar {
+				inFence, fenceChar = false, 0
 			}
 			out = append(out, line)
 			continue
@@ -105,14 +135,15 @@ func maskMathBlocks(source string) (string, []mathBlock) {
 
 		// 两种开行写法：独占一行的 `$$`，以及紧跟在列表记号后面的 `- $$`。
 		// 行尾空白先去掉，占位符要独占「分隔符之前」的那段前缀。
-		prefix := mathContainerPrefixRe.FindString(line)
-		rest := strings.TrimRight(line[len(prefix):], " \t")
+		prefixLen := mathContainerPrefixLen(line)
+		prefix := line[:prefixLen]
+		rest := strings.TrimRight(line[prefixLen:], " \t")
 
 		var head string
 		switch {
 		case rest == "$$":
 			head = prefix
-		case mathOpenerOnMarkerRe.MatchString(rest):
+		case strings.HasSuffix(rest, "$$") && mathOpenerOnMarkerRe.MatchString(rest):
 			head = prefix + strings.TrimSuffix(rest, "$$")
 		default:
 			out = append(out, line)
@@ -166,11 +197,51 @@ func restoreMathBlocks(rendered string, blocks []mathBlock) string {
 		return rendered
 	}
 
+	// 单遍定位全部按顺序出现的占位符，用 strings.Builder 一次性拼装，避免 O(B*N) 反复拷贝。
+	var b strings.Builder
+	b.Grow(len(rendered) + len(blocks)*64)
+	cursor := 0
+	var missing []mathBlock
+
+	for idx, block := range blocks {
+		rel := strings.Index(rendered[cursor:], block.token)
+		if rel < 0 {
+			// 若极端情况下顺序被打乱（占位符出现在 cursor 之前），回落逐块扫描保持完全等价。
+			if strings.Contains(rendered[:cursor], block.token) {
+				b.WriteString(rendered[cursor:])
+				return restoreMathBlocksFallback(b.String(), blocks[idx:])
+			}
+			missing = append(missing, block)
+			continue
+		}
+		pos := cursor + rel
+		b.WriteString(rendered[cursor:pos])
+
+		lineStart := strings.LastIndexByte(rendered[:pos], '\n') + 1
+		prefix := continuationPrefix(rendered[lineStart:pos])
+		writeMathBlockText(&b, prefix, block.lines)
+		cursor = pos + len(block.token)
+	}
+	b.WriteString(rendered[cursor:])
+
+	for _, block := range missing {
+		// 占位符没出现在渲染结果里（理论上不会：它是一个普通段落）。
+		// 宁可把公式补在末尾，也不能静默丢掉作者写的内容。
+		cur := b.String()
+		if !strings.HasSuffix(cur, "\n") && cur != "" {
+			b.WriteByte('\n')
+		}
+		b.WriteByte('\n')
+		writeMathBlockText(&b, "", block.lines)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func restoreMathBlocksFallback(rendered string, blocks []mathBlock) string {
 	for _, block := range blocks {
 		index := strings.Index(rendered, block.token)
 		if index < 0 {
-			// 占位符没出现在渲染结果里（理论上不会：它是一个普通段落）。
-			// 宁可把公式补在末尾，也不能静默丢掉作者写的内容。
 			if !strings.HasSuffix(rendered, "\n") && rendered != "" {
 				rendered += "\n"
 			}
@@ -193,20 +264,25 @@ func continuationPrefix(prefix string) string {
 	return prefix
 }
 
-// buildMathBlockText 用给定前缀拼回一个标准的多行公式块（闭合分隔符独占一行）。
-func buildMathBlockText(prefix string, body []string) string {
-	var b strings.Builder
+// writeMathBlockText 将标准多行公式块直接写入 builder。
+func writeMathBlockText(b *strings.Builder, prefix string, body []string) {
 	b.WriteString("$$\n")
 	for _, line := range body {
 		if strings.TrimSpace(line) == "" {
-			b.WriteString("\n")
+			b.WriteByte('\n')
 			continue
 		}
 		b.WriteString(prefix)
 		b.WriteString(line)
-		b.WriteString("\n")
+		b.WriteByte('\n')
 	}
 	b.WriteString(prefix)
 	b.WriteString("$$")
+}
+
+// buildMathBlockText 用给定前缀拼回一个标准的多行公式块（闭合分隔符独占一行）。
+func buildMathBlockText(prefix string, body []string) string {
+	var b strings.Builder
+	writeMathBlockText(&b, prefix, body)
 	return b.String()
 }

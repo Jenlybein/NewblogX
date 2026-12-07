@@ -34,6 +34,26 @@ func (r *CategoryRepo) Find(ctx context.Context, id domain.CategoryID) (*taxonom
 	return taxonomy.RestoreCategory(domain.CategoryID(m.ID), domain.UserID(m.UserID), m.Title), nil
 }
 
+// FindMany 批量读取分类；缺失的 ID 直接跳过。
+func (r *CategoryRepo) FindMany(ctx context.Context, ids []domain.CategoryID) ([]*taxonomy.Category, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	raw := make([]ctype.ID, 0, len(ids))
+	for _, id := range ids {
+		raw = append(raw, ctype.ID(id))
+	}
+	var rows []categoryRow
+	if err := r.db.WithContext(ctx).Where("id IN ?", raw).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]*taxonomy.Category, 0, len(rows))
+	for _, m := range rows {
+		out = append(out, taxonomy.RestoreCategory(domain.CategoryID(m.ID), domain.UserID(m.UserID), m.Title))
+	}
+	return out, nil
+}
+
 // ListByUser 列出某用户的分类。
 //
 // 一次查询带回列表页需要的读模型字段：文章数、所属用户昵称/头像。

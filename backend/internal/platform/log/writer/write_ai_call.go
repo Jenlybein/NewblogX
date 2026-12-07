@@ -1,6 +1,7 @@
 package writer
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -24,9 +25,6 @@ import (
 // 但真正的对齐保障是 pipeline_integration_test.go 的 DESCRIBE 逐列比对。
 type AICallEvent struct {
 	baseEvent
-	// ai_call_logs 刻意不建 ip 列（AICallLogInput 也不采集 IP）；遮蔽内嵌 baseEvent.IP，
-	// 防止非空 IP 序列化后被 ClickHouse JSONEachRow 静默丢弃。
-	IP               string `json:"-"`
 	Scene            string `json:"scene"`
 	Vendor           string `json:"vendor"`
 	Model            string `json:"model"`
@@ -40,6 +38,15 @@ type AICallEvent struct {
 	ReasoningTokens  uint32 `json:"reasoning_tokens"`
 	UsageAvailable   uint8  `json:"usage_available"`
 	LatencyMS        uint32 `json:"latency_ms"`
+}
+
+// MarshalJSON 保证 ai_call_logs 不会输出 ip 键：该表刻意不建 ip 列，
+// 外层 json:"-" 在 encoding/json 中无法遮蔽内嵌 baseEvent.IP。
+func (e AICallEvent) MarshalJSON() ([]byte, error) {
+	type aiCallEventAlias AICallEvent
+	copied := aiCallEventAlias(e)
+	copied.baseEvent.IP = ""
+	return json.Marshal(copied)
 }
 
 // AICallLogInput 是业务侧的入参。

@@ -166,13 +166,32 @@ fi
 if [ "${#CH_PKGS[@]}" -eq 1 ]; then
   CH_CTR="blogx-ci-ch-$$"
   CONTAINERS+=("$CH_CTR")
+  # ClickHouse 25.3 在 default 无密码时会写 default-user.xml 把网络访问锁死在容器内 localhost，
+  # 导致宿主机 127.0.0.1 端口转发进容器 bridge 后被拒；挂载按字典序排在末尾的 users.d XML
+  # 放开容器端口（宿主机仍仅绑定 127.0.0.1），与 testcontainers 无密码 default 行为一致。
+  CH_NET_XML="$TMP_DIR/zz-ci-allow-default.xml"
+  cat >"$CH_NET_XML" <<'XML'
+<clickhouse>
+  <users>
+    <default>
+      <password></password>
+      <networks replace="replace">
+        <ip>::/0</ip>
+      </networks>
+    </default>
+  </users>
+</clickhouse>
+XML
+  chmod 644 "$CH_NET_XML"
   (
     docker run -d --name "$CH_CTR" \
       -p 127.0.0.1:8123:8123 \
       -p 127.0.0.1:9000:9000 \
       -e CLICKHOUSE_USER=default \
       -e CLICKHOUSE_PASSWORD= \
+      -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
       -e CLICKHOUSE_DB=blogx_logs \
+      -v "$CH_NET_XML:/etc/clickhouse-server/users.d/zz-ci-allow-default.xml:ro" \
       -v "$REPO_ROOT/deploy/docker/clickhouse/init/01-logs.sql:/docker-entrypoint-initdb.d/01-logs.sql:ro" \
       clickhouse/clickhouse-server:25.3
   ) >"$TMP_DIR/ch.launch.log" 2>&1 &

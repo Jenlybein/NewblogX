@@ -366,27 +366,27 @@ if [ "$TARGET" = "all" ] || [ "$TARGET" = "backend" ]; then
     node "$ROOT/scripts/gates/run.mjs" --group contract
 fi
 
-run_frontend_app() {
-  local app="$1"
-  (
-    cd "$ROOT/$app"
-    # .nuxt 是生成产物，typecheck / lint 都依赖它先存在
-    run_prepare "$app: nuxt prepare" corepack pnpm exec nuxt prepare
-    # 模板里的自定义组件能不能解析到（见 #200 教训）
-    run "$app: 组件解析"       corepack pnpm check:components
-    # 设计 token 漂移门禁（baseline = 0）
-    run "$app: token 漂移"     corepack pnpm check:tokens
-    run "$app: lint"         corepack pnpm lint
-    run "$app: typecheck"    corepack pnpm typecheck
-    # 只跑一遍 test:coverage（vitest run --coverage 是 vitest run 的严格超集），
-    # 消除原先先跑 `pnpm test` 再跑 `pnpm test:coverage` 的重复执行（本地省 ~75-90s），
-    # 与 CI frontend-test job 保持完全一致口径。
-    run "$app: test + coverage 门槛" corepack pnpm test:coverage
-    exit "$FAILED"
-  )
-}
-
 if [ "$TARGET" = "all" ] || [ "$TARGET" = "frontend" ]; then
+  run_frontend_app() {
+    local app="$1"
+    (
+      cd "$ROOT/$app"
+      # .nuxt 是生成产物，typecheck / lint 都依赖它先存在
+      run_prepare "$app: nuxt prepare" corepack pnpm exec nuxt prepare
+      # 模板里的自定义组件能不能解析到（见 #200 教训）
+      run "$app: 组件解析"       corepack pnpm check:components
+      # 设计 token 漂移门禁（baseline = 0）
+      run "$app: token 漂移"     corepack pnpm check:tokens
+      run "$app: lint"         corepack pnpm lint
+      run "$app: typecheck"    corepack pnpm typecheck
+      # 只跑一遍 test:coverage（vitest run --coverage 是 vitest run 的严格超集），
+      # 消除原先先跑 `pnpm test` 再跑 `pnpm test:coverage` 的重复执行（本地省 ~75-90s），
+      # 与 CI frontend-test job 保持完全一致口径。
+      run "$app: test + coverage 门槛" corepack pnpm test:coverage
+      exit "$FAILED"
+    )
+  }
+
   # 仓库级判据（两端 tokens.css / 同源副本），与 CI frontend-lint 共用 runner。
   run "仓库级门禁（两端 token / 同源副本）" \
     node "$ROOT/scripts/gates/run.mjs" --group frontend

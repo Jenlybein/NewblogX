@@ -328,7 +328,7 @@ blogx/                              ← 仓库根（无 workspace / 无 turbo）
 │   └── Makefile                    #   make openapi / make test / make build
 ├── frontend/                       # Nuxt 读者站（原 apps/web）
 │   ├── server/routes/api/[...path].ts   # 唯一代理入口（→ $API_BASE_URL）
-│   ├── app/types/openapi.d.ts           # ★ 生成，禁止手改
+│   ├── app/types/openapi.d.ts           # ★ 构建期派生（.gitignore，不入库），禁止手改
 │   └── package.json                # 自洽，不引用 sibling 包
 ├── frontend_admin/                 # Nuxt 管理后台（原 apps/admin）
 │   ├── server/routes/api/[...path].ts
@@ -621,7 +621,7 @@ cd frontend_admin && pnpm openapi:types
 | D2 | **规则自检不可绕过**：每条规则必须能在人造违规上报错；新规则上线当天全绿 = 规则失效 | `rules_test.go` |
 | D3 | **门禁不许撒谎**：`run()` 失败须 `return 1`，每个子 shell 末尾须 `exit "$FAILED"`；跳过的步骤必须打印警告 | 人工 |
 | D4 | **验证口径必须与门禁一致**：`go vet ./...` 不编译 `//go:build integration` 文件，`go build` 不编译 `_test.go`；收集全量错误用 `go test -tags integration -run='^$' -gcflags=-e ./...` | 人工 |
-| D5 | **契约双闸门**：`make openapi` 后 `swagger.json` 无差异**且**两端 `openapi.d.ts` 是从它重新生成的；判据用"重新生成到临时文件再 diff" | CI job 4 + 7 |
+| D5 | **契约双闸门**：`make openapi` 后 `swagger.json` 逐字一致（唯一入库契约）**且**两端 `openapi.d.ts` 未入库/已忽略、可由 `openapi-typescript` 临时重生成且 paths/schemas 完整覆盖 `swagger.json` 与基线（`scripts/check-contract-types.mjs`）+ 两端 `typecheck` 通过 | CI job 4 + 7 |
 | D6 | **测试不许假 Safe**：契约测试跑真 MySQL（testcontainers），SQLite 不冒充 MySQL | 人工 |
 | D7 | **golden 口径**：写死种子、逐字节比对、不做归一化；只做 5 个只读模块（comment/search/site/notification/analytics） | 人工 |
 | D8 | **覆盖率门槛**：后端 `domain ≥90%` / `app ≥85%` / `platform/log ≥90%`、adapter 每方法至少 1 条、**整体不设**；前端读者站 60/50/66/60、admin 只卡 `app/utils/**` 的 95/90/95/95；`passWithNoTests` 必须是 `false` | CI |

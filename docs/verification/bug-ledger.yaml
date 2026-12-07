@@ -3452,7 +3452,7 @@ bugs:
     non_property_reason: "静态架构守卫失效风险，由 `backend/tools/archcheck/rules_test.go`（`TestAllRulesHaveSelfCheck`）人造违规自检守卫。"
     test_ref:
       - "backend/tools/archcheck/rules_test.go#TestAllRulesHaveSelfCheck"
-      - "scripts/verify-gates.sh#L292-L295"
+      - "scripts/verify-gates.sh#L281-L284"
     status: bound
   - id: BUG-252
     batch: T11
@@ -3467,7 +3467,7 @@ bugs:
     non_property_reason: "CI 流水线配置与基线单一来源约束，由 `scripts/gates/` 与 `verify-gates.sh` §2/§3 守卫。"
     test_ref:
       - "backend/tools/archcheck/rules_test.go#TestProductionOnlySkipsTests"
-      - "scripts/verify-gates.sh#L270-L289"
+      - "scripts/verify-gates.sh#L259-L279"
       - "scripts/deploy-config/infra-regressions.test.mjs#BUG-252 archcheck 基线单一来源且 gates.json 执行含测试文件的两遍扫描"
     status: bound
   - id: BUG-253
@@ -3522,7 +3522,7 @@ bugs:
     classification: gate_canary
     non_property_reason: "测试运行器配置门禁防空转，由 `verify-gates.sh` §11 演练守卫。"
     test_ref:
-      - "scripts/verify-gates.sh#L539-L577"
+      - "scripts/verify-gates.sh#L594-L633"
       - "scripts/deploy-config/infra-regressions.test.mjs#BUG-256 双端 vitest 显式关闭 passWithNoTests 且配置覆盖率门槛"
     status: bound
   - id: BUG-257
@@ -3566,7 +3566,7 @@ bugs:
     classification: gate_canary
     non_property_reason: "门禁自检自身注入方法与 CI 触发路径配置，由 `verify-gates.sh` §11（抬阈值到 100）与 `ci.yml` paths 触发守卫。"
     test_ref:
-      - "scripts/verify-gates.sh#L554-L576"
+      - "scripts/verify-gates.sh#L609-L631"
       - "scripts/ci/workflow.test.mjs#gates-canary 仅在命中门禁改动或 [canary] 时才安装 Go/Node/pnpm，避免常规 PR 空转"
       - "scripts/deploy-config/infra-regressions.test.mjs#BUG-259 gates-canary 按路径改动自动触发且 §11 临时抬阈值到 100"
     status: bound
@@ -3592,7 +3592,7 @@ bugs:
     classification: gate_canary
     non_property_reason: "门禁脚本自身正则缺陷（旧脚本后于 `2aec6836` 退役为生成器 `--check`），由 §14 负向演练守卫。"
     test_ref:
-      - "scripts/verify-gates.sh#L674-L711"
+      - "scripts/verify-gates.sh#L729-L767"
       - "frontend/test/design/gate-wiring.test.ts#生成式装饰参数校验按 #287 AC4 不进清单，由 check.sh、CI 与自检直接执行（#286 / #287）"
     status: bound
   - id: BUG-262
@@ -3655,7 +3655,7 @@ bugs:
     test_ref:
       - "scripts/test-contract-freshness.mjs#L78-L132"
       - "scripts/test-contract-freshness.mjs#工具版本单一来源：写歪安装 ref → 判红，恢复 → 判绿"
-      - "scripts/verify-gates.sh#L324-L430"
+      - "scripts/verify-gates.sh#L313-L419"
     status: bound
   - id: BUG-266
     batch: T11
@@ -3684,7 +3684,7 @@ bugs:
     test_ref:
       - "scripts/test-contract-freshness.mjs#L105-L109"
       - "backend/tools/archcheck/rules_id_test.go#TestR12_ID字段必须用ctype"
-      - "scripts/verify-gates.sh#L674-L711"
+      - "scripts/verify-gates.sh#L729-L767"
       - "scripts/deploy-config/infra-regressions.test.mjs#BUG-267 contract-structures minimumEntries 为正且不超过当前 swagger 规模"
     status: bound
   - id: BUG-268
@@ -3699,7 +3699,7 @@ bugs:
     test_ref:
       - "backend/internal/testkit/schema/table_names_test.go#TestTableNamesAgreeWithSchemaSQL"
       - "frontend/test/gates/design-tokens.test.ts#不把 CSS ID 选择器与页面锚点当成颜色（避免误红）"
-      - "scripts/verify-gates.sh#L607-L671"
+      - "scripts/verify-gates.sh#L662-L727"
       - "scripts/deploy-config/infra-regressions.test.mjs#BUG-268 schema.sql 每条 CREATE TABLE 间保留空行分隔"
     status: bound
   - id: BUG-269
@@ -3724,7 +3724,7 @@ bugs:
     classification: gate_canary
     non_property_reason: "门禁失败标题字符串与 canary 断言一致性，由 `verify-gates.sh` §13 守卫。"
     test_ref:
-      - "scripts/verify-gates.sh#L607-L671"
+      - "scripts/verify-gates.sh#L662-L727"
       - "frontend/test/design/gate-wiring.test.ts#两端同源副本门禁接进了 check.sh、verify-gates.sh 与 CI（票 200；票 225 扩到裁剪窗）"
     status: bound
   - id: BUG-271

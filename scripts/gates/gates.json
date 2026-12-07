@@ -93,11 +93,11 @@
     },
     {
       "id": "contract-types",
-      "label": "契约 → 前端派生类型未过期（两端 openapi.d.ts）",
+      "label": "契约 → 前端派生类型未入库且可复现生成（两端 openapi.d.ts）",
       "group": "frontend",
       "canaries": [6],
       "section": 6,
-      "executedBy": "scripts/check.sh 的 run_contract_types 与 ci.yml 的 contract-types job（重新生成到临时文件再比对）"
+      "executedBy": "scripts/check.sh 的 run_contract_types 与 ci.yml 的 contract-types job（共用 scripts/check-contract-types.mjs：验未追踪/已忽略 + 临时重生成非空且条目不下降；随后由 frontend-typecheck 验两端编译通过）"
     },
     {
       "id": "route-contract",
@@ -203,11 +203,20 @@
     },
     {
       "id": 6,
-      "title": "前端契约类型未过期",
+      "title": "前端契约类型派生门禁",
       "affected": [
         "backend/docs/swagger.json",
+        "scripts/check-contract-types.mjs",
+        "scripts/contract-structures.json",
+        ".gitignore",
         "frontend/app/types/openapi.d.ts",
-        "frontend_admin/app/types/openapi.d.ts"
+        "frontend/package.json",
+        "frontend/scripts/run-env.mjs",
+        "frontend_admin/app/types/openapi.d.ts",
+        "frontend_admin/package.json",
+        "frontend_admin/scripts/run-env.mjs",
+        "deploy/docker/web/Dockerfile",
+        "deploy/docker/admin/Dockerfile"
       ]
     },
     {

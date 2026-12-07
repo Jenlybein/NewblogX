@@ -213,3 +213,28 @@ test("scripts/ci/run-backend-shard.sh 语法合法且 --dry-run 可覆盖竞态�
   });
   assert.notEqual(bad.status, 0);
 });
+
+test("contract-types 门禁三处（ci.yml / check.sh / verify-gates.sh）共用 scripts/check-contract-types.mjs 且 --self-test 通过", () => {
+  const scriptPath = join(repoRoot, "scripts", "check-contract-types.mjs");
+  assert.ok(existsSync(scriptPath), "缺少 scripts/check-contract-types.mjs");
+
+  const selfTest = spawnSync(process.execPath, [scriptPath, "--self-test"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    timeout: 30000,
+  });
+  assert.equal(selfTest.status, 0, `check-contract-types --self-test 失败：\n${selfTest.stdout}\n${selfTest.stderr}`);
+
+  const jobs = splitTopLevelJobs(readFileSync(ciPath, "utf8"));
+  const ct = jobs.get("contract-types");
+  assert.ok(ct, "ci.yml 缺少 contract-types job");
+  assert.match(ct, /check-contract-types\.mjs/, "ci.yml contract-types 必须调用 scripts/check-contract-types.mjs");
+  assert.doesNotMatch(ct, /diff\s+-q\s+\/tmp\/openapi\.d\.ts/, "ci.yml contract-types 不应再比对已提交 openapi.d.ts");
+
+  const checkSh = readFileSync(checkShPath, "utf8");
+  assert.match(checkSh, /check-contract-types\.mjs/, "scripts/check.sh 必须调用 scripts/check-contract-types.mjs");
+  assert.doesNotMatch(checkSh, /diff\s+-q\s+"\$tmpf"/, "scripts/check.sh 不应再比对已提交 openapi.d.ts");
+
+  const verifySh = readFileSync(join(repoRoot, "scripts", "verify-gates.sh"), "utf8");
+  assert.match(verifySh, /check-contract-types\.mjs/, "scripts/verify-gates.sh §6 必须调用 scripts/check-contract-types.mjs");
+});

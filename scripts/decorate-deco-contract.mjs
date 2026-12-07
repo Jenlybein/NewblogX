@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 把仓库级参数表的 12 组 min/max/default 注入 make openapi 生成的契约。
 // swag v2 的字段 minimum/maximum 标签不接受小数；契约事实仍只来自参数表，
-// 生成顺序固定为 make openapi → 本脚本 → 两端 pnpm openapi:types。
+// 生成顺序固定为 make openapi → 本脚本（两端 openapi.d.ts 由构建/校验脚本按需派生，不入库）。
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';

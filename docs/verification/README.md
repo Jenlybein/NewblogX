@@ -4,7 +4,7 @@
 > **什么时候翻它**：启动阶段①–④任意子 PR、维护 `invariants.yaml` / `bug-ledger.yaml` / `benchmarks.md` / `tla/`，或核对减码/提速口径与验收门槛时。
 
 关联 ADR：
-- [ADR-0039：两端 `openapi.d.ts` 改构建期派生](../adr/0039-build-time-openapi-ts-types.md)（`提议`）
+- [ADR-0003：前后端契约以代码生成为单一来源（`openapi.d.ts` 构建期派生）](../adr/0003-generated-contract-single-source.md)（`已交付`，原 ADR-0039 已并入并物理删除）
 - [ADR-0040：分层形式化验证、历史缺陷属性测试与双档门禁](../adr/0040-formal-verification-and-dual-tier-property-testing.md)（`已交付`）
 - [ADR-0041：生产镜像改由 CI 预构建推送国内 OCI 仓库](../adr/0041-ci-prebuilt-production-images-via-oci-registry.md)（`已交付`）
 
@@ -99,12 +99,12 @@ docs/verification/
 
 ---
 
-### 阶段③：安全减码（[ADR-0039](../adr/0039-build-time-openapi-ts-types.md)）
+### 阶段③：安全减码（[ADR-0003](../adr/0003-generated-contract-single-source.md)）
 
 - **减码双口径**：主口径为**全仓 git 追踪文本行**（基线 **446,108 行**，排除 `.xdb`），辅口径单列**手写生产代码净行数**（基线 **221,250 行**）与三端拆分。
 - **三难冲突优先级**：严格守住 **「零功能破坏」+「现行硬约束（A1–A12、`archcheck` 基线 0、两端解耦）」**；先吃干无损删减红利，若距 −50% 仍有缺口，单独输出「再删 X 行需修订哪条 ADR / 下线哪个功能」的菜单交由人工逐条拍板。
 - **首批确定项与审计线索**：
-  1. 实施 [ADR-0039](../adr/0039-build-time-openapi-ts-types.md)：两端 `openapi.d.ts` 改构建期派生移出 git（**直接净减 ~25,578 行**，护住 Docker 依赖缓存层，改写 canary §6，交付时并入 ADR-0003）。
+  1. 已交付（[#572](https://github.com/Jenlybein/NewblogX/issues/572)，并入 [ADR-0003](../adr/0003-generated-contract-single-source.md)）：两端 `openapi.d.ts` 改构建期派生移出 git（**直接净减 25,578 行**，护住 Docker 依赖缓存层，改写 canary §6）。
   2. 测试去重收拢：允许将高度重复的样板单测合并为阶段②的属性测试 / 表驱动 / 公共 helper，但**硬守 D8 分层覆盖率门槛、D9 真实断言与 `bug-ledger.yaml` 100% 覆盖**。
   3. 生产代码无损瘦身优先盯紧前三大模块（`article` / `platform` / `ai`，占后端 61.2%）与双端冗余组件/依赖：
      - 核查两端 `package.json` 残留的 `@fontsource/noto-sans-sc`（ADR-0016 已弃用自托管中文字体）。

@@ -50,7 +50,7 @@
 
 1. workflow 与脚本中禁止硬编码云厂商镜像域名、账号或密码，一律经 Secrets / `.env` 参数化；任一必填 Secret 缺失或 `BLOGX_REGISTRY_HOST` 含协议头/路径/空白时，workflow 必须明确列出缺失项并**非零退出**，禁止静默跳过。
 2. 每个预构建镜像必须带不可变 `sha-<7位>` 标签与滚动 `production` 标签；生产回滚优先切换 `.env` 中的 `BLOGX_*_IMAGE` 到旧 `sha-<7位>` 标签（且禁止带 `--build`），而不是覆盖历史标签。
-3. 目标平台固定 `linux/amd64`（关闭 `provenance` attestation 以兼容国内个人版 OCI 仓库）；`blogx-server` 路径过滤必须包含 `skills/**`，`blogx-web` 与 `blogx-admin` 路径过滤必须包含 `backend/docs/swagger.json`（与 [ADR-0039](./0039-build-time-openapi-ts-types.md) 构建期派生类型联动）；发布 workflow 的 `concurrency.cancel-in-progress` 固定 `false`。
+3. 目标平台固定 `linux/amd64`（关闭 `provenance` attestation 以兼容国内个人版 OCI 仓库）；`blogx-server` 路径过滤必须包含 `skills/**`，`blogx-web` 与 `blogx-admin` 路径过滤必须包含 `backend/docs/swagger.json`（与 [ADR-0003](./0003-generated-contract-single-source.md) 构建期派生类型联动）；发布 workflow 的 `concurrency.cancel-in-progress` 固定 `false`。
 4. 生产机更新 `blogx_server` 时显式拉取三服务（`docker compose pull blogx_server blogx_web blogx_admin`，避免触碰 `es` 的 `pull_policy: never`）；凡涉及新表或 `ddl.columnAdditions` 补列，仍必须在 `docker compose up -d` 之后执行 `docker compose exec blogx_server /app/server -f config/settings.yaml -db` 并运行 `scripts/verify-deploy.sh` 验收。
 5. 既有 `deploy/docker/{api,web,admin}/Dockerfile` 与 compose `build:` 块必须保持可用，不得因迁至 CI 构建而破坏本地/离线串行构建。
 6. 以上约束由 `scripts/deploy-config/publish-images.test.mjs` 自动校验（含 `validate-secrets` 与 `detect` 真实 bash 行为用例，随 CI `frontend-lint` 与 `scripts/check.sh gates` 运行）。
@@ -61,4 +61,4 @@
 - 路线图：[验证与提速路线图](../verification/README.md)
 - 运维约定：根 [AGENTS.md](../../AGENTS.md) · 根 [README.md](../../README.md)
 - 编排与 Dockerfile：[production/docker-compose.yml](../../deploy/compose/production/docker-compose.yml) · [production/env.example](../../deploy/compose/production/env.example) · [api/Dockerfile](../../deploy/docker/api/Dockerfile) · [web/Dockerfile](../../deploy/docker/web/Dockerfile) · [admin/Dockerfile](../../deploy/docker/admin/Dockerfile)
-- 关联决策：[ADR-0039](./0039-build-time-openapi-ts-types.md)
+- 关联决策：[ADR-0003](./0003-generated-contract-single-source.md)

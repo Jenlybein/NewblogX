@@ -24,6 +24,9 @@ import (
 // 但真正的对齐保障是 pipeline_integration_test.go 的 DESCRIBE 逐列比对。
 type AICallEvent struct {
 	baseEvent
+	// ai_call_logs 刻意不建 ip 列（AICallLogInput 也不采集 IP）；遮蔽内嵌 baseEvent.IP，
+	// 防止非空 IP 序列化后被 ClickHouse JSONEachRow 静默丢弃。
+	IP               string `json:"-"`
 	Scene            string `json:"scene"`
 	Vendor           string `json:"vendor"`
 	Model            string `json:"model"`

@@ -2,7 +2,7 @@
 //
 // 为什么需要这组用例：
 //   1. publish-images.yml 仅在 push main / workflow_dispatch 时运行，PR 上不会自动执行；
-//      若路径过滤漏掉 backend/docs/swagger.json（影响 ADR-0039 / T12 构建期派生）或 skills/**
+//      若路径过滤漏掉 backend/docs/swagger.json（影响 ADR-0003 构建期派生 openapi.d.ts）或 skills/**
 //      （api/Dockerfile 打包进镜像），合并后会出现静默陈旧镜像。
 //   2. 仓库 Secrets 尚未配置或漏配时必须显式非零退出并点名缺失项，禁止静默跳过。
 //   3. 代码中零硬编码云厂商域名/凭据，目标平台固定 linux/amd64，双标签 sha-<7位> + production。
@@ -470,4 +470,105 @@ test("production env.example 声明 BLOGX_*_IMAGE 并附 TCR 默认示例、ACR 
   assert.match(envExample, /ccr\.ccs\.tencentyun\.com/, "env.example 应给腾讯云 TCR 默认示例");
   assert.match(envExample, /registry\.cn-[a-z0-9<>-]+\.aliyuncs\.com/, "env.example 应给阿里云 ACR 切换示例");
   assert.match(envExample, /:sha-/, "env.example 应给 sha-<7位> 精确回滚标签示例");
+});
+
+test("web/admin Dockerfile 在 pnpm install 之后、nuxt build 之前复制 swagger.json 并派生 openapi.d.ts（ADR-0003）", () => {
+  const dockerignore = readUtf8(join(repoRoot, ".dockerignore"))
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"));
+  for (const forbidden of ["backend", "backend/", "backend/docs", "backend/docs/", "backend/docs/swagger.json", "swagger.json", "*.json"]) {
+    assert.equal(
+      dockerignore.includes(forbidden),
+      false,
+      `.dockerignore 禁止忽略 ${forbidden}（前端 Docker 构建需要 COPY backend/docs/swagger.json）`,
+    );
+  }
+
+  for (const [app, rel] of [
+    ["frontend", "deploy/docker/web/Dockerfile"],
+    ["frontend_admin", "deploy/docker/admin/Dockerfile"],
+  ]) {
+    const content = readUtf8(join(repoRoot, rel));
+    const lines = content
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"))
+      .join("\n");
+
+    const copyManifestIdx = lines.indexOf(`COPY ${app}/package.json ${app}/pnpm-lock.yaml ./`);
+    const installIdx = lines.indexOf("pnpm install --frozen-lockfile");
+    const copyAppIdx = lines.indexOf(`COPY ${app} ./`);
+    const copySwaggerIdx = lines.indexOf("COPY backend/docs/swagger.json /build/backend/docs/swagger.json");
+    const genTypesIdx = lines.indexOf("RUN pnpm openapi:types");
+    const buildIdx = lines.indexOf("RUN pnpm exec nuxt build");
+
+    assert.ok(copyManifestIdx >= 0, `${rel} 缺少依赖清单 COPY`);
+    assert.ok(installIdx > copyManifestIdx, `${rel} 必须先 COPY 依赖清单再 pnpm install`);
+    assert.ok(copyAppIdx > installIdx, `${rel} 的全量源码 COPY 必须在 pnpm install 之后以保护依赖缓存层`);
+    assert.ok(copySwaggerIdx > installIdx, `${rel} 的 COPY backend/docs/swagger.json 必须在 pnpm install 之后以保护依赖缓存层`);
+    assert.ok(genTypesIdx > copySwaggerIdx, `${rel} 的 RUN pnpm openapi:types 必须在 COPY swagger.json 之后`);
+    assert.ok(genTypesIdx > copyAppIdx, `${rel} 的 RUN pnpm openapi:types 必须在 COPY ${app} ./ 之后（避免被源码覆盖）`);
+    assert.ok(buildIdx > genTypesIdx, `${rel} 的 RUN pnpm exec nuxt build 必须在 RUN pnpm openapi:types 之后`);
+  }
+});
+
+test("双端 postinstall 在缺失 swagger.json 时静默跳过（兼容 Docker 依赖层），开发/校验脚本显式强制派生", () => {
+  const bash = resolveBash();
+  const root = mkdtempSync(join(tmpdir(), "blogx-openapi-hook-test-"));
+  try {
+    const emptyAppDir = join(root, "app");
+    mkdirSync(emptyAppDir, { recursive: true });
+
+    const requiredExplicit = {
+      frontend: ["typecheck", "lint", "lint:fix", "test", "test:coverage", "test:watch"],
+      frontend_admin: ["typecheck", "lint", "lint:fix", "test", "test:coverage", "test:watch", "generate", "preview"],
+    };
+
+    for (const app of ["frontend", "frontend_admin"]) {
+      const pkg = JSON.parse(readUtf8(join(repoRoot, app, "package.json")));
+      const postinstall = pkg.scripts?.postinstall || "";
+      assert.match(postinstall, /swagger\.json/, `${app} postinstall 必须按 ../backend/docs/swagger.json 条件派生`);
+      assert.match(postinstall, /&&\s*nuxt prepare\s*$/, `${app} postinstall 末尾必须保留 && nuxt prepare`);
+
+      const guardCmd = postinstall.replace(/\s*&&\s*nuxt prepare\s*$/, "");
+      const skipped = spawnSync(bash, ["-c", guardCmd], {
+        cwd: emptyAppDir,
+        encoding: "utf8",
+        env: { PATH: process.env.PATH },
+      });
+      assert.equal(
+        skipped.status,
+        0,
+        `${app} postinstall 在无 ../backend/docs/swagger.json 与无 scripts/ 的 Docker 依赖层应退出 0：\nstdout=${skipped.stdout}\nstderr=${skipped.stderr}`,
+      );
+
+      for (const name of requiredExplicit[app]) {
+        const script = pkg.scripts?.[name] || "";
+        assert.match(
+          script,
+          /^openapi-typescript \.\.\/backend\/docs\/swagger\.json -o app\/types\/openapi\.d\.ts && /,
+          `${app} scripts.${name} 必须显式前置派生 openapi.d.ts（不得依赖 pnpm v10 默认关闭的 pre* 钩子）`,
+        );
+      }
+
+      const runEnv = join(repoRoot, app, "scripts", "run-env.mjs");
+      const missingSwagger = spawnSync(process.execPath, [runEnv, "production", "build"], {
+        cwd: emptyAppDir,
+        encoding: "utf8",
+      });
+      assert.notEqual(
+        missingSwagger.status,
+        0,
+        `${app}/scripts/run-env.mjs 在缺失 ../backend/docs/swagger.json 时必须立即非零失败`,
+      );
+      assert.match(
+        `${missingSwagger.stdout}\n${missingSwagger.stderr}`,
+        /swagger\.json/,
+        `${app}/scripts/run-env.mjs 报错应明确指出缺少 swagger.json`,
+      );
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

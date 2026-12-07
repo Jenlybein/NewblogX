@@ -771,19 +771,20 @@ docker compose up -d --build
 契约的**唯一来源是后端 Go 代码里的注解**。前端类型全部机器生成，不手写、不跨 app 共享。
 
 ```
-backend 注解  ──swag v2──►  backend/docs/swagger.json  ──openapi-typescript──►  frontend/app/types/openapi.d.ts
-                                                       └─────────────────────►  frontend_admin/app/types/openapi.d.ts
+backend 注解  ──swag v2──►  backend/docs/swagger.json  ──openapi-typescript──►  frontend/app/types/openapi.d.ts（构建期派生，不入库）
+                                                       └─────────────────────►  frontend_admin/app/types/openapi.d.ts（构建期派生，不入库）
 ```
 
-**改了接口就要重新生成两遍**，第一遍后端、第二遍每个前端：
+**改了接口只需重新生成并提交 `backend/docs/swagger.json`**（两端 `app/types/openapi.d.ts` 已移出 git 并 `.gitignore`，`pnpm install` 时若契约存在会自动生成，`dev`/`build`/`lint`/`typecheck`/`test` 等脚本都会显式前置强制刷新；也可手动执行 `pnpm openapi:types`）：
 
 ```bash
 # 生成工具的安装 ref 只在 scripts/tool-versions.env 定义（CI / 本地门禁 / 门禁自检三处消费）
 cd backend
 . ../scripts/tool-versions.env && go install "$SWAG_MODULE@$SWAG_VERSION"   # 只需一次
-make openapi                                              # → docs/swagger.json
+make openapi                                              # → docs/swagger.json（唯一入库契约）
 
-cd ../frontend        && corepack pnpm openapi:types       # → app/types/openapi.d.ts
+# 如需单独刷新本地 IDE 类型（不提交）：
+cd ../frontend        && corepack pnpm openapi:types       # → app/types/openapi.d.ts（gitignored）
 cd ../frontend_admin  && corepack pnpm openapi:types
 ```
 
@@ -795,7 +796,7 @@ cd ../frontend_admin  && corepack pnpm openapi:types
 
 前端侧用 `app/utils/contract.ts` 的三层工具消费契约：`RequiredSchema<K>`（响应必填）、`Nullable<T,K>`（显式可空）、`OptionalFields<T,K>`（后端可能不返回）。**可空性有三种状态**，混了就会出现"构造兜底对象时编译不过"：`T` → `T`；`*T` → `T | null`；`*T` + `omitempty` → 字段整个缺席，必须用 `OptionalFields`。
 
-CI 有两个 job 专门盯这件事：`contract`（`swagger.json` 必须与注解一致，判定与本地门禁 / 门禁自检共用 `scripts/check-contract-freshness.mjs`）和 `contract-types`（两份 `openapi.d.ts` 必须与 `swagger.json` 一致）。**只做前一半会漏掉"改了注解→生成契约→忘了更新前端类型"这种失效。**
+CI 有两个 job 专门盯这件事：`contract`（`swagger.json` 必须与注解一致，判定与本地门禁 / 门禁自检共用 `scripts/check-contract-freshness.mjs`）和 `contract-types`（共用 `scripts/check-contract-types.mjs` 校验两份 `openapi.d.ts` 未入库/已忽略且可从 `swagger.json` 复现派生出完整 paths/schemas，配合两端 `typecheck` 闭环）。**只做前一半会漏掉"契约无法派生或误将派生类型提交入库"的失效。**
 
 ---
 

@@ -13,6 +13,10 @@ node_modules/
 **/.turbo/
 .turbo/
 
+# 前端构建期从 backend/docs/swagger.json 派生的 OpenAPI TS 类型（ADR-0003，禁止入库）
+frontend/app/types/openapi.d.ts
+frontend_admin/app/types/openapi.d.ts
+
 
 # Go 运行时数据
 backend/bin/

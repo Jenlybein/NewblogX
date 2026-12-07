@@ -1,6 +1,6 @@
 # 架构决策记录（ADR）
 
-本目录是决策入口，**一条决策一个文件，编号连续 0001–0041（0035 预留；0039 为 `提议`）**。每条回答「为什么这样定、否决了什么、代价是什么、当前生效约束」。改某条规则或某个取舍前，先读对应的 ADR；后端架构的硬约束总表是 [`../architecture/overview.md`](../architecture/overview.md) §六，ADR 记录的是每条约束的**出处与理由**；前端呈现层的约束写在各自 ADR 的「当前生效约束」里。
+本目录是决策入口，**一条决策一个文件，编号 0001–0041（0035 预留；0039 已并入 0003 并按整理口径物理删除）**。每条回答「为什么这样定、否决了什么、代价是什么、当前生效约束」。改某条规则或某个取舍前，先读对应的 ADR；后端架构的硬约束总表是 [`../architecture/overview.md`](../architecture/overview.md) §六，ADR 记录的是每条约束的**出处与理由**；前端呈现层的约束写在各自 ADR 的「当前生效约束」里。
 
 > **整理口径（2026-11-13）**：同一主题前后冲突只保留最新一条。被取代的决策与修订型 ADR 已整体并入保留下来的条目，旧文件物理删除；正文一律直接写现行结论，不留「后续修订」「实施记录」「差异表」尾段，也不留 `已取代` 状态。编号因此压缩重排为 0001–0029（此后新增正常续号），**旧编号与本次之前的引用一律失效**；历史版本查 git。整理时笔记与归档目录一并删除，过程记录、实测数字与 v1 归档只存在于 git 历史。
 
@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | [0001](./0001-capability-interfaces-over-deps.md) | 用能力接口取代 `Deps` 结构体装箱 | 窄接口注入，`Deps` 全部删除；R2 只管跨模块依赖打包，模块内部私有接缝不算端口，端口由使用方定义 | [架构总纲](../architecture/overview.md) · [治理 §二](../architecture/governance.md) |
 | [0002](./0002-vertical-modules-and-composition-root.md) | 垂直模块切分与合成根 | 模块内 `domain`/`app`/`adapter`，合成根唯一连线；合成根构造跨模块具体适配器，模块自己的 adapter 由模块装配入口构造 | [架构总纲](../architecture/overview.md) |
-| [0003](./0003-generated-contract-single-source.md) | 前后端契约以代码生成为单一来源 | Go struct → openapi → TS 生成 | [契约](../architecture/contracts.md) |
+| [0003](./0003-generated-contract-single-source.md) | 前后端契约以代码生成为单一来源（`openapi.d.ts` 构建期派生） | 仅保留 `backend/docs/swagger.json` 入库；两端 `openapi.d.ts` 移出 git 并 `.gitignore`（净减 25,578 行）；`postinstall` 条件派生、开发/校验脚本显式前置派生、Dockerfile 在 `pnpm install` 之后派生护住缓存层；`check-contract-types.mjs` 验未追踪/已忽略与条目完整（原 0039 已并入） | [契约](../architecture/contracts.md) · [验证与提速路线图](../verification/README.md) |
 | [0004](./0004-archcheck-ast-rules.md) | 架构守卫从符号匹配改为可执行 AST 规则 | `tools/archcheck`，AST + 类型信息；R6 单文件行数上限 2200 行 | [治理 §二](../architecture/governance.md) |
 | [0005](./0005-bounded-async-log-pipeline.md) | 日志改为有界异步管道 + 类型化事件 | 有界队列 + 批量直写 ClickHouse + WAL | [治理 §四](../architecture/governance.md) |
 | [0006](./0006-test-pyramid-testkit-stateful-fakes.md) | 测试体系改为金字塔 + testkit + 有状态 fake | 分层阈值，禁用 SQLite 冒充 MySQL | [治理 §三](../architecture/governance.md) |
@@ -45,13 +45,13 @@
 | [0036](./0036-comment-moderation.md) | 评论管理（删除 / 禁言 / 封禁）与读者站行内删除 | 管理端「文章管理 → 评论管理」（五维筛选 + 单条/批量删除 + 禁言 1/7/30/永久 + 封禁 + 查看文章）；后端四个管理员端点（`/api/comments/admin/{list,}`、`/mute`、`/ban`），删除走同一套 `Service.Remove`（级联同根回复 / 清点赞 / 扣计数）；「已删除」判据以 `deleted_at` 为准（软删不改 `status`）；永久禁言走 `MuteForever`（`NormalizeMuteDays` 上限 365，3650 会被拒）；读者站文章页行内删除可见性 = 管理员 / 评论作者 / 文章作者；三写动作均写审计 | [ADR-0032](./0032-content-filter.md) · [GLOSSARY · 评论管理](../../GLOSSARY.md) |
 | [0037](./0037-publish-chain-gates-and-serial-filtering.md) | 发布链路串行化与三道闸门可配置 | 关键词命中三档（放行 / 退回草稿 / 禁用），**任一非放行即短路**后面两道闸门；「文章审核设置」拆成「审核规则」（`site.article`）与「关键词命中处理」（`content_filter.auto_dispose`）两子页、共用聚合端点 `PUT /site/article-review` 同事务落库；`score_enabled=false` 停评分并强关闸门；`ai_compliance_enabled=false` 让质量过线文章直接可见；`ai_failure_action` 四档只支配调用失败；`ai.enable` 归位「AI 助手 → 基础与外观」 | [ADR-0029](./0029-admin-nav-three-levels-and-site-split.md) · [ADR-0032](./0032-content-filter.md) · [ADR-0036](./0036-comment-moderation.md) · [GLOSSARY · 发布链路](../../GLOSSARY.md) · [配置分层](../architecture/configuration.md) |
 | [0038](./0038-ai-agent-multi-model-routing-and-resumable-runs.md) | AI 智能体三层模型路由、零向量 Graph 编排、白名单前端动作与 5 分钟断点续传 | 三层模型路由（Scene → Profile → Provider，零 DDL 存 `ai` 段、自动降级与删除保护）；无状态 `eino` Graph 意图分流 + 7 类（8 个）有界只读工具（`singleflight` 45s 缓存 + 脱敏）；阅读页后端查文防注入 + 字节稳定 KV Cache 五段前缀；白名单前端动作三档放权（第 2 档幂等自动执行、第 3 档强制确认卡）；无服务端历史（`localStorage` 分桶 + `BroadcastChannel` 跨 Tab）+ Redis Stream 5 分钟续传与进程内 `RunHub`（零阻塞连接）+ 双层并发闸门；后台 AI 助手 4 单组件子页 | [AI 智能体设计方案](../architecture/ai-agent-design.md) · [AI 接入](../architecture/ai-integration.md) · [GLOSSARY · AI](../../GLOSSARY.md) |
-| [0039](./0039-build-time-openapi-ts-types.md) | 两端 `openapi.d.ts` 改构建期派生、仅保留 `swagger.json` 入库（`提议`） | 仅保留 `backend/docs/swagger.json` 入库，两端 `openapi.d.ts` 移出 git 并 `.gitignore`（净减约 25.6k 行）；`postinstall` 仅在契约存在时生成，`pre*` 钩子与 Dockerfile 在 `pnpm install` 之后触发以护住依赖缓存层；`contract-types` 门禁改为验未入库与可复现生成；交付时并入 ADR-0003 | [ADR-0003](./0003-generated-contract-single-source.md) · [契约](../architecture/contracts.md) · [验证与提速路线图](../verification/README.md) |
 | [0040](./0040-formal-verification-and-dual-tier-property-testing.md) | 分层形式化验证、历史缺陷属性测试与双档门禁 | `docs/verification/` 承载 82 条三态不变量（64 已证明 / 18 已证伪）、273/273 已绑定历史缺陷台账与 9 份有界 TLA+ 规约（`tla2tools.jar v1.7.4`）；纯逻辑用演绎证明 + `rapid`/`go test -fuzz`/`fast-check`，不可属性化项落确定性回归或部署/门禁 canary；`verification` 门禁启用 `--strict-bugs` 硬门槛（PR 固定 seed ≤30s）+ nightly 深度探索 | [验证与提速路线图](../verification/README.md) · [治理](../architecture/governance.md) · [GLOSSARY · 质量与门禁](../../GLOSSARY.md) |
 | [0041](./0041-ci-prebuilt-production-images-via-oci-registry.md) | 生产镜像改由 CI 预构建并推送国内 OCI 镜像仓库 | 将 `blogx-{server,web,admin}` 生产构建迁至 GitHub Actions（`linux/amd64`，关闭 `provenance`），按标准 OCI 参数化 Secrets 推往国内镜像仓库（缺参显式非零退出，默认示例腾讯云 TCR，兼容阿里云 ACR），规避 3.6G 内存生产机 OOM；`main` 合并按路径触发（含 `swagger.json` 与 `skills/**`）+ `workflow_dispatch`，双标签 `sha-<7位>` 与 `production`；保留 Dockerfile 离线兜底 | [publish-images.yml](../../.github/workflows/publish-images.yml) · [验证与提速路线图](../verification/README.md) · 根 [AGENTS](../../AGENTS.md) |
 
-> **0035 的位置**：「违规计分与申诉」在代码里有十几处注释引用 ADR-0035（`moderation` 模块、
+> **0035 与 0039 的位置**：「违规计分与申诉」在代码里有十几处注释引用 ADR-0035（`moderation` 模块、
 > `filter/app` 与 `media/app` 的违规上报口、`app/moderation_score_wiring.go` 等），
 > 但那份 ADR 文件还没落盘。补写时**用回 0035**，不要另占新号 —— 否则代码引用会指向空文档。
+> 原 0039（`openapi.d.ts` 构建期派生，[#572](https://github.com/Jenlybein/NewblogX/issues/572)）已在交付时按上方整理口径并入 [ADR-0003](./0003-generated-contract-single-source.md) 并物理删除，不留 `已取代` 占位文件。
 
 ## 来源与拆分说明
 

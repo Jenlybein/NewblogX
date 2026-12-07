@@ -68,8 +68,8 @@ handler 上的 `// @Summary` / `@Param` / `@Success` 注释是契约的唯一来
 易混：验证生成成功不能只看 exit code——注解里写 `map[string]any` 时 swag 会静默跳过整份写入，退出码仍是 0。
 
 **openapi.d.ts**：
-`openapi-typescript` 从 `swagger.json` 生成的 TS 类型文件，禁止手改、禁止跨 app 共享。
-位置：`frontend/app/types/openapi.d.ts`、`frontend_admin/app/types/openapi.d.ts`；命令 `pnpm openapi:types`。
+`openapi-typescript` 在构建期从 `backend/docs/swagger.json` 确定性派生的 TS 类型文件，**不入库（已写入 `.gitignore`，由 `scripts/check-contract-types.mjs` 守卫禁止追踪）**、禁止手改、禁止跨 app 共享（[ADR-0003](./docs/adr/0003-generated-contract-single-source.md)）。
+位置：`frontend/app/types/openapi.d.ts`、`frontend_admin/app/types/openapi.d.ts`；`postinstall` 仅在契约存在时自动生成（保护 Docker 依赖层），开发/构建/lint/typecheck/test 脚本显式前置强制派生，亦可手动执行 `pnpm openapi:types`。
 
 **Envelope[T]**：
 统一响应外壳 `{code,msg,data}`，**只用于 `@Success` 注解**，业务代码不要拿它构造响应。

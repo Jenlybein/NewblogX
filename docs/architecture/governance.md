@@ -24,7 +24,7 @@
 | 后端 | `go build ./...` → `go vet ./...` → `node scripts/gates/run.mjs --group backend`（archcheck 规则自检 + 棘轮两遍，阈值由 runner 从 `scripts/arch-baseline.env` 读出后填进命令；同一分组还有运行时策略 skill 格式校验，含脚本自带的负向用例）→ `run_integration` |
 | 契约 | `node scripts/gates/run.mjs --group contract`（契约未过期判定 + 判定行为用例；与 CI 的 `contract` job、门禁自检第 5 节跨同一个实现） |
 | 集成 | `go test $race -tags integration $count_flag -timeout 25m $parallel ./...` |
-| 契约类型 | `run_contract_types`：`openapi-typescript ../backend/docs/swagger.json -o /tmp/xxx.d.ts` 再 `diff` 与 `app/types/openapi.d.ts` |
+| 契约类型 | `run_contract_types`：`node scripts/check-contract-types.mjs --app <app>`（校验未入库/已忽略 + 临时重生成非空且条目完整，见 ADR-0003） |
 | 前端（两端） | `nuxt prepare` → `pnpm check:components` → `pnpm check:tokens` → `pnpm lint` → `pnpm typecheck` → `pnpm test` → `pnpm test:coverage` |
 | 仓库级判据 | `node scripts/gates/run.mjs --group frontend`（两端 tokens.css 同源、定形工具与裁剪窗同源副本） |
 | 自检 | `node scripts/gates/run.mjs --list` → `node scripts/gates/test-gate-runner.mjs` → `--check-coverage` → 分组覆盖核对 → `node scripts/generate-deco-parameters.mjs --check`（清单外，见 #287 AC4）→ `bash scripts/verify-gates.sh` |
@@ -52,7 +52,7 @@
 | 4 | `contract` | `node scripts/gates/install.mjs swag` → `node scripts/gates/install.mjs go-mod --dir backend` → `node scripts/gates/run.mjs --group contract`（`make openapi` 生成到临时目录逐字比对 + 条目数量不下降 + 新增结构在场 + 判定行为用例） | 判据是"生成真的发生过且产物未过期"，不是"能生成"，也不再用 `git diff --exit-code`；安装 ref 只从 `tool-versions.env` 读；按分组调而不是写死 gate id |
 | 5 | `frontend-lint` | 矩阵 `[frontend, frontend_admin]`：`node ../scripts/gates/install.mjs pnpm` → `pnpm lint` → `pnpm check:components` → `pnpm check:tokens`；读者站那一格再跑 `node scripts/gates/run.mjs --group frontend`（两端同源判据）与 `node scripts/generate-deco-parameters.mjs --check`（参数脚本，不进清单） | `TZ: Asia/Shanghai` |
 | 6 | `frontend-typecheck` | 矩阵两端：`node ../scripts/gates/install.mjs pnpm` → `pnpm typecheck` | 同上 |
-| 7 | `contract-types` | 矩阵两端：`node ../scripts/gates/install.mjs pnpm` → 重新生成 d.ts 到 `/tmp` 再 `diff` `app/types/openapi.d.ts` | 补上 job 4 盖不到的那一层 |
+| 7 | `contract-types` | 矩阵两端：`node ../scripts/gates/install.mjs pnpm` → `node ../scripts/check-contract-types.mjs --app <app>`（读者站同时跑 `--self-test`）；显示名保留 `${{ matrix.app }} (contract types up-to-date)` | 守住未追踪/已忽略与可复现完整派生 |
 | 8 | `frontend-test` | 矩阵两端：`node ../scripts/gates/install.mjs pnpm` → `pnpm test:coverage` | 曾经只跑 `pnpm test`，admin 0 用例 + `passWithNoTests` = 空转；两端现在都显式 `passWithNoTests: false` |
 | 9 | `gates-canary` | 仅当「PR 标题含 `[canary]`」**或「本次 PR 改到门禁自身」**时：`install.mjs`（swag / go-mod / 两次 pnpm）→ `bash scripts/verify-gates.sh`；门禁自身 = `scripts/` 下的门禁脚本与基线、`.github/workflows/`、任一路径的 `vitest.config.ts` | **必须调用与本地同一个脚本与同一个 runner**；安装步骤也只有一处定义 |
 
@@ -85,7 +85,7 @@
 | 3 | archcheck 规则自检 | 跑通（规则测试自身即反例）；同一节还覆盖运行时策略 skill 门禁（#309）：`node scripts/check-skills.mjs --self-test` 自带 5 个人造违规用例 + 2 个对照用例 |
 | 4 | 前端 typecheck | 注入类型错误 |
 | 5 | 契约未过期 | 与真门禁跨同一判定：真生成跑通；注入「静默跳过但退出码 0」→ 报 `SILENT_SKIP`；注入「命令失败」→ 报 `COMMAND_FAILED`；改 `@title` 不重生成 → 报 `STALE`；写歪工具版本 → 报 `TOOL_VERSION_MISMATCH` |
-| 6 | 前端契约类型未过期 | 往 d.ts 插一行 → 必须判为过期 |
+| 6 | 前端契约类型派生门禁 | 共用 `scripts/check-contract-types.mjs`：两端真门禁 + `--self-test`（12 条用例）+ 临时索引副本注入追踪（`TRACKED_IN_GIT`）/ 静默跳过（`SILENT_SKIP`）/ 空产物（`EMPTY_OUTPUT`）/ 空契约（`CONTRACT_INVALID`）/ 截断条目（`ENTRY_COUNT_DROPPED`） |
 | 7 | 契约 ↔ 路由对账 | 往 swagger.json 塞虚构端点 → 测试必须报 phantom |
 | 8 | admin 鉴权 | **不注入**，只跑通（自带两条对照断言） |
 | 9 | 菜单 ↔ 页面 | 往 `ADMIN_NAV` 加死链 → 用例必须红 |

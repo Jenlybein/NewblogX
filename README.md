@@ -1030,30 +1030,78 @@ docker compose exec es sh -c 'curl -s -u elastic:$ELASTIC_PASSWORD \
 
 ### 11.4 更新版本
 
+**推荐主路径：CI 预构建推送国内 OCI 仓库，生产机只 `pull` 不编译**（[ADR-0041](docs/adr/0041-ci-prebuilt-production-images-via-oci-registry.md)）。`.github/workflows/publish-images.yml` 会在 `main` 合并时按服务路径过滤自动构建 `linux/amd64` 镜像并推送双标签 **`sha-<7位>`**（不可变回滚）与 **`production`**（滚动消费），也支持在 GitHub Actions 页面通过 `workflow_dispatch` 手动勾选 `build_server` / `build_web` / `build_admin`：
+
+- `blogx-server`：`backend/**`、`skills/**`（`api/Dockerfile` 打包进镜像）、`deploy/docker/api/**`
+- `blogx-web`：`frontend/**`、`backend/docs/swagger.json`、`deploy/docker/web/**`
+- `blogx-admin`：`frontend_admin/**`、`backend/docs/swagger.json`、`deploy/docker/admin/**`
+
+> **一次性前置配置（GitHub Secrets + 生产机 `docker login`）**
+>
+> 在 GitHub 仓库 `Settings → Secrets and variables → Actions` 配置以下 4 个 Repository Secrets（代码零硬编码云厂商域名；任一项为空时 workflow 会明确列出缺失名并 `exit 1`，绝不静默跳过）：
+>
+> | Secret 名称 | 说明 | 腾讯云 TCR 示例（默认） | 阿里云 ACR 一行切换示例 |
+> | --- | --- | --- | --- |
+> | `BLOGX_REGISTRY_HOST` | OCI 仓库主机名（**不含 `https://` 与路径**） | `ccr.ccs.tencentyun.com` | `registry.cn-<region>.aliyuncs.com` |
+> | `BLOGX_REGISTRY_NAMESPACE` | 镜像命名空间 | `<你的命名空间>` | `<你的命名空间>` |
+> | `BLOGX_REGISTRY_USERNAME` | OCI 登录用户名 | 控制台访问凭证账号 | 控制台固定/临时账号 |
+> | `BLOGX_REGISTRY_PASSWORD` | OCI 登录密码 / 访问令牌 | 控制台访问凭证密码 | 控制台访问密码 |
+>
+> 生产机首次登录并把 `.env` 中的三个 `BLOGX_*_IMAGE` 指向对应仓库（以腾讯云 TCR 为例；切阿里云 ACR 只需把 `ccr.ccs.tencentyun.com` 换为 `registry.cn-<region>.aliyuncs.com`）：
+>
+> ```bash
+> docker login ccr.ccs.tencentyun.com
+> # 若改用阿里云 ACR：docker login registry.cn-hangzhou.aliyuncs.com
+> ```
+>
+> ```ini
+> # deploy/compose/production/.env（腾讯云 TCR 默认示例）
+> BLOGX_SERVER_IMAGE='ccr.ccs.tencentyun.com/<namespace>/blogx-server:production'
+> BLOGX_WEB_IMAGE='ccr.ccs.tencentyun.com/<namespace>/blogx-web:production'
+> BLOGX_ADMIN_IMAGE='ccr.ccs.tencentyun.com/<namespace>/blogx-admin:production'
+>
+> # 一行切换阿里云 ACR（替换主机名即可）：
+> # sed -i 's|ccr\.ccs\.tencentyun\.com|registry.cn-hangzhou.aliyuncs.com|g' .env
+> ```
+
+#### 标准升级流程（CI 预构建拉取）
+
 ```bash
 cd /opt/blogx
-git pull
-
-# 契约变了的话，先在本地（或 CI）重新生成并提交：
-#   cd backend && make openapi
-#   cd ../frontend && pnpm openapi:types
-#   cd ../frontend_admin && pnpm openapi:types
+# 0) 动手前先看机器余量并记录当前镜像 ID/digest（数据库备份见 12.3）
+free -h && df -h
+git pull                                 # 同步编排文件 / nginx / config 模板
 
 cd deploy/compose/production
-docker compose up -d --build          # 只重建有变化的镜像
-docker compose ps                     # 确认 healthy
+docker compose images                    # 记录当前运行版本，便于核对与回滚
+
+# 1) 显式拉取三个应用镜像（避免触碰 es 的 pull_policy: never）
+docker compose pull blogx_server blogx_web blogx_admin
+
+# 2) 先 down 再 up -d：不留旧容器，让 nginx 重新解析 upstream IP（不要加 -v）
+docker compose down
+docker compose up -d
+docker compose ps                        # 等全部 Up (healthy)
+
+# 3) 幂等建表与补列（新增表 / ddl.columnAdditions 必须跑，可重复执行；必须用 exec）
+docker compose exec blogx_server /app/server -f config/settings.yaml -db
+
+# 4) 部署后就绪验收（确认 /health/ready 且 cdc_river 为 running）
+bash ../../../scripts/verify-deploy.sh
 ```
 
-数据库不需要单独迁移步骤。`-db` 执行的是 `schema.sql`，全部 `CREATE TABLE IF NOT EXISTS`，重复跑没有副作用——这也和项目的**零 DDL 硬约束**一致：口径是**只做加法**（允许新增表、允许给既有表补列），**不做改名、改类型、删列**，也不会替你 DROP 任何表。曾经作为零 DDL 唯一登记例外的通用取景表 `picture_crop_models` 已随取景体系退场；**当前没有任何登记例外**，再开例外须另开 ADR。口径出处见 [`docs/architecture/overview.md` §六 A1](docs/architecture/overview.md)。它的物理下线是一次性现场操作，见 [11.4.3](#1143-本批189的一次性部署序列新表取景表下线与索引重建)。
+数据库不需要破坏性迁移步骤。`-db` 执行的是 `schema.sql`（全部 `CREATE TABLE IF NOT EXISTS`）与 `ddl.columnAdditions` 幂等补列，重复跑没有副作用——这也和项目的**零 DDL 硬约束**一致：口径是**只做加法**（允许新增表、允许给既有表补列），**不做改名、改类型、删列**，也不会替你 DROP 任何表。曾经作为零 DDL 唯一登记例外的通用取景表 `picture_crop_models` 已随取景体系退场；**当前没有任何登记例外**，再开例外须另开 ADR。口径出处见 [`docs/architecture/overview.md` §六 A1](docs/architecture/overview.md)。它的物理下线是一次性现场操作，见 [11.4.3](#1143-本批189的一次性部署序列新表取景表下线与索引重建)。
 
 #### 构建一定要先 `down`、再**串行**重建
 
-`docker compose build` 默认**并行**构建所有服务。这台机器（4 GB）同时跑 Go 构建 + 两个 Nuxt 构建会瞬间吃满内存，后果不是"构建失败"这么温和：
+> **离线兜底**：三份 `deploy/docker/{api,web,admin}/Dockerfile` 与 compose `build:` 块完整保留；**仅当 OCI 镜像仓库不可用或本地离线调试时**退回本机构建。
+
+`docker compose build` 默认**并行**构建所有服务。这台机器（3.6–4 GB）同时跑 Go 构建 + 两个 Nuxt 构建会瞬间吃满内存，后果不是"构建失败"这么温和：
 
 - 内核 OOM 把机器拖进 swap 风暴，`sshd` 连 banner 都发不出来（**SSH 直接失联**），站点同时 502；
-- 极端情况整机**重启**，构建前功尽弃。
+- 极端情况整机**重启**，构建前功尽弃（甚至单独构建 `blogx_web` 也曾触发 OOM 重启，需先 `docker compose stop es clickhouse` 并限制 `NODE_OPTIONS=--max-old-space-size=768`）。
 
-所以这台机器上的发布顺序是：
+离线兜底时的串行发布顺序是：
 
 ```bash
 cd /opt/blogx/deploy/compose/production
@@ -1061,8 +1109,12 @@ set -a; . ./.env; set +a
 
 docker compose down                                    # 先释放容器占的内存
 docker compose build blogx_server                      # 一次只建一个
-docker compose build blogx_web
-docker compose build blogx_admin
+NODE_OPTIONS=--max-old-space-size=1024 docker compose build blogx_web
+NODE_OPTIONS=--max-old-space-size=1024 docker compose build blogx_admin
+docker compose up -d
+docker compose ps
+docker compose exec blogx_server /app/server -f config/settings.yaml -db
+bash ../../../scripts/verify-deploy.sh
 ```
 
 `down` 只是停容器删网络，**卷不动**，数据安全；代价是这段时间站点不可用，属于计划内停机。
@@ -1367,23 +1419,29 @@ docker compose exec blogx_server /app/server -f config/settings.yaml -db
 
 ### 11.5 回滚
 
-三个镜像 tag 是变量（`env.example` 里已经写好这三行，默认值与 compose 的缺省一致，所以不改也能跑），这是留给回滚的口子：
+三个镜像地址与 tag 由 `.env` 中的变量控制（`env.example` 已提供默认值与 TCR/ACR 示例）。
+
+**推荐（CI 预构建镜像 · 按不可变 `sha-<7位>` 精确回滚）**：每次 `.github/workflows/publish-images.yml` 构建成功都会推送不可变标签 `sha-<7位>`（对应 `main` 提交短哈希）。回滚时把 `.env` 中出问题的服务改为目标 `sha-<7位>` 标签（ACR 替换主机名为 `registry.cn-<region>.aliyuncs.com`）：
 
 ```ini
-# deploy/compose/production/.env
-BLOGX_SERVER_IMAGE='blogx-server:production'
-BLOGX_WEB_IMAGE='blogx-web:production'
-BLOGX_ADMIN_IMAGE='blogx-admin:production'
+# deploy/compose/production/.env（腾讯云 TCR 示例；可只回滚单个服务）
+BLOGX_SERVER_IMAGE='ccr.ccs.tencentyun.com/<namespace>/blogx-server:sha-<7位>'
+BLOGX_WEB_IMAGE='ccr.ccs.tencentyun.com/<namespace>/blogx-web:sha-<7位>'
+BLOGX_ADMIN_IMAGE='ccr.ccs.tencentyun.com/<namespace>/blogx-admin:sha-<7位>'
 ```
 
 ```bash
-# 出事时：把上面三行改成旧 tag，然后
-docker compose up -d      # 注意：不要带 --build
+cd /opt/blogx/deploy/compose/production
+docker compose pull blogx_server blogx_web blogx_admin
+docker compose down                       # 不要加 -v
+docker compose up -d                      # 注意：严禁带 --build
+docker compose ps
+bash ../../../scripts/verify-deploy.sh
 ```
 
-**为什么不带 `--build` 是重点**：compose 里这几个服务同时有 `build:` 和 `image:`，带 `--build` 会重新构建并把 tag 指回新代码——那等于把"回滚"变成"又发布了一次"，而且看起来还成功了。
+**为什么严禁带 `--build`**：compose 里这几个服务同时保留了 `build:`（离线兜底）和 `image:`，带 `--build` 会触发本机重构建并把 tag 覆盖回新代码——等于把"回滚"变成"又发布了一次"，还可能把 3.6G 生产机打到 OOM。
 
-所以**发布前给镜像打日期 tag 并保留**，是让回滚真正可行的前提：
+**离线本机构建兜底回滚**：若当时走的是本机串行构建（未推 OCI 仓库），发布前需先打日期 tag 留档，出事时把 `.env` 改回该本地 tag 再 `docker compose down && docker compose up -d`（同样不带 `--build`）：
 
 ```bash
 docker tag blogx-server:production blogx-server:2026-10-26

@@ -7,7 +7,7 @@
 | 路径 | 内容 | 什么时候看 |
 | --- | --- | --- |
 | [`agents/`](./agents/) | 工程技能配置：issue tracker、triage 标签、domain docs 消费规则 | 换 issue 工具 / 改标签命名 / 接新技能时 |
-| [`adr/`](./adr/) | 现行与提议决策（ADR-0001–0041，0035 预留，0039–0041 为 `提议`）；每条回答「为什么这样定、否决了什么、代价是什么、当前生效约束」 | **改规则或选型前先读**；冲突时以最新编号为准 |
+| [`adr/`](./adr/) | 现行与提议决策（ADR-0001–0041，0035 预留，0039–0040 为 `提议`）；每条回答「为什么这样定、否决了什么、代价是什么、当前生效约束」 | **改规则或选型前先读**；冲突时以最新编号为准 |
 | [`architecture/`](./architecture/) | 现行架构与治理：overview / governance / contracts / configuration / ai-integration / ai-agent-design | 改代码前 |
 | [`verification/`](./verification/) | 形式化验证、历史缺陷台账、减码与性能优化总路线图（后续承载 `invariants.yaml` / `bug-ledger.yaml` / `benchmarks.md` / `tla/`） | 查验证口径、台账或排期前 |
 | [`TODO.md`](./TODO.md) | 待办与想法池（未排期） | 选题 / 排期 |

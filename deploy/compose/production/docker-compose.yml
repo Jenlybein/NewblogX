@@ -12,8 +12,10 @@
 #
 # 用法：
 #
-#   cp env.example .env && vi .env     # 填基础设施凭据（JWT/数据库/Redis/ES）
-#   docker compose up -d --build
+#   cp env.example .env && vi .env     # 填基础设施凭据与 BLOGX_*_IMAGE（详见 env.example）
+#   # 生产推荐（ADR-0041，先 docker login）：拉取 CI 预构建镜像，不在 3.6G 宿主机编译
+#   docker compose pull blogx_server blogx_web blogx_admin && docker compose down && docker compose up -d
+#   # 离线兜底 / 本地调试（保留下方 build: 块）：docker compose up -d --build
 #
 # 站点自己的配置（邮件、AI、对象存储、QQ 登录、登录策略、日志、上传）不在 .env 里：
 # 容器起来之后进管理员后台「站点」页配置，第一次进后台时设置管理员密码。

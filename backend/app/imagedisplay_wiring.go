@@ -53,6 +53,11 @@ func (p imageDisplayPolicy) Visible(ctx context.Context, urls []string) (map[str
 	return p.visibility.VisibilityByURL(ctx, urls)
 }
 
+// MetaByURL 实现 imagedisplay.MetaPolicy：在同一次查库中同时返回可见性与图库 ID。
+func (p imageDisplayPolicy) MetaByURL(ctx context.Context, urls []string) (map[string]imagedisplay.ImageMeta, error) {
+	return p.visibility.MetaByURL(ctx, urls)
+}
+
 // Sign 对已拼好样式后缀的对象 key 签名（私有空间）。
 func (p imageDisplayPolicy) Sign(keyWithStyle string) string {
 	return p.storage.PrivateURL(keyWithStyle)

@@ -188,12 +188,13 @@ func (s *Service) SearchArticles(ctx context.Context, rewrite *aisearch.ArticleS
 
 	if len(rewrite.TagList) > 0 {
 		page, err := s.searcher.Search(ctx, searchdomain.Request{
-			PageInfo:      searchdomain.PageInfo{Page: 1, Limit: searchAnswerLimit},
-			Type:          1,
-			Sort:          rewrite.Sort,
-			PageMode:      searchdomain.PageModeHasMore,
-			LegacyTagList: rewrite.TagList,
-			Key:           key,
+			PageInfo:            searchdomain.PageInfo{Page: 1, Limit: searchAnswerLimit},
+			Type:                1,
+			Sort:                rewrite.Sort,
+			PageMode:            searchdomain.PageModeHasMore,
+			LegacyTagList:       rewrite.TagList,
+			Key:                 key,
+			IncludeContentParts: true,
 		})
 		if err != nil {
 			return searchdomain.Response{}, err
@@ -202,11 +203,12 @@ func (s *Service) SearchArticles(ctx context.Context, rewrite *aisearch.ArticleS
 	}
 
 	page, err := s.searcher.Search(ctx, searchdomain.Request{
-		PageInfo: searchdomain.PageInfo{Page: 1, Limit: searchAnswerLimit},
-		Type:     1,
-		Sort:     rewrite.Sort,
-		PageMode: searchdomain.PageModeHasMore,
-		Key:      key,
+		PageInfo:            searchdomain.PageInfo{Page: 1, Limit: searchAnswerLimit},
+		Type:                1,
+		Sort:                rewrite.Sort,
+		PageMode:            searchdomain.PageModeHasMore,
+		Key:                 key,
+		IncludeContentParts: true,
 	})
 	if err != nil {
 		return searchdomain.Response{}, err

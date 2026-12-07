@@ -46,8 +46,9 @@ var svgDrawingAttrs = []string{
 // center / figure / figcaption 让图注能居中与语义化；div 承载 svg-block 之类的包裹。
 var layoutElements = []string{"div", "center", "figure", "figcaption"}
 
-// 过滤掉不安全的 HTML
-func sanitizeSafeHTMLFragment(raw string) string {
+var safeHTMLFragmentPolicy = newSafeHTMLFragmentPolicy()
+
+func newSafeHTMLFragmentPolicy() *bluemonday.Policy {
 	// 以 UGC 策略为基础（允许基本格式、链接等）
 	p := bluemonday.UGCPolicy()
 	// 允许图片缩放标签
@@ -72,7 +73,12 @@ func sanitizeSafeHTMLFragment(raw string) string {
 	// svg 自身的 class 也保留（已在 svgDrawingAttrs 里，这里显式收紧取值形态）。
 	p.AllowAttrs("class").Matching(bluemonday.SpaceSeparatedTokens).OnElements("svg")
 
-	return p.Sanitize(raw)
+	return p
+}
+
+// 过滤掉不安全的 HTML
+func sanitizeSafeHTMLFragment(raw string) string {
+	return safeHTMLFragmentPolicy.Sanitize(raw)
 }
 
 // 统一的 AST 变更操作记录

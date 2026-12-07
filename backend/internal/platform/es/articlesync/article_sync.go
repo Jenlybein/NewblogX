@@ -179,8 +179,9 @@ func UpdateESDocsByArticleDeltas(db *gorm.DB, client *elasticsearch.Client, delt
 				}
 			case "content":
 				if content, ok := scanStringValue(raw); ok {
-					data["content_parts"] = markdown.MdToContentParts(content)
-					data["content_head"] = markdown.ExtractText(markdown.MdToTextParagraph(content), 150)
+					parts, head := markdown.MdToContentPartsAndHead(content, 150)
+					data["content_parts"] = parts
+					data["content_head"] = head
 				}
 			case "category_id":
 				if categoryID, ok := scanNullableIDValue(raw); ok {
@@ -302,14 +303,16 @@ func buildArticleESDocumentFromSnapshot(snapshot ArticleRowSnapshot, deps articl
 		tags = []ESTag{}
 	}
 
+	contentParts, contentHead := markdown.MdToContentPartsAndHead(snapshot.Content, 150)
+
 	return map[string]any{
 		"id":            toESID(snapshot.ID),
 		"created_at":    snapshot.CreatedAt,
 		"updated_at":    snapshot.UpdatedAt,
 		"title":         snapshot.Title,
 		"abstract":      snapshot.Abstract,
-		"content_parts": markdown.MdToContentParts(snapshot.Content),
-		"content_head":  markdown.ExtractText(markdown.MdToTextParagraph(snapshot.Content), 150),
+		"content_parts": contentParts,
+		"content_head":  contentHead,
 		"category_id":   categoryIDValue,
 		"category": map[string]any{
 			"id":    categoryIDValue,

@@ -93,6 +93,11 @@ type Request struct {
 	// "过滤开关"：零值 = 不过滤 = 与历史行为一致，漏填不会静默隐藏内容。
 	// type 4（自己的文章）与 type 5（后台）不受它影响。
 	OnlyAdminAuthors bool
+
+	// IncludeContentParts 为真时在关键词搜索的 _source 中额外取回 content_parts。
+	// 常规 HTTP 搜索列表（Item.Part 标记 json:"-"）永不序列化该字段，默认 false 以削减
+	// ES 网络传输与解码开销；仅 AI 搜索问答（ai/app.SearchForAnswer）显式开启。
+	IncludeContentParts bool
 }
 
 // NormalizeType 默认公共搜索。

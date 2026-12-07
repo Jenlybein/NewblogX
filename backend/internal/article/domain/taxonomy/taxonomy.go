@@ -271,6 +271,8 @@ func FilterUsable(tags []*Tag) ([]*Tag, error) {
 type CategoryRepository interface {
 	// Find 读取单个分类；不存在返回 ErrCategoryNotFound。
 	Find(ctx context.Context, id domain.CategoryID) (*Category, error)
+	// FindMany 批量读取分类；缺失的 ID 直接跳过。
+	FindMany(ctx context.Context, ids []domain.CategoryID) ([]*Category, error)
 	// ListByUser 列出某用户的分类。
 	ListByUser(ctx context.Context, userID domain.UserID) ([]*Category, error)
 	// ExistsTitle 判断同用户下标题是否已存在（excludeID 用于更新时排除自身）。

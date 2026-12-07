@@ -69,6 +69,15 @@ func (m *TxManager) WithinTx(ctx context.Context, fn func(ctx context.Context, r
 	})
 }
 
+// ReadOnly 在无显式事务的情况下执行纯读用例，省去 BEGIN / COMMIT 两次 RTT
+// 且不在等待外部读（如 Redis 账本）时占住事务连接。
+func (m *TxManager) ReadOnly(ctx context.Context, fn func(ctx context.Context, r app.Repos) error) error {
+	if m == nil || m.db == nil {
+		return errNilDB
+	}
+	return fn(ctx, m.repos(m.db.WithContext(ctx)))
+}
+
 // repos 用指定事务句柄构造仓储集合。
 func (m *TxManager) repos(tx *gorm.DB) *repos {
 	return &repos{

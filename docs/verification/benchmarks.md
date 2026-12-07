@@ -154,7 +154,113 @@ _待 T17 落地后补充构建耗时、镜像体积与 3.6G 主机内存峰值�
 
 ## 赛道 3：后端核心 HTTP 读路径与纯计算热点（T18 / #578）
 
-_待 T18 落地后补充 Go `testing.B` + `benchstat` 对比。_
+### 3.1 测量口径、环境与物理下限声明
+
+- **实测环境**：`windows/amd64`、`AMD Ryzen 9 5900HS with Radeon Graphics`（16 逻辑核），每项微基准在**优化前（未改业务代码）**与**优化后**同机运行 `go test -run='^$' -bench='.' -benchmem -count=5`，取 5 次样本中位数（`ns/op`、`B/op`、`allocs/op` 与自定义查询/字节计数）。
+- **复现命令**：
+  ```bash
+  cd backend
+  go test -run='^$' -bench='.' -benchmem -count=5 \
+    ./utils/markdown \
+    ./internal/platform/es/articlesync \
+    ./internal/platform/contentfilter \
+    ./internal/article/app \
+    ./internal/article/adapter/http \
+    ./internal/search/app \
+    ./internal/comment/app
+  ```
+- **零语义变更红线**：不弱化或改变鉴权、验证码、AI 每日配额、Outbox、点赞/收藏权威写、CountLedger、合规审查链与敏感词匹配语义；保留 `github.com/yihleego/trie`（[ADR-0032](../adr/0032-content-filter.md)）；OpenAPI 契约（`backend/docs/swagger.json`）与 `backend/go.mod`（`go 1.25.1`）零漂移；零破坏性 DDL（A1）。
+- **物理下限与本机 Docker 状态说明**：
+  - 后端读路径的不可压缩下限在于外部存储 RTT（MySQL InnoDB 页读 + Redis 批次网络往返 + Elasticsearch Lucene 倒排检索与高亮），以及 `goldmark` 单遍 Markdown 解析与 `yihleego/trie` AC 自动机扫描的线性扫描成本。
+  - **本会话中本机 Docker Desktop 守护进程未启动**，因此本节实测数据由 Go `testing.B`（纯计算微基准 + `apptest`/stub 读路径 CPU 与查询次数计数基准）现场采集；本地真依赖（`deploy/compose/local`：真 MySQL + Redis + ES）固定种子 HTTP 压测脚本 [`scripts/perf/backend-load.mjs`](../../scripts/perf/backend-load.mjs) 已落地并通过 `--self-test`（含 localhost 防线、确定性 SQL 生成、百分位计算及本地 127.0.0.1 6 端点端到端压测）与 `--dry-run` 校验，待本地 Docker 启动后可直接复现真容器 P50/P95/P99 与 QPS 对比。
+
+### 3.2 纯计算热点优化前后实测（`-count=5` 中位数）
+
+| 包与基准项 | 优化前 `ns/op` | 优化后 `ns/op` | 提速倍数 | 优化前 → 优化后 `B/op` | 优化前 → 优化后 `allocs/op` | 核心根因与零语义变更优化 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `utils/markdown` / `BenchmarkExtractText_LongArticle` | 100,892 | **342.1** | **294.92×** | 82,336 → **0** (-100.0%) | 2 → **0** (-100.0%) | 按 UTF-8 `DecodeRuneInString` 计数截断替代整篇 `[]rune(s)` 分配 |
+| `utils/markdown` / `BenchmarkMdToSafe_InlineSVG` | 3,949,415 | **182,623** | **21.63×** | 3,995,741 → **208,978** (-94.8%) | 19,085 → **1,474** (-92.3%) | 提升 `bluemonday` 策略为包级只读单例（`init` 预热 + `-race` 并发验证） |
+| `utils/markdown` / `BenchmarkSanitizeRichTextHTML` | 272,992 | **13,097** | **20.84×** | 250,776 → **9,347** (-96.3%) | 993 → **140** (-85.9%) | 复用 `userContentPolicy` 单例，消除每次调用编译正则与策略树 |
+| `utils/markdown` / `BenchmarkMdToContentParts_Article` | 540,465 | **242,192** | **2.23×** | 561,014 → **327,459** (-41.6%) | 3,195 → **1,590** (-50.2%) | 单遍 AST 分桶渲染替代每节重解析，同步派生 `content_head` |
+| `utils/markdown` / `BenchmarkMdToSafe_Math` | 76,048 | **56,389** | **1.35×** | 82,356 → **68,194** (-17.2%) | 486 → **461** (-5.1%) | 字节扫描替换行切片分配 + 单遍 `strings.Builder` 还原公式块 |
+| `utils/markdown` / `BenchmarkMdToSafe_Plain` | 304,759 | **256,328** | **1.19×** | 233,279 → **209,325** (-10.3%) | 1,616 → **1,589** (-1.7%) | `!strings.Contains(source, "$$")` 与 `](#` 快速路径跳过无公式/锚点扫描 |
+| `utils/markdown` / `BenchmarkMdToText_Article` | 102,497 | **92,878** | **1.10×** | 77,987 → **61,323** (-21.4%) | 861 → **834** (-3.1%) | 复用 `strictTextPolicy` 单例 + 单遍 `collapseWhitespace` |
+| `utils/markdown` / `BenchmarkMdToPlainText_Article` | 419,258 | **393,656** | **1.07×** | 282,998 → **242,176** (-14.4%) | 3,927 → **3,677** (-6.4%) | 单遍 `normalizePlainTextLines` + 复用策略与 `htmlEscapeReplacer` |
+| `es/articlesync` / `BenchmarkBuildArticleESDocument_10Sections` | 683,909 | **218,844** | **3.13×** | 673,415 → **321,608** (-52.2%) | 4,424 → **1,549** (-65.0%) | `MdToContentPartsAndHead` 消除每篇 `2H+2` 次重复全篇 Markdown 解析 |
+| `es/articlesync` / `BenchmarkBuildArticleESDocument_20Sections` | 1,358,057 | **424,487** | **3.20×** | 1,312,858 → **632,465** (-51.8%) | 8,761 → **3,081** (-64.8%) | 同上（20 节长文降幅稳定 ~3.2×，ES 投影文档逐字节一致） |
+| `contentfilter` / `BenchmarkEngineFilter_CleanArticle` | 227,559 | **97,518** | **2.33×** | 125,520 → **16,498** (-86.9%) | 7 → **2** (-71.4%) | 单遍折叠阴影 UTF-8 缓冲池化 + 延迟 `[]rune(text)` 至真正命中 |
+| `contentfilter` / `BenchmarkEngineFilter_CleanShort` | 2,798 | **1,294** | **2.16×** | 1,456 → **272** (-81.3%) | 7 → **2** (-71.4%) | 同上 + ASCII/CJK 快速路径（全码位与 `unicode` 等价单测兜底） |
+| `contentfilter` / `BenchmarkEngineFilter_HitArticle` | 158,149 | **105,183** | **1.50×** | 87,168 → **34,222** (-60.7%) | 36 → **31** (-13.9%) | 排序白名单早退 + 原地 `replaceRunesInPlace` + 无白名单跳过匹配 |
+
+### 3.3 HTTP / 用例读路径优化前后实测（CPU + 查询/往返次数消减）
+
+| 包与基准项 | 优化前 `ns/op` | 优化后 `ns/op` | 提速倍数 | 内存 `B/op`（`allocs/op`） | 外部 I/O / 查询计数消减 | 落地优化说明 |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| `search/app` / `BenchmarkSearchRegular_20HitsHasMore` | 2,383,617 | **492,298** | **4.84×** | 1,056,489 → **147,583** (-86.0%)<br>8,102 → **894** (-89.0%) | ES `_source` 响应：**185,950 → 20,932 B/op (-88.7%)**<br>Redis 计数 ID：**21 → 20/op** | 常规搜索 `_source` 剔除 `json:"-"` 的 `content_parts`（仅 `ai/app.SearchForAnswer` 置 `IncludeContentParts=true`）；先截断 `limit+1` 再查计数；强类型 `SearchBodyInto` 替代 `map[string]any` |
+| `article/app` / `BenchmarkServiceList_20Articles` | 30,966 | **18,865** | **1.64×** | 46,264 → **32,336** (-30.1%)<br>284 → **162** (-43.0%) | 分类查询：**20 → 1/op (-95%)**<br>事务 `BEGIN/COMMIT`：**1 → 0/op** | `Categories().FindMany` 消除 N+1；纯读切 `ReadOnly` 免事务；MySQL `List`/`listByAuthor` 加 `.Omit("content")` 免扫 `LONGTEXT` 正文 |
+| `article/app` / `BenchmarkServiceDetail` | 8,231 | **1,596** | **5.16×** *(注)* | 10,904 → **2,408** (-77.9%)<br>93 → **18** (-80.6%) | 事务 `BEGIN/COMMIT`：**1 → 0/op (-100%)** | 纯读切 `ReadOnly` 免 `BEGIN`/`COMMIT`；`Detail`、`ListHotTopCards` 等 14 处纯读方法统一走只读路径，全部写路径保留 `WithinTx` |
+| `article/app` / `BenchmarkServiceListHotTopCards` | 7,148 | **1,343** | **5.32×** *(注)* | 10,256 → **1,760** (-82.8%)<br>86 → **11** (-87.2%) | 事务 `BEGIN/COMMIT`：**1 → 0/op (-100%)** | 同上 |
+| `article/adapter/http` / `BenchmarkHandlerDetail_WithInlineImages` | 27,288 | **25,254** | **1.08×** *(内存)* | 24,616 → **21,106** (-14.3%)<br>171 → **123** (-28.1%) | `image_models` 查询：**4 → 1/op (-75%)**<br>事务 `BEGIN/COMMIT`：**1 → 0/op** | 封面 + 作者头像 + 正文内联图片合并为单次 `MustResolveWithMeta`（`SELECT id, url, status FROM image_models WHERE url IN ?`），省去 3 次串行 SQL 往返；顺带优化 `siteImageResolver.IDsByURLs` 为单批 `IN` |
+| `comment/app` / `BenchmarkServiceListReplies_20_Anonymous` | 4,552 | **4,205** | **1.08×** *(内存)* | 6,304 → **5,472** (-13.2%)<br>23 → **16** (-30.4%) | Redis 批次：**2 → 1/op (-50%)**<br>匿名点赞查询：**1 → 0/op (-100%)** | `ListReplies` 将 `rootID` 并入同一批 `counterBatch`；匿名读者 `viewerID == 0` 跳过 `diggedSet` 查询；`redis_article.setHistoryCache` 改 Pipeline 合并 `HSet`+`ExpireAt` |
+
+> *(注)*：`BenchmarkServiceDetail` 与 `BenchmarkServiceListHotTopCards` 在 `apptest` 内存伪造仓储下因免去了 16 仓快照呈现 `5.16× / 5.32×`；在真实 MySQL 生产链路上，其实际收益为每次纯读请求消除 2 次 SQL 往返（`BEGIN` + `COMMIT`）与事务句柄分配，同样零语义变化。
+
+### 3.4 零破坏性 DDL 增量二级索引（10 张表、16 条索引）
+
+全部新增索引均满足 **A1 零破坏性 DDL**：同步登记于 [`backend/internal/platform/mysql/ddl/schema.sql`](../../backend/internal/platform/mysql/ddl/schema.sql) 与 [`backend/internal/platform/mysql/ddl/migrate.go`](../../backend/internal/platform/mysql/ddl/migrate.go) 的 `indexAdditions`，`ddl.Apply(db)`（`-db` 部署步骤）通过查 `information_schema.STATISTICS` 幂等补齐，并由静态单测 `index_additions_test.go` 与真 MySQL 集成测试 `TestIndexAdditionsMatchSchemaSQL` 双重兜底：
+
+| 表名 | 索引名 | 列定义 | 服务的读/扫描热点 |
+| --- | --- | --- | --- |
+| `article_models` | `idx_article_public_created` | `(publish_status, visibility_status, deleted_at, created_at DESC, id DESC)` | 公开列表/归档与 Sitemap 排序扫描 |
+| `article_models` | `idx_article_author_created` | `(author_id, deleted_at, created_at DESC, id DESC)` | 作者文章列表与主页按时间排序 |
+| `article_models` | `idx_article_author_views` | `(author_id, deleted_at, view_count DESC, id DESC)` | 作者热门文章排行 |
+| `article_models` | `idx_article_status_updated` | `(publish_status, deleted_at, updated_at)` | 已发布文章增量同步与状态巡检 |
+| `outbox_event_models` | `idx_outbox_status_available` | `(status, available_at, id)` | Outbox Relay 轮询待投递事件 |
+| `outbox_event_models` | `idx_outbox_status_updated` | `(status, updated_at, id)` | Outbox 过期/完成事件清理 |
+| `comment_models` | `idx_comment_article_root_del_status_created` | `(article_id, root_id, deleted_at, status, created_at, id)` | 一级评论与二级回复分页（消除 filesort） |
+| `article_ai_score_record_models` | `idx_ai_score_article_created` | `(article_id, created_at DESC, id DESC)` | 按文章查最新 AI 质量评分记录 |
+| `article_review_task_models` | `idx_review_task_status_created` | `(status, deleted_at, created_at DESC, id DESC)` | 后台待审队列分页排序 |
+| `article_review_task_models` | `idx_review_task_article_status` | `(article_id, status, deleted_at, id)` | 按文章定位活跃人工审核任务 |
+| `article_message_models` | `idx_msg_receiver_read_ts` | `(receiver_id, is_read, deleted_at, created_at DESC, id DESC)` | 站内未读/已读通知分页 |
+| `user_article_favor_models` | `idx_favor_user_folder_created` | `(user_id, favor_id, deleted_at, created_at DESC, id DESC)` | 用户收藏夹内文章分页 |
+| `user_article_view_history_models` | `idx_view_history_user_updated` | `(user_id, deleted_at, updated_at DESC, id DESC)` | 用户浏览历史按最近访问分页 |
+| `user_global_notif_models` | `idx_user_global_notif_user_flags` | `(user_id, deleted_at, is_delete, is_read, notif_id)` | 用户全局公告未读计数与列表 |
+| `image_models` | `idx_image_models_url` | `(url(255))` | `imagedisplay` / `media` 按 URL 批量查可见性与 ID（消除全表扫） |
+| `image_models` | `idx_image_models_status_created` | `(status, deleted_at, created_at DESC, id DESC)` | 后台图片审核与状态筛选列表 |
+
+### 3.5 本地 Docker 真依赖固定种子压测复现指引
+
+脚本位置：[`scripts/perf/backend-load.mjs`](../../scripts/perf/backend-load.mjs)（零第三方依赖 Node ESM；**内置 localhost 强校验，拒绝一切非 `localhost` / `127.0.0.1` / `[::1]` 目标**，杜绝误打生产站）：
+
+```bash
+# 1. 零依赖全链路自检（含 localhost 防线、固定种子 SQL、百分位统计与 6 端点 loopback 端到端）
+node scripts/perf/backend-load.mjs --self-test
+
+# 2. 查看固定种子压测计划（不发网络请求）
+node scripts/perf/backend-load.mjs --dry-run
+
+# 3. 本地 Docker 启动 deploy/compose/local 后执行固定种子真依赖压测（本机 Docker 当前未启动，待启用后回填下表）
+cd deploy/compose/local && docker compose up -d
+docker compose exec blogx_server /app/server -f config/settings.yaml -db
+cd ../../..
+node scripts/perf/backend-load.mjs --emit-seed-sql /tmp/blogx-bench-seed-560.sql --dry-run
+# 将 /tmp/blogx-bench-seed-560.sql 导入本地 mysql-master 并等待 CDC/ES 同步后运行：
+node scripts/perf/backend-load.mjs --base http://127.0.0.1 --seed 560 --concurrency 8 --requests 200
+```
+
+| 真依赖场景（`deploy/compose/local`，`seed=560`，并发 8 × 200 请求） | 端点 | QPS | P50 (ms) | P95 (ms) | P99 (ms) | 状态 |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| 公开文章列表 / 搜索 / 热门置顶 / 详情 / 一级评论 / 二级回复 | 见 `backend-load.mjs --dry-run` | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _本会话本机 Docker Desktop 未启动；脚本已 `--self-test` / `--dry-run` 验收通过，启动本地栈即可复现采集_ |
+
+### 3.6 候选过期读缓存 ADR 提案（仅登记，未直接实现）
+
+按 Spec #560 决策（Q14 / Q21），以下**可能引入有界陈旧（bounded staleness）读语义**的后端缓存方案本票**不直接实现**，整理为独立 ADR 候选供维护者按业务容忍度决定是否立项：
+
+| 候选 ADR | 目标端点 / 读面 | 建议方案 | 预估收益 | 陈旧窗口与失效策略 | 风险与取舍 |
+| --- | --- | --- | --- | --- | --- |
+| **ADR 候选 A**：热点公开文章详情短 TTL 读穿缓存 | `GET /api/articles/:id`（仅匿名访问已发布且 `visible` 文章） | Redis（或进程内 LRU + `singleflight`）缓存文章正文/元信息投影 30–60s；实时计数器仍直读 Redis `CountLedger` | 热点文章突发流量下 MySQL 读 QPS 降 **70–90%**，P95 从 ~15–25ms 降至 **< 5ms** | 30–60s TTL + 文章更新/强退草稿/删除/可见性变更时主动 `DEL`；仅匿名且公开可见命中，作者看草稿与管理员审核直穿 | 后台改文章状态或改图审状态后若主动失效失败，匿名读者最多可见 30–60s 旧快照（合规撤稿需保证同步 `DEL` 不可丢失） |
+| **ADR 候选 B**：首页低频运营位微缓存 | `GET /api/articles/hot-top`、`GET /api/banners`、`GET /api/site/sidebar-cards`、`GET /api/articles/tags` | 进程内 15–60s TTL + `singleflight` 合并击穿 + 后台对应写接口触发本地/Redis PubSub 失效 | 首页 SSR 首屏并行的 4–5 个辅助接口 DB 查询降 **> 95%**，降低小内存生产机 MySQL CPU 抖动 | 15–60s TTL；运营后台修改置顶/Banner/标签/侧栏卡时广播失效 | 多副本部署下需 Redis PubSub 广播失效（当前单机 3.6G 部署可直接进程内失效） |
+| **ADR 候选 C**：零陈旧请求合并（`singleflight`） | `GET /api/articles/:id`、`GET /api/search/articles`（热首页第 1 页） | 仅对**同时在飞（in-flight）的完全相同匿名请求**做 `golang.org/x/sync/singleflight` 合并，**请求结束即销毁结果（0 TTL）** | 热点文章或爬虫突发并发时将惊群 DB/ES 查询压为 1 次，且**零陈旧窗口** | 0s（无缓存驻留，仅合并并发窗口内的重复查询） | 需注意下游 `context.Context` 取消隔离（单个客户端断连不应取消共享查询） |
 
 ## 赛道 4：读者站 Nuxt SSR 首屏渲染与客户端水合（T19 / #579）
 

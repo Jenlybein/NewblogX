@@ -249,6 +249,25 @@ func FindIDByURL(db *gorm.DB, rawURL string) (uint64, bool, error) {
 	return row.ID.Uint64(), true, nil
 }
 
+// FindIDsByURLs 批量按地址反查图片 ID；缺失的地址不出现在返回 map 中。
+func FindIDsByURLs(db *gorm.DB, rawURLs []string) (map[string]ctype.ID, error) {
+	unique := dedupeURLs(rawURLs)
+	out := make(map[string]ctype.ID, len(unique))
+	if len(unique) == 0 {
+		return out, nil
+	}
+	var rows []imageRow
+	if err := db.Select("id", "url").Where("url IN ?", unique).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if !row.ID.IsZero() {
+			out[strings.TrimSpace(row.URL)] = row.ID
+		}
+	}
+	return out, nil
+}
+
 func translate(err error) error {
 	if err == gorm.ErrRecordNotFound {
 		return apperr.New(apperr.CodeImageUnavailable)

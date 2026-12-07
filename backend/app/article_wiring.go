@@ -354,6 +354,11 @@ func (r *imageResolver) FindImageIDByURL(ctx context.Context, url string) (*ctyp
 	return &value, nil
 }
 
+// FindImageIDsByURLs 实现 articlehttp.BatchImageResolver：单次 IN 查询批量反查图片 ID。
+func (r *imageResolver) FindImageIDsByURLs(ctx context.Context, urls []string) (map[string]ctype.ID, error) {
+	return mediamysql.FindIDsByURLs(r.db.WithContext(ctx), urls)
+}
+
 // ResolveImageURLByID 取图片 URL。
 func (r *imageResolver) ResolveImageURLByID(ctx context.Context, id ctype.ID) (string, error) {
 	_ = ctx

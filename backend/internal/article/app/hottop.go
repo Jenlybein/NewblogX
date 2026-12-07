@@ -23,7 +23,7 @@ import (
 // （ADR-0015 决策 4 —— 热门置顶与首页列表、详情、收藏内容、浏览历史同一口径）。
 func (s *Service) ListHotTopCards(ctx context.Context, onlyAdminAuthors bool) ([]hottop.Card, error) {
 	var cards []hottop.Card
-	err := s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
+	err := s.readOnly(ctx, func(ctx context.Context, r Repos) error {
 		var err error
 		cards, err = r.HotTops().ListCards(ctx, onlyAdminAuthors)
 		if err != nil {
@@ -54,7 +54,7 @@ func (s *Service) ListHotTopItems(ctx context.Context, viewer domain.Viewer) ([]
 		return nil, domain.ErrForbidden
 	}
 	var items []hottop.AdminItem
-	err := s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
+	err := s.readOnly(ctx, func(ctx context.Context, r Repos) error {
 		var err error
 		items, err = r.HotTops().ListAdminItems(ctx)
 		return err

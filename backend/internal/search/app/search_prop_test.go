@@ -151,6 +151,7 @@ func TestSearchSourceWhitelistMatchesExtractedFieldsProperty(t *testing.T) {
 	proptest.Check(t, func(rt *rapid.T) {
 		req, viewer := validReqAndViewer(rt)
 		req.Key = rapid.SampledFrom([]string{"", "   ", "golang", "JellyBin", "架构设计"}).Draw(rt, "key")
+		req.IncludeContentParts = rapid.Bool().Draw(rt, "includeParts")
 
 		coverURL := "https://image.example.com/cover/" + rapid.StringMatching(`[a-z0-9]{4,10}`).Draw(rt, "coverSlug") + ".webp"
 		artID := ctype.NewID(rapid.Uint64Range(100, 9999999).Draw(rt, "artNum"))
@@ -217,10 +218,15 @@ func TestSearchSourceWhitelistMatchesExtractedFieldsProperty(t *testing.T) {
 			}
 		}
 		if strings.TrimSpace(req.Key) != "" {
-			for _, kwField := range []string{"content_head", "content_parts"} {
-				if !slices.Contains(srcFields, kwField) {
-					rt.Fatalf("_source missing keyword field %q for key=%q", kwField, req.Key)
-				}
+			if !slices.Contains(srcFields, "content_head") {
+				rt.Fatalf("_source missing keyword field %q for key=%q", "content_head", req.Key)
+			}
+			hasParts := slices.Contains(srcFields, "content_parts")
+			if req.IncludeContentParts && !hasParts {
+				rt.Fatalf("_source missing content_parts when IncludeContentParts=true for key=%q", req.Key)
+			}
+			if !req.IncludeContentParts && hasParts {
+				rt.Fatalf("_source must omit content_parts when IncludeContentParts=false for key=%q", req.Key)
 			}
 		}
 

@@ -138,14 +138,18 @@ func setHistoryCache(deps redis_service.Options, key string, articleID int, labe
 	now := time.Now()
 	nextDay := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, now.Location())
 	ctx := context.Background()
-	if err := deps.Client.HSet(ctx, key, fmt.Sprintf("%d", articleID), "").Err(); err != nil {
+	pipe := deps.Client.Pipeline()
+	defer pipe.Close()
+	hsetCmd := pipe.HSet(ctx, key, fmt.Sprintf("%d", articleID), "")
+	expCmd := pipe.ExpireAt(ctx, key, nextDay)
+	if _, err := pipe.Exec(ctx); err != nil {
 		if deps.Logger != nil {
-			deps.Logger.Errorf("写入%s阅读历史缓存失败: 错误=%v", label, err)
+			if hsetCmd.Err() != nil {
+				deps.Logger.Errorf("写入%s阅读历史缓存失败: 错误=%v", label, hsetCmd.Err())
+			} else if expCmd.Err() != nil {
+				deps.Logger.Errorf("设置%s阅读历史缓存过期时间失败: 错误=%v", label, expCmd.Err())
+			}
 		}
-		return
-	}
-	if err := deps.Client.ExpireAt(ctx, key, nextDay).Err(); err != nil && deps.Logger != nil {
-		deps.Logger.Errorf("设置%s阅读历史缓存过期时间失败: 错误=%v", label, err)
 	}
 }
 

@@ -3,10 +3,32 @@ package markdown
 import (
 	"bytes"
 	"strings"
+	"unicode"
 
 	"github.com/microcosm-cc/bluemonday"
 	"github.com/yuin/goldmark/text"
 )
+
+var (
+	strictTextPolicy   = newStrictTextPolicy()
+	userContentPolicy  = newUserContentPolicy()
+	htmlEscapeReplacer = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+)
+
+func init() {
+	// 预先触发 bluemonday 内部的 sync.Once 初始化，确保运行期 Sanitize 纯只读、零首次初始化抖动。
+	_ = strictTextPolicy.Sanitize("")
+	_ = userContentPolicy.Sanitize("")
+	_ = safeHTMLFragmentPolicy.Sanitize("")
+}
+
+func newStrictTextPolicy() *bluemonday.Policy {
+	// 移除所有 HTML 标签，只保留文本内容
+	p := bluemonday.StrictPolicy()
+	// 图形内部的文字不算正文：整棵 SVG 子树连内容一起丢掉。
+	p.SkipElementsContent("svg")
+	return p
+}
 
 // MdToText 输出纯文本：不允许任何 HTML 标签存在。
 //
@@ -20,36 +42,93 @@ import (
 // 仍会保留，因为它确实是作者写的说明。
 func MdToText(md string) string {
 	raw := getRawHTML(md)
-	// 移除所有 HTML 标签，只保留文本内容
-	p := bluemonday.StrictPolicy()
-	// 图形内部的文字不算正文：整棵 SVG 子树连内容一起丢掉。
-	p.SkipElementsContent("svg")
-	return p.Sanitize(raw)
+	return strictTextPolicy.Sanitize(raw)
 }
 
 // 纯文本输出，且清空所有换行和冗余空白，适合单个段落使用
 func MdToTextParagraph(md string) string {
-	text := MdToText(md)
-	return strings.Join(strings.Fields(strings.TrimSpace(text)), " ")
+	return collapseWhitespace(MdToText(md))
 }
 
 // 纯文本输出，且清空所有冗余空白
 func MdToPlainText(value string) string {
-	value = MdToText(value)
+	return normalizePlainTextLines(MdToText(value))
+}
 
-	value = strings.ReplaceAll(value, "\r\n", "\n")
-	value = strings.ReplaceAll(value, "\r", "\n")
-
-	lines := strings.Split(value, "\n")
-	result := make([]string, 0, len(lines))
-	for _, line := range lines {
-		line = strings.Join(strings.Fields(line), " ")
-		if line == "" {
+// collapseWhitespace 将任意空白序列折叠为单个空格并去掉首尾空白，语义等价于
+// strings.Join(strings.Fields(strings.TrimSpace(s)), " ")，避免中间切片分配。
+func collapseWhitespace(s string) string {
+	var b strings.Builder
+	inSpace := false
+	hasWord := false
+	for _, r := range s {
+		if isUnicodeSpace(r) {
+			inSpace = true
 			continue
 		}
-		result = append(result, line)
+		if hasWord && inSpace {
+			b.WriteByte(' ')
+		}
+		if !hasWord {
+			b.Grow(len(s))
+			hasWord = true
+		}
+		b.WriteRune(r)
+		inSpace = false
 	}
-	return strings.Join(result, "\n")
+	return b.String()
+}
+
+// normalizePlainTextLines 按行折叠行内空白并跳过空行，语义等价于
+// 统一换行符 → 逐行 strings.Join(strings.Fields(line), " ") → 跳过空行 → "\n" 拼接。
+func normalizePlainTextLines(s string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	hasOutput := false
+	lineHasWord := false
+	pendingSpace := false
+
+	for _, r := range s {
+		if r == '\r' || r == '\n' {
+			lineHasWord = false
+			pendingSpace = false
+			continue
+		}
+		if isUnicodeSpace(r) {
+			if lineHasWord {
+				pendingSpace = true
+			}
+			continue
+		}
+		if !lineHasWord {
+			if hasOutput {
+				b.WriteByte('\n')
+			}
+			hasOutput = true
+			lineHasWord = true
+		} else if pendingSpace {
+			b.WriteByte(' ')
+		}
+		pendingSpace = false
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// isUnicodeSpace 与 unicode.IsSpace 完全一致，为常见 ASCII 空白走 O(1) 快路径。
+func isUnicodeSpace(r rune) bool {
+	if r < 0x80 {
+		switch r {
+		case ' ', '\t', '\n', '\v', '\f', '\r':
+			return true
+		default:
+			return false
+		}
+	}
+	return unicode.IsSpace(r)
 }
 
 // 允许所有 HTML 标签存在，不做任何过滤
@@ -82,7 +161,7 @@ func newUserContentPolicy() *bluemonday.Policy {
 // 过滤掉不安全的 HTML，如 <script>, <onerror> 等
 func MdToHTMLSafe(md string) string {
 	raw := getRawHTML(md)
-	return newUserContentPolicy().Sanitize(raw)
+	return userContentPolicy.Sanitize(raw)
 }
 
 // SanitizeRichTextHTML 清洗"后台直接写出的 HTML"（右栏富文本卡）。
@@ -94,7 +173,7 @@ func SanitizeRichTextHTML(html string) string {
 	if strings.TrimSpace(html) == "" {
 		return ""
 	}
-	return newUserContentPolicy().Sanitize(html)
+	return userContentPolicy.Sanitize(html)
 }
 
 // Markdown 内容过滤，确保安全合规
@@ -144,7 +223,7 @@ func safeMarkdown(md string) (out string, ok bool) {
 // 读者看到的是源码，但内容还在，也不会漏过脚本。Markdown 语法（标题 / 列表 / 公式）
 // 不受影响，因为它不依赖这三个字符。
 func degradeMarkdown(md string) string {
-	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(md)
+	return htmlEscapeReplacer.Replace(md)
 }
 
 // 提取纯文本前 n 个字符
@@ -152,9 +231,12 @@ func ExtractText(text string, length int) string {
 	if length <= 0 {
 		return ""
 	}
-	runes := []rune(text)
-	if len(runes) > length {
-		return string(runes[:length])
+	count := 0
+	for i := range text {
+		if count == length {
+			return text[:i]
+		}
+		count++
 	}
 	return text
 }

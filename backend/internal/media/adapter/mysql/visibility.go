@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"myblogx/internal/media/domain"
+	"myblogx/internal/platform/imagedisplay"
 
 	"gorm.io/gorm"
 )
@@ -66,4 +67,50 @@ func (s *VisibilityStore) VisibilityByURL(ctx context.Context, urls []string) (m
 		out[strings.TrimSpace(row.URL)] = domain.Status(row.Status).Displayable()
 	}
 	return out, nil
+}
+
+// MetaByURL 在同一次 WHERE url IN ? 查询中同时返回每条地址的可见性与图库 ID，
+// 供文章详情等同时需要展示派生与图库 ID 回显的读面合并查询。
+func (s *VisibilityStore) MetaByURL(ctx context.Context, urls []string) (map[string]imagedisplay.ImageMeta, error) {
+	out := make(map[string]imagedisplay.ImageMeta, len(urls))
+	unique := dedupeURLs(urls)
+	if len(unique) == 0 {
+		return out, nil
+	}
+
+	var rows []imageRow
+	if err := s.db.WithContext(ctx).
+		Select("id", "url", "status").
+		Where("url IN ?", unique).
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+
+	for _, row := range rows {
+		out[strings.TrimSpace(row.URL)] = imagedisplay.ImageMeta{
+			ID:      row.ID,
+			Visible: domain.Status(row.Status).Displayable(),
+		}
+	}
+	return out, nil
+}
+
+func dedupeURLs(urls []string) []string {
+	if len(urls) == 0 {
+		return nil
+	}
+	unique := make([]string, 0, len(urls))
+	seen := make(map[string]struct{}, len(urls))
+	for _, raw := range urls {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			continue
+		}
+		if _, ok := seen[u]; ok {
+			continue
+		}
+		seen[u] = struct{}{}
+		unique = append(unique, u)
+	}
+	return unique
 }

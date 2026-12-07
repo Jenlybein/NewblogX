@@ -74,6 +74,23 @@ func (r *CategoryRepo) Find(_ context.Context, id domain.CategoryID) (*taxonomy.
 	return cloneCategory(c), nil
 }
 
+// FindMany 批量读取分类；缺失的 ID 直接跳过。
+func (r *CategoryRepo) FindMany(_ context.Context, ids []domain.CategoryID) ([]*taxonomy.Category, error) {
+	r.count.inc("FindMany")
+	if err := r.fault.take("FindMany"); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]*taxonomy.Category, 0, len(ids))
+	for _, id := range ids {
+		if c, ok := r.byID[id]; ok {
+			out = append(out, cloneCategory(c))
+		}
+	}
+	return out, nil
+}
+
 // ListByUser 列出某用户的分类。
 func (r *CategoryRepo) ListByUser(_ context.Context, userID domain.UserID) ([]*taxonomy.Category, error) {
 	r.count.inc("ListByUser")

@@ -20,34 +20,6 @@ func displayViewer(v domain.Viewer) imagedisplay.Viewer {
 	return imagedisplay.Viewer{IsAdmin: v.IsAdmin()}
 }
 
-// displayContent 派生"给读者看的正文"。
-//
-// 正文里的图片数量不受控（一篇长文可能有几十张），所以先一次性把 src 全取出来
-// 批量判定，再统一重写 —— 逐张查库在这里是 N 次往返。
-//
-// 返回空串表示"没有需要派生的内容"：没有图片时不返回冗余字段，
-// 前端回落 content 即可（两者本来一模一样）。
-func (h *Handler) displayContent(ctx context.Context, viewer domain.Viewer, html string) string {
-	if h.display == nil || strings.TrimSpace(html) == "" {
-		return ""
-	}
-	srcs := imagedisplay.ExtractImgSrcs(html)
-	if len(srcs) == 0 {
-		return ""
-	}
-	items := make([]imagedisplay.Item, 0, len(srcs))
-	for _, src := range srcs {
-		items = append(items, imagedisplay.Item{URL: src, Purpose: imagedisplay.PurposeContent})
-	}
-	derived := imagedisplay.MustResolve(ctx, h.display, displayViewer(viewer), items)
-
-	resolved := make(map[string]string, len(srcs))
-	for i, src := range srcs {
-		resolved[src] = derived[i]
-	}
-	return imagedisplay.RewriteImgSrcs(html, resolved)
-}
-
 // toDetailResponse 把用例视图转成详情响应。
 //
 // CoverImageID / AuthorAvatarImageID 需要把 URL 反查成图片 ID，
@@ -57,7 +29,7 @@ func (h *Handler) toDetailResponse(ctx context.Context, viewer domain.Viewer, v 
 	a := v.Article
 
 	resp := ArticleDetailResponse{
-		ID:               ctype.NewID(a.ID().Uint64()),
+		ID:               a.ID(),
 		CreatedAt:        a.CreatedAt(),
 		UpdatedAt:        a.UpdatedAt(),
 		Title:            a.Title(),
@@ -73,8 +45,8 @@ func (h *Handler) toDetailResponse(ctx context.Context, viewer domain.Viewer, v 
 		Status:           ArticleStatus(a.Status()),
 		PublishStatus:    ArticleStatus(a.Status()),
 		VisibilityStatus: ArticleVisibility(a.Visibility()),
-		AuthorID:         ctype.NewID(v.Author.ID.Uint64()),
-		AuthorAvatar:     "", // 上面统一派生
+		AuthorID:         v.Author.ID,
+		AuthorAvatar:     "", // 下面统一派生
 		AuthorAbstract:   v.Author.Abstract,
 		AuthorCreatedAt:  v.Author.CreatedAt,
 		AuthorNickname:   v.Author.Nickname,
@@ -84,31 +56,90 @@ func (h *Handler) toDetailResponse(ctx context.Context, viewer domain.Viewer, v 
 		IsFavor:          v.Favor,
 	}
 
-	for _, t := range v.Tags {
-		resp.TagIDs = append(resp.TagIDs, ctype.NewID(t.ID.Uint64()))
-		resp.Tags = append(resp.Tags, t.Title)
+	if len(v.Tags) > 0 {
+		resp.TagIDs = make([]ctype.ID, 0, len(v.Tags))
+		resp.Tags = make([]string, 0, len(v.Tags))
+		for _, t := range v.Tags {
+			resp.TagIDs = append(resp.TagIDs, t.ID)
+			resp.Tags = append(resp.Tags, t.Title)
+		}
 	}
 
-	// 封面与作者头像走同一个派生器（ADR-0034）：一次批量判定"这两张图能不能看"，
-	// 再按用途套样式。合成一次调用而不是两次，少一次查库。
-	derived := imagedisplay.MustResolve(ctx, h.display, displayViewer(viewer), []imagedisplay.Item{
-		{URL: a.Cover(), Purpose: imagedisplay.PurposeCover},
-		{URL: v.Author.Avatar, Purpose: imagedisplay.PurposeAvatar},
-	})
-	resp.Cover = derived[0]
-	resp.AuthorAvatar = derived[1]
-	resp.ContentDisplay = h.displayContent(ctx, viewer, a.Content())
+	// 将封面、作者头像与正文内嵌图合并为**单次** imagedisplay 批量派生与元数据查库，
+	// 消除原先 2 次 VisibilityByURL + 2 次 FindImageIDByURL 的 4 次串行查库。
+	var contentSrcs []string
+	if h.display != nil && strings.TrimSpace(a.Content()) != "" {
+		contentSrcs = imagedisplay.ExtractImgSrcs(a.Content())
+	}
+	items := make([]imagedisplay.Item, 2, 2+len(contentSrcs))
+	items[0] = imagedisplay.Item{URL: a.Cover(), Purpose: imagedisplay.PurposeCover}
+	items[1] = imagedisplay.Item{URL: v.Author.Avatar, Purpose: imagedisplay.PurposeAvatar}
+	for _, src := range contentSrcs {
+		items = append(items, imagedisplay.Item{URL: src, Purpose: imagedisplay.PurposeContent})
+	}
 
-	// 图片反查失败不影响主体：旧实现也是忽略错误。
-	if h.images != nil {
-		if a.Cover() != "" {
-			if id, err := h.images.FindImageIDByURL(ctx, a.Cover()); err == nil {
-				resp.CoverImageID = id
-			}
+	resolved := imagedisplay.MustResolveWithMeta(ctx, h.display, displayViewer(viewer), items)
+	resp.Cover = resolved.URLs[0]
+	resp.AuthorAvatar = resolved.URLs[1]
+	if len(contentSrcs) > 0 {
+		rewriteMap := make(map[string]string, len(contentSrcs))
+		for i, src := range contentSrcs {
+			rewriteMap[src] = resolved.URLs[2+i]
 		}
-		if v.Author.Avatar != "" {
-			if id, err := h.images.FindImageIDByURL(ctx, v.Author.Avatar); err == nil {
-				resp.AuthorAvatarImageID = id
+		resp.ContentDisplay = imagedisplay.RewriteImgSrcs(a.Content(), rewriteMap)
+	}
+
+	// 优先直接复用同一次 MetaByURL 查询返回的图库 ID；仅对未被该查询覆盖的地址
+	// （如管理员免闸门、闸门关闭或外链）补一次批量反查，失败同样忽略以保持原语义。
+	coverTrim := strings.TrimSpace(a.Cover())
+	avatarTrim := strings.TrimSpace(v.Author.Avatar)
+	needLookup := make([]string, 0, 2)
+	if coverTrim != "" {
+		if resolved.Queried[coverTrim] {
+			if id, ok := resolved.IDs[coverTrim]; ok {
+				cp := id
+				resp.CoverImageID = &cp
+			}
+		} else {
+			needLookup = append(needLookup, coverTrim)
+		}
+	}
+	if avatarTrim != "" {
+		if resolved.Queried[avatarTrim] {
+			if id, ok := resolved.IDs[avatarTrim]; ok {
+				cp := id
+				resp.AuthorAvatarImageID = &cp
+			}
+		} else if avatarTrim != coverTrim || len(needLookup) == 0 {
+			needLookup = append(needLookup, avatarTrim)
+		}
+	}
+	if h.images != nil && len(needLookup) > 0 {
+		if batch, ok := h.images.(BatchImageResolver); ok {
+			if ids, err := batch.FindImageIDsByURLs(ctx, needLookup); err == nil {
+				if resp.CoverImageID == nil && coverTrim != "" {
+					if id, found := ids[coverTrim]; found {
+						cp := id
+						resp.CoverImageID = &cp
+					}
+				}
+				if resp.AuthorAvatarImageID == nil && avatarTrim != "" {
+					if id, found := ids[avatarTrim]; found {
+						cp := id
+						resp.AuthorAvatarImageID = &cp
+					}
+				}
+			}
+		} else {
+			if resp.CoverImageID == nil && coverTrim != "" && !resolved.Queried[coverTrim] {
+				if id, err := h.images.FindImageIDByURL(ctx, a.Cover()); err == nil {
+					resp.CoverImageID = id
+				}
+			}
+			if resp.AuthorAvatarImageID == nil && avatarTrim != "" && !resolved.Queried[avatarTrim] {
+				if id, err := h.images.FindImageIDByURL(ctx, v.Author.Avatar); err == nil {
+					resp.AuthorAvatarImageID = id
+				}
 			}
 		}
 	}

@@ -49,7 +49,8 @@ CREATE TABLE IF NOT EXISTS `article_ai_score_record_models` (
   KEY `idx_article_ai_score_record_models_article_id` (`article_id`),
   KEY `idx_article_ai_score_record_models_user_id` (`user_id`),
   KEY `idx_article_ai_score_record_models_content_hash` (`content_hash`),
-  KEY `idx_article_ai_score_record_models_total_score` (`total_score`)
+  KEY `idx_article_ai_score_record_models_total_score` (`total_score`),
+  KEY `idx_ai_score_article_created` (`article_id`,`created_at` DESC,`id` DESC)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS `article_digg_models` (
@@ -98,7 +99,8 @@ CREATE TABLE IF NOT EXISTS `article_message_models` (
   `read_at` datetime(3) DEFAULT NULL,
   PRIMARY KEY (`id`),
   KEY `idx_msg_receiver_read_created` (`receiver_id`,`is_read`),
-  KEY `idx_article_message_models_action_user_id` (`action_user_id`)
+  KEY `idx_article_message_models_action_user_id` (`action_user_id`),
+  KEY `idx_msg_receiver_read_ts` (`receiver_id`,`is_read`,`deleted_at`,`created_at` DESC,`id` DESC)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS `article_models` (
@@ -128,6 +130,10 @@ CREATE TABLE IF NOT EXISTS `article_models` (
   KEY `idx_article_models_publish_status` (`publish_status`),
   KEY `idx_article_models_visibility_status` (`visibility_status`),
   KEY `idx_article_models_reviewed_by` (`reviewed_by`),
+  KEY `idx_article_public_created` (`publish_status`,`visibility_status`,`deleted_at`,`created_at` DESC,`id` DESC),
+  KEY `idx_article_author_created` (`author_id`,`deleted_at`,`created_at` DESC,`id` DESC),
+  KEY `idx_article_author_views` (`author_id`,`deleted_at`,`view_count` DESC,`id` DESC),
+  KEY `idx_article_status_updated` (`publish_status`,`deleted_at`,`updated_at`),
   CONSTRAINT `fk_article_models_user_model` FOREIGN KEY (`author_id`) REFERENCES `user_models` (`id`),
   CONSTRAINT `fk_category_models_article_list` FOREIGN KEY (`category_id`) REFERENCES `category_models` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
@@ -172,7 +178,9 @@ CREATE TABLE IF NOT EXISTS `article_review_task_models` (
   KEY `idx_article_review_task_models_author_id` (`author_id`),
   KEY `idx_article_review_task_models_article_publish_status` (`article_publish_status`),
   KEY `idx_article_review_task_models_status` (`status`),
-  KEY `idx_article_review_task_models_reviewed_by` (`reviewed_by`)
+  KEY `idx_article_review_task_models_reviewed_by` (`reviewed_by`),
+  KEY `idx_review_task_status_del_created` (`status`,`deleted_at`,`created_at`,`id`),
+  KEY `idx_review_task_article_status_del` (`article_id`,`status`,`deleted_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS `article_tag_models` (
@@ -454,6 +462,7 @@ CREATE TABLE IF NOT EXISTS `comment_models` (
   `status` tinyint DEFAULT '0',
   PRIMARY KEY (`id`),
   KEY `idx_article_root` (`article_id`,`root_id`),
+  KEY `idx_comment_article_root_del_status_created` (`article_id`,`root_id`,`deleted_at`,`status`,`created_at`,`id`),
   KEY `fk_comment_models_user_model` (`user_id`),
   KEY `fk_comment_models_parent_model` (`reply_id`),
   CONSTRAINT `fk_comment_models_article_model` FOREIGN KEY (`article_id`) REFERENCES `article_models` (`id`),
@@ -515,7 +524,9 @@ CREATE TABLE IF NOT EXISTS `image_models` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_image_object_key` (`object_key`),
   UNIQUE KEY `uk_image_hash` (`hash`),
-  KEY `idx_image_models_user_id` (`user_id`)
+  KEY `idx_image_models_user_id` (`user_id`),
+  KEY `idx_image_status_del_created` (`status`,`deleted_at`,`created_at` DESC),
+  KEY `idx_image_models_url` (`url`(255))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS `image_ref_models` (
@@ -555,7 +566,9 @@ CREATE TABLE IF NOT EXISTS `outbox_event_models` (
   KEY `idx_outbox_event_models_event_name` (`event_name`),
   KEY `idx_outbox_event_models_aggregate_id` (`aggregate_id`),
   KEY `idx_outbox_event_models_status` (`status`),
-  KEY `idx_outbox_event_models_available_at` (`available_at`)
+  KEY `idx_outbox_event_models_available_at` (`available_at`),
+  KEY `idx_outbox_status_available_id` (`status`,`available_at`,`id`),
+  KEY `idx_outbox_status_updated_id` (`status`,`updated_at`,`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 -- 项目（与合集并列的独立内容实体）主表。
@@ -668,6 +681,7 @@ CREATE TABLE IF NOT EXISTS `user_article_favor_models` (
   KEY `idx_user_article_favor_models_article_author_id` (`article_author_id`),
   KEY `fk_user_article_favor_models_user_model` (`user_id`),
   KEY `fk_favorite_models_article_list` (`favor_id`),
+  KEY `idx_favor_folder_del_created` (`favor_id`,`deleted_at`,`created_at` DESC,`id` DESC),
   CONSTRAINT `fk_favorite_models_article_list` FOREIGN KEY (`favor_id`) REFERENCES `favorite_models` (`id`),
   CONSTRAINT `fk_user_article_favor_models_article_model` FOREIGN KEY (`article_id`) REFERENCES `article_models` (`id`),
   CONSTRAINT `fk_user_article_favor_models_user_model` FOREIGN KEY (`user_id`) REFERENCES `user_models` (`id`)
@@ -683,6 +697,7 @@ CREATE TABLE IF NOT EXISTS `user_article_view_history_models` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_user_article_history` (`article_id`,`user_id`),
   KEY `fk_user_article_view_history_models_user_model` (`user_id`),
+  KEY `idx_history_user_del_updated` (`user_id`,`deleted_at`,`updated_at` DESC,`id` DESC),
   CONSTRAINT `fk_user_article_view_history_models_article_model` FOREIGN KEY (`article_id`) REFERENCES `article_models` (`id`),
   CONSTRAINT `fk_user_article_view_history_models_user_model` FOREIGN KEY (`user_id`) REFERENCES `user_models` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
@@ -734,7 +749,8 @@ CREATE TABLE IF NOT EXISTS `user_global_notif_models` (
   `is_read` tinyint(1) DEFAULT NULL,
   `read_at` datetime(3) DEFAULT NULL,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_user_global_notif` (`msg_id`,`user_id`)
+  UNIQUE KEY `uk_user_global_notif` (`msg_id`,`user_id`),
+  KEY `idx_user_global_notif_user` (`user_id`,`msg_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS `user_models` (

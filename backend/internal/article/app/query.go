@@ -19,7 +19,7 @@ import (
 func (s *Service) Detail(ctx context.Context, id domain.ArticleID, viewer domain.Viewer, onlyAdminAuthors bool) (*ArticleView, error) {
 	var view *ArticleView
 
-	err := s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
+	err := s.readOnly(ctx, func(ctx context.Context, r Repos) error {
 		a, err := r.Articles().Find(ctx, id)
 		if err != nil {
 			return err
@@ -71,7 +71,7 @@ func (s *Service) List(ctx context.Context, filter domain.Filter, page domain.Pa
 	var views []*ArticleView
 	var total int64
 
-	err := s.tx.WithinTx(ctx, func(ctx context.Context, r Repos) error {
+	err := s.readOnly(ctx, func(ctx context.Context, r Repos) error {
 		articles, count, err := r.Articles().List(ctx, filter, page)
 		if err != nil {
 			return err
@@ -119,6 +119,26 @@ func (s *Service) List(ctx context.Context, filter domain.Filter, page domain.Pa
 			}
 		}
 
+		// 批量取分类标题，消除每篇文章一次 Categories().Find 的 N+1 查询。
+		catIDSet := make(map[domain.CategoryID]struct{}, len(articles))
+		catIDs := make([]domain.CategoryID, 0, len(articles))
+		for _, a := range articles {
+			if cm := a.CategoryID(); cm != nil {
+				if _, seen := catIDSet[*cm]; !seen {
+					catIDSet[*cm] = struct{}{}
+					catIDs = append(catIDs, *cm)
+				}
+			}
+		}
+		categoryTitles := make(map[domain.CategoryID]string, len(catIDs))
+		if len(catIDs) > 0 {
+			if cats, err := r.Categories().FindMany(ctx, catIDs); err == nil {
+				for _, c := range cats {
+					categoryTitles[c.ID()] = c.Title()
+				}
+			}
+		}
+
 		views = make([]*ArticleView, 0, len(articles))
 		for _, a := range articles {
 			v := &ArticleView{
@@ -127,9 +147,7 @@ func (s *Service) List(ctx context.Context, filter domain.Filter, page domain.Pa
 				Tags:    tagViews(a.Tags(), titles),
 			}
 			if cm := a.CategoryID(); cm != nil {
-				if c, err := r.Categories().Find(ctx, *cm); err == nil {
-					v.CategoryName = c.Title()
-				}
+				v.CategoryName = categoryTitles[*cm]
 			}
 			views = append(views, v)
 		}

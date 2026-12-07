@@ -133,6 +133,21 @@ type TxManager interface {
 	WithinTx(ctx context.Context, fn func(ctx context.Context, r Repos) error) error
 }
 
+// readOnlyTxManager 是 TxManager 的可选只读通道：
+// 纯读用例不需要 BEGIN / COMMIT 事务，直接拿无事务仓储即可省掉两次 MySQL RTT，
+// 且避免在等待 Redis 账本读回期间持续占住事务连接。未实现该接口的替身自动回落 WithinTx。
+type readOnlyTxManager interface {
+	ReadOnly(ctx context.Context, fn func(ctx context.Context, r Repos) error) error
+}
+
+// readOnly 在无显式事务通道上执行纯读用例；未提供只读通道时平滑回落 WithinTx。
+func (s *Service) readOnly(ctx context.Context, fn func(ctx context.Context, r Repos) error) error {
+	if ro, ok := s.tx.(readOnlyTxManager); ok {
+		return ro.ReadOnly(ctx, fn)
+	}
+	return s.tx.WithinTx(ctx, fn)
+}
+
 // AuthorStatsPort 是跨模块写端口。
 //
 // 同步实现：由 adapter 把**当前事务句柄**交给装配层注入的写入函数
@@ -431,4 +446,3 @@ type ActivityPort interface {
 	// 新用户从来没创作过，这是正常状态。
 	DailyActivity(ctx context.Context, userID domain.UserID, days int) (map[string]int, error)
 }
-

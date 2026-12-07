@@ -121,6 +121,11 @@ func TestSearchDSLGolden(t *testing.T) {
 			viewer:           admin,
 			onlyAdminAuthors: true,
 		},
+		{
+			// AI 搜索问答需要 content_parts 分段，显式开启 IncludeContentParts 时才随 _source 取回。
+			name: "type1-AI搜索-携带content_parts",
+			req:  domain.Request{Type: 1, Sort: 1, Key: "golang 并发", PageMode: domain.PageModeHasMore, IncludeContentParts: true},
+		},
 	}
 
 	for _, c := range cases {
@@ -138,7 +143,7 @@ func TestSearchDSLGolden(t *testing.T) {
 			if err != nil {
 				t.Fatalf("编译 DSL 失败: %v", err)
 			}
-			body := buildBody(req, query, extraBodyBySort(req.Sort, req.Key))
+			body := buildBody(req, query, extraBodyBySort(req.Sort, req.Key, req.IncludeContentParts))
 
 			// json.Marshal 对 map 的键排序输出，所以同一份 DSL 的字节是稳定的。
 			// 用缩进格式：golden 是给人看的，diff 时一眼能看出改了哪个字段。

@@ -4,6 +4,7 @@ import (
 	"context"
 	redis_service "myblogx/internal/platform/redis"
 	"myblogx/internal/platform/redis/redis_site"
+	"strings"
 
 	"myblogx/conf"
 	articleapp "myblogx/internal/article/app"
@@ -79,16 +80,16 @@ func (r *siteImageResolver) URLByID(_ context.Context, id uint64) (string, error
 	return mediamysql.ResolveURLByID(r.db, id)
 }
 
-// IDsByURLs 批量由 URL 反查图片 ID。
-func (r *siteImageResolver) IDsByURLs(_ context.Context, urls []string) (map[string]uint64, error) {
-	out := make(map[string]uint64, len(urls))
-	for _, url := range urls {
-		id, ok, err := mediamysql.FindIDByURL(r.db, url)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			out[url] = id
+// IDsByURLs 批量由 URL 反查图片 ID（单次 IN 查询替代循环逐条查询）。
+func (r *siteImageResolver) IDsByURLs(ctx context.Context, urls []string) (map[string]uint64, error) {
+	byTrimmed, err := mediamysql.FindIDsByURLs(r.db.WithContext(ctx), urls)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]uint64, len(byTrimmed))
+	for _, raw := range urls {
+		if id, ok := byTrimmed[strings.TrimSpace(raw)]; ok {
+			out[raw] = id.Uint64()
 		}
 	}
 	return out, nil

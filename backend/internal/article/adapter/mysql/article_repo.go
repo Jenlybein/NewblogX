@@ -108,8 +108,9 @@ func (r *ArticleRepo) List(ctx context.Context, f domain.Filter, p domain.Page) 
 		return nil, 0, nil
 	}
 
+	// 列表页与站点地图从不读取 longtext 正文：显式 Omit("content") 跳过 InnoDB off-page LOB 读取与大包传输。
 	var rows []articleRow
-	if err := q.Order("created_at desc, id desc").Offset(p.Offset).Limit(p.Limit).Find(&rows).Error; err != nil {
+	if err := q.Omit("content").Order("created_at desc, id desc").Offset(p.Offset).Limit(p.Limit).Find(&rows).Error; err != nil {
 		return nil, 0, err
 	}
 
@@ -288,8 +289,10 @@ func (r *ArticleRepo) listByAuthor(ctx context.Context, authorID domain.UserID, 
 	if limit <= 0 {
 		return nil, nil
 	}
+	// 个人概览的最近/最热榜单只展示标题与计数，跳过 longtext 正文列读取。
 	var rows []articleRow
 	if err := r.db.WithContext(ctx).
+		Omit("content").
 		Where("author_id = ? AND deleted_at IS NULL", fromUserID(authorID)).
 		Order(order).
 		Limit(limit).

@@ -106,8 +106,9 @@ type Engine struct {
 
 // matcher 是一份不可变的匹配器（构建完成后只读）。
 type matcher struct {
-	dict  *trie.Trie
-	white *trie.Trie
+	dict     *trie.Trie
+	white    *trie.Trie
+	hasWhite bool
 	// meta 是"影子串 → 词条"，用于把 AC 命中的关键词还原成档位与类目。
 	meta map[string]Word
 }
@@ -215,8 +216,9 @@ func buildMatcher(words []Word, whitelist []string) (*matcher, error) {
 	// 一次性建树：trie.AddKeywords 每调一次都会重算整棵树的失败指针与关键词继承，
 	// 逐条加两万词会退化成 O(n²)。
 	return &matcher{
-		dict:  trie.New(keys...),
-		white: trie.New(whiteKeys...),
-		meta:  meta,
+		dict:     trie.New(keys...),
+		white:    trie.New(whiteKeys...),
+		hasWhite: len(whiteKeys) > 0,
+		meta:     meta,
 	}, nil
 }

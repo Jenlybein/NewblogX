@@ -1,6 +1,7 @@
+import hljs from "highlight.js/lib/core";
 import { describe, expect, it } from "vitest";
 
-import { renderArticleMarkdown } from "~/composables/useArticleMarkdown";
+import { extractArticleHeadings, renderArticleMarkdown } from "~/composables/useArticleMarkdown";
 
 describe("正文渲染：标题锚点", () => {
   it("为 h1-h4 生成稳定 id 与目录项，h5 不进目录", () => {
@@ -134,5 +135,36 @@ describe("正文渲染：内联 SVG", () => {
     const { html } = renderArticleMarkdown("![图](https://cdn.example.com/a.svg)");
 
     expect(html).toContain('<img src="https://cdn.example.com/a.svg"');
+  });
+});
+
+describe("性能不变量：hljs 去重别名与仅标题提取等价性", () => {
+  it("hljs 仅注册 13 套独立语法（别名走 registerAliases 避免 highlightAuto 重复扫描）且全部 23 个语言名可用", () => {
+    expect(hljs.listLanguages()).toHaveLength(13);
+
+    const allNames = [
+      "bash", "sh", "shell", "css", "diff", "go",
+      "javascript", "js", "json", "markdown", "md",
+      "plaintext", "text", "python", "py", "sql",
+      "typescript", "ts", "html", "xml", "vue", "yaml", "yml",
+    ];
+    for (const name of allNames) {
+      expect(hljs.getLanguage(name), `语言/别名 ${name} 应可解析`).toBeDefined();
+      const { html } = renderArticleMarkdown(`\`\`\`${name}\nhello\n\`\`\``);
+      expect(html, name).toContain(`language-${name}`);
+    }
+  });
+
+  it("extractArticleHeadings 与 renderArticleMarkdown 的目录提取逐项一致", () => {
+    const samples = [
+      "",
+      "   ",
+      "# 标题\n\n## 小节\n\n### 三级\n\n#### 四级\n\n##### 五级",
+      "## 重复\n\n## 重复\n\n::: note 提醒\n## 提示块小节\n## 重复\n:::",
+      "# 公式 $x^2$\n\n$$\ny = 1\n$$\n\n## 尾节",
+    ];
+    for (const sample of samples) {
+      expect(extractArticleHeadings(sample)).toEqual(renderArticleMarkdown(sample).headings);
+    }
   });
 });

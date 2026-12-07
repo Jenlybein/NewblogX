@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, watch } from "vue";
+import { computed, defineAsyncComponent, onMounted, ref, watch } from "vue";
 import {
   darkTheme,
   NConfigProvider,
@@ -15,8 +15,6 @@ import sora600Woff2 from "@fontsource/sora/files/sora-latin-600-normal.woff2";
 import sora700Woff2 from "@fontsource/sora/files/sora-latin-700-normal.woff2";
 import interWoff2 from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2";
 import tokensCss from "~/assets/css/tokens.css?raw";
-import CursorCharm from "~/components/deco/CursorCharm.vue";
-import JellyAiPanel from "~/components/jelly/JellyAiPanel.vue";
 import JellyLauncher from "~/components/jelly/JellyLauncher.vue";
 import { provideJellyAssistant } from "~/composables/useJellyAssistant";
 import { provideJellyReaderContext } from "~/composables/useJellyReaderContext";
@@ -32,6 +30,9 @@ import {
   brandTitle,
 } from "~/utils/brand";
 
+const CursorCharm = defineAsyncComponent(() => import("~/components/deco/CursorCharm.vue"));
+const JellyAiPanel = defineAsyncComponent(() => import("~/components/jelly/JellyAiPanel.vue"));
+
 const route = useRoute();
 const uiStore = useUiStore();
 const siteStore = useSiteStore();
@@ -42,6 +43,36 @@ const isWriteRoute = computed(() => route.path === "/studio/write" || route.path
 void siteStore.ensurePublicBootstrap();
 const jellyAssistant = provideJellyAssistant();
 const jellyReaderContext = provideJellyReaderContext();
+
+// 按需挂载 AI 面板（与 DeferredAuthModal 同口径）：
+// 首次打开或本机已有未过期对话记录时锁存挂载，既保住 5 分钟断点续传与跨标签页同步，
+// 又把 2000+ 行面板与 Markdown/highlight.js/KaTeX 彻底拆出首屏阻塞入口包。
+const jellyPanelMounted = ref(false);
+watch(
+  () => jellyAssistant.isOpen.value,
+  (open) => {
+    if (open) {
+      jellyPanelMounted.value = true;
+    }
+  },
+  { immediate: true },
+);
+onMounted(() => {
+  if (jellyPanelMounted.value) {
+    return;
+  }
+  try {
+    for (let index = 0; index < window.localStorage.length; index += 1) {
+      const key = window.localStorage.key(index);
+      if (key && key.startsWith("jelly:chat:")) {
+        jellyPanelMounted.value = true;
+        break;
+      }
+    }
+  } catch {
+    // 隐私模式或禁用存储时忽略，点开浮球时照常按需加载。
+  }
+});
 
 const theme = computed<GlobalTheme | null>(() => (uiStore.theme === "dark" ? darkTheme : null));
 
@@ -164,9 +195,10 @@ watch(
                      默认 / 创作 / 写作三个布局全部覆盖，跨布局跳页不断流。
                      ClientOnly：视口/AnimatePresence 退场仅在客户端有意义。 -->
                 <ClientOnly>
-                  <CursorCharm />
+                  <CursorCharm v-if="siteStore.deco?.charm?.enable" />
                   <JellyLauncher :assistant="jellyAssistant" :avoid-bottom-bar="isWriteRoute" />
                   <JellyAiPanel
+                    v-if="jellyPanelMounted"
                     :assistant="jellyAssistant"
                     :reader-context="jellyReaderContext"
                     :ai-info="siteStore.aiInfo"

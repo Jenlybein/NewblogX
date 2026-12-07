@@ -125,9 +125,12 @@ export function installAwaitableAsyncData(env: AwaitableAsyncDataEnv = {}) {
  * 给 `useNuxtApp()` 一个最小替身：composable 在跨 await 之后要用 `runWithContext`
  * 把第二次取数包回 Nuxt 上下文里（服务端渲染的真实约束），测试里只需要直通执行。
  */
-export function installFakeNuxtApp() {
+export function installFakeNuxtApp(env: AwaitableAsyncDataEnv = {}) {
+  const payloadData = env.payloadData ?? {};
   vi.stubGlobal("useNuxtApp", () => ({
-    isHydrating: false,
+    isHydrating: env.hydrating ?? false,
+    payload: { data: payloadData },
     runWithContext: <T>(run: () => T) => run(),
   }));
+  return { payloadData };
 }

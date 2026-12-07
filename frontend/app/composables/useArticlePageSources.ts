@@ -186,11 +186,14 @@ export async function useArticlePageSources(options: ArticlePageSourcesOptions) 
     };
   }
 
-  /** 页面在登录初始化完成后调用：取一次私有态并补进当前正文。 */
+  /** 页面在登录初始化完成后调用：取一次私有态并补进当前正文（有评论时同步补齐评论私有态）。 */
   async function refreshArticlePrivate() {
     await articlePrivateSource.refresh();
     const state = articlePrivateSource.data.value ?? null;
     applyArticlePrivateState(state);
+    if (commentsPager.currentItems.value.length > 0) {
+      await commentsPager.refreshCurrentPage().catch(() => null);
+    }
     return state;
   }
 
@@ -214,31 +217,8 @@ export async function useArticlePageSources(options: ArticlePageSourcesOptions) 
     { server: false, lazy: true, immediate: false },
   );
 
-  // 评论分页首屏：客户端跳转时后台取（先出骨架），服务端与首屏 hydration 等它（SSR 内容 / 不闪）。
-  // 服务端渲染的评论条目要匿名化：评论的"我点过赞""和作者的关系"都是登录用户私有状态；
-  // 客户端侧 30 秒内重进同一篇文章直接命中缓存（缓存里同样不含私有态）。
-  const commentsPager = await usePagedResourceCache<CommentRootItem>({
-    cacheKey: () => readerArticleCommentsCacheKey(articleId.value),
-    pageSize: () => ROOT_COMMENT_PAGE_SIZE,
-    initialLoad: mode === "navigation" ? "background" : "block",
-    swrCache: activeSwrCache,
-    sanitizeForCache: (page) => ({
-      ...page,
-      items: withoutPrivateFieldsFromItems(page.items),
-    }),
-    fetchPage: async (page, limit) => {
-      try {
-        const payload = await fetchComments(articleId.value, page, limit);
-        return mode === "server"
-          ? { items: withoutPrivateFieldsFromItems(payload.items), hasMore: payload.hasMore }
-          : payload;
-      } catch {
-        // 评论区失败不抛错：评论是次要数据，不能把整页带崩。
-        return { items: [], hasMore: false };
-      }
-    },
-  });
-
+  // 先启动作者第二波，再等待评论分页：正文先于评论回来时作者统计立即发起，
+  // 不必被慢评论接口串行卡住（消除 commentsPager → authorWave 的隐藏瀑布）。
   const authorWave = (async () => {
     await articleSource;
     if (!authorId.value) {
@@ -259,8 +239,63 @@ export async function useArticlePageSources(options: ArticlePageSourcesOptions) 
     await Promise.allSettled(tasks);
   })();
 
+  const payloadData = (nuxtApp as { payload?: { data?: Record<string, unknown> } } | null)?.payload?.data;
+  // 首屏 hydration 优先复用 SSR 写入 payload 的匿名评论第 1 页（与 useHomePageSources 同口径），
+  // 消除水合期重复 GET /api/comments 与 30s 匿名 SSR 缓存窗口内的评论区 Hydration Mismatch。
+  const readHydratedCommentsPage1 = (): ArticleCommentsPage | null => {
+    if (mode !== "hydration") return null;
+    const cached = payloadData?.[readerArticleCommentsCacheKey(articleId.value)] as ArticleCommentsPage | undefined;
+    if (cached && Array.isArray(cached.items)) {
+      return {
+        items: withoutPrivateFieldsFromItems(cached.items),
+        hasMore: Boolean(cached.hasMore),
+      };
+    }
+    return null;
+  };
+  let hydratedCommentsConsumed = false;
+
+  // 评论分页首屏：客户端跳转时后台取（先出骨架），服务端与首屏 hydration 等它（SSR 内容 / 不闪）。
+  // 服务端渲染的评论条目要匿名化：评论的"我点过赞""和作者的关系"都是登录用户私有状态；
+  // 客户端侧 30 秒内重进同一篇文章直接命中缓存（缓存里同样不含私有态）。
+  const commentsPager = await usePagedResourceCache<CommentRootItem>({
+    cacheKey: () => readerArticleCommentsCacheKey(articleId.value),
+    pageSize: () => ROOT_COMMENT_PAGE_SIZE,
+    initialLoad: mode === "navigation" ? "background" : "block",
+    swrCache: activeSwrCache,
+    sanitizeForCache: (page) => ({
+      ...page,
+      items: withoutPrivateFieldsFromItems(page.items),
+    }),
+    fetchPage: async (page, limit) => {
+      if (page === 1 && !hydratedCommentsConsumed) {
+        hydratedCommentsConsumed = true;
+        const fromPayload = readHydratedCommentsPage1();
+        if (fromPayload) {
+          return fromPayload;
+        }
+      }
+      try {
+        const payload = await fetchComments(articleId.value, page, limit);
+        return mode === "server"
+          ? { items: withoutPrivateFieldsFromItems(payload.items), hasMore: payload.hasMore }
+          : payload;
+      } catch {
+        // 评论区失败不抛错：评论是次要数据，不能把整页带崩。
+        return { items: [], hasMore: false };
+      }
+    },
+  });
+
   if (mode === "server") {
     await Promise.all([articleSource, scoreSource, commentsPager.ready, authorWave]);
+    const page1 = commentsPager.pages.value[1];
+    if (payloadData && page1) {
+      payloadData[readerArticleCommentsCacheKey(articleId.value)] = {
+        items: withoutPrivateFieldsFromItems(page1.items),
+        hasMore: Boolean(page1.hasMore),
+      } satisfies ArticleCommentsPage;
+    }
   }
 
   /**

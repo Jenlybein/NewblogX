@@ -1,11 +1,9 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, defineAsyncComponent } from "vue";
 import { NButton } from "naive-ui";
 import BannerCarousel from "~/components/article/BannerCarousel.vue";
 import BrandGlassHeroTitle from "~/components/brand/GlassHeroTitle.vue";
 import HomeFeedSection from "~/components/home/HomeFeedSection.vue";
-import HomeInkFluid from "~/components/home/HomeInkFluid.vue";
-import HomePixelTrail from "~/components/home/HomePixelTrail.vue";
 import HomePinnedSection from "~/components/home/HomePinnedSection.vue";
 import HomeSidebar from "~/components/home/HomeSidebar.vue";
 import { useHomePageSources } from "~/composables/useHomePageSources";
@@ -15,10 +13,12 @@ import { useSectionReveal } from "~/composables/useSectionReveal";
 import { BRAND, brandDescription, brandFullName } from "~/utils/brand";
 import { webSiteJsonLd } from "~/utils/seo";
 
+// 两套首屏指针画布均为纯客户端装饰且互斥渲染：按需拆包，只下载当前启用的那一套。
+const HomeInkFluid = defineAsyncComponent(() => import("~/components/home/HomeInkFluid.vue"));
+const HomePixelTrail = defineAsyncComponent(() => import("~/components/home/HomePixelTrail.vue"));
+
 const siteStore = useSiteStore();
 
-// 首屏指针尾迹样式（后台 deco.home_trail 可切）：默认像素尾迹，`smoke` 时回到指针墨流。
-// 空值 / 未知值一律按 pixel 处理，老配置与后台漏写都不会改变默认观感。
 // 首屏指针尾迹样式（后台 deco.home_trail 可切）：默认像素尾迹，`smoke` 时回到指针墨流。
 // 空值 / 未知值一律按 pixel 处理，老配置与后台漏写都不会改变默认观感。
 // 开发时可以用 `?trail=smoke|pixel` 临时预览另一套，不改后台配置（生产不认这个参数）。
@@ -128,15 +128,17 @@ async function handleRetryLatest() {
     -->
     <section ref="coverRevealTarget" class="home-cover" data-home-hero>
       <!-- 2 指针尾迹：默认「像素尾迹」（后台 deco.home_trail 可切回烟雾墨流），纯装饰、不吃点击 -->
-      <HomePixelTrail v-if="trailMode === 'pixel'" class="home-cover__ink" aria-hidden="true" />
-      <HomeInkFluid
-        v-else
-        class="home-cover__ink"
-        aria-hidden="true"
-        :intensity="0.95"
-        :tint="0.5"
-        :force="0.7"
-      />
+      <ClientOnly>
+        <HomePixelTrail v-if="trailMode === 'pixel'" class="home-cover__ink" aria-hidden="true" />
+        <HomeInkFluid
+          v-else
+          class="home-cover__ink"
+          aria-hidden="true"
+          :intensity="0.95"
+          :tint="0.5"
+          :force="0.7"
+        />
+      </ClientOnly>
 
       <!-- 3 色带：黄 / 功能蓝 / 珊瑚，仅首屏可作装饰（3 条，窄屏只留 1 条） -->
       <div class="home-cover__bands motion-reveal" :style="revealStyle" aria-hidden="true">

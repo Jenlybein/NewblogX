@@ -172,6 +172,137 @@ describe("useArticlePageSources：正文优先 + 第一波并行 + 作者第二�
     expect(sources.authorInfo.value).toEqual({ article_count: 3 });
   });
 
+  it("服务端无瀑布：正文先于评论返回时，作者统计第二波立即发起，不必等评论完成", async () => {
+    installAwaitableAsyncData();
+    installFakeNuxtApp();
+    const fakes = createArticleFakes("server");
+
+    const pendingSources = runInScope(() => useArticlePageSources(fakes.options));
+    await flushPromises();
+
+    // 正文先到，评论故意保持挂起：作者统计只依赖 author_id，必须此刻立即发起。
+    fakes.article.resolve(makeArticle());
+    await flushPromises();
+    expect(fakes.starts).toContain("author-info");
+
+    fakes.comments.resolve({ items: [] as CommentRootItem[], hasMore: false });
+    fakes.score.resolve(null);
+    fakes.authorInfo.resolve({ article_count: 3 } as ArticleAuthorInfo);
+    fakes.authorProfile.resolve(null);
+    const sources = await pendingSources;
+    expect(sources.authorInfo.value).toEqual({ article_count: 3 });
+  });
+
+  it("首屏 hydration 复用 SSR 写入 payload 的匿名评论第 1 页（零二次请求、零私有态、预热 SWR 且手工刷新仍真发请求）", async () => {
+    installAwaitableAsyncData();
+    const payloadStore: Record<string, unknown> = {};
+    // 模拟 Nuxt 4 真实约束：await 之后再调 useNuxtApp() 会丢上下文，必须在同步段捕获。
+    let nuxtContextAlive = true;
+    vi.stubGlobal("useNuxtApp", () => {
+      if (!nuxtContextAlive) {
+        throw new Error("[nuxt] composable called outside Nuxt context after await");
+      }
+      return {
+        isHydrating: false,
+        payload: { data: payloadStore },
+        runWithContext: <T>(run: () => T) => run(),
+      };
+    });
+
+    try {
+      await runInScope(() =>
+        useArticlePageSources({
+          mode: "server",
+          articleId: ARTICLE_ID,
+          fetchArticle: async () => makeArticle(),
+          fetchScore: async () => null,
+          fetchComments: async () => {
+            await Promise.resolve();
+            nuxtContextAlive = false;
+            return {
+              items: [
+                {
+                  id: "c1",
+                  content: "SSR 首屏评论",
+                  is_digg: true,
+                  relation: 1,
+                } as unknown as CommentRootItem,
+              ],
+              hasMore: true,
+            };
+          },
+          fetchAuthorInfo: async () => ({ article_count: 3 } as ArticleAuthorInfo),
+          fetchAuthorProfile: async () => null,
+        }),
+      );
+
+      const serialized = payloadStore["article-comments:a1"] as {
+        items: Array<Record<string, unknown>>;
+        hasMore: boolean;
+      };
+      expect(serialized).toBeDefined();
+      expect(serialized.hasMore).toBe(true);
+      expect(serialized.items).toEqual([{ id: "c1", content: "SSR 首屏评论" }]);
+      expect("is_digg" in serialized.items[0]!).toBe(false);
+      expect("relation" in serialized.items[0]!).toBe(false);
+
+      // 首屏 hydration：直接消费匿名 payload，零次评论网络请求，并预热 30s SWR。
+      nuxtContextAlive = true;
+      const cache = createReaderSwrCache({ now: () => 1_000 });
+      const hydrationFetchComments = vi.fn(async () => ({
+        items: [
+          {
+            id: "c1",
+            content: "SSR 首屏评论",
+            is_digg: true,
+            relation: 2,
+          } as unknown as CommentRootItem,
+        ],
+        hasMore: true,
+      }));
+      const hydrated = await runInScope(() =>
+        useArticlePageSources({
+          mode: "hydration",
+          articleId: ARTICLE_ID,
+          swrCache: cache,
+          fetchArticle: async () => makeArticle(),
+          fetchScore: async () => null,
+          fetchComments: hydrationFetchComments,
+          fetchAuthorInfo: async () => ({ article_count: 3 } as ArticleAuthorInfo),
+          fetchAuthorProfile: async () => null,
+          fetchArticlePrivate: async () => ({ is_digg: true, is_favor: false, digg_count: 9, favor_count: 2 }),
+        }),
+      );
+
+      expect(hydrationFetchComments).not.toHaveBeenCalled();
+      expect(hydrated.commentsPager.currentItems.value).toEqual([{ id: "c1", content: "SSR 首屏评论" }]);
+      expect(hydrated.commentsPager.hasNextPage.value).toBe(true);
+      const cachedPage1 = cache.read<{ items: Array<Record<string, unknown>> }>("article-comments:a1#1");
+      expect(cachedPage1.state).toBe("fresh");
+      if (cachedPage1.state !== "miss") {
+        expect("is_digg" in cachedPage1.value.items[0]!).toBe(false);
+        expect("relation" in cachedPage1.value.items[0]!).toBe(false);
+      }
+
+      // 登录态补取：带鉴权刷新正文私有态并同步补齐当前页评论私有态，同时 30s SWR 仍零私有字段。
+      await hydrated.refreshArticlePrivate();
+      expect(hydrationFetchComments).toHaveBeenCalledTimes(1);
+      expect((hydrated.commentsPager.currentItems.value[0] as unknown as Record<string, unknown>).is_digg).toBe(true);
+      const cachedAfterPrivate = cache.read<{ items: Array<Record<string, unknown>> }>("article-comments:a1#1");
+      expect(cachedAfterPrivate.state).toBe("fresh");
+      if (cachedAfterPrivate.state !== "miss") {
+        expect("is_digg" in cachedAfterPrivate.value.items[0]!).toBe(false);
+        expect("relation" in cachedAfterPrivate.value.items[0]!).toBe(false);
+      }
+
+      // 手工刷新评论页：必须真发请求（ADR-0016 约束 6）。
+      await hydrated.commentsPager.refreshCurrentPage();
+      expect(hydrationFetchComments).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("首屏 hydration：作者资料不重复请求（payload 里已有），作者主页资料仍补齐", async () => {
     installAwaitableAsyncData();
     installFakeNuxtApp();

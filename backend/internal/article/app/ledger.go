@@ -83,13 +83,20 @@ func (l CountLedger) Authoritative(
 	for id, base := range persisted {
 		delta := pending[id]
 		out[id] = domain.Counters{
-			View:    base.View + delta.View,
-			Digg:    base.Digg + delta.Digg,
-			Comment: base.Comment + delta.Comment,
-			Favor:   base.Favor + delta.Favor,
+			View:    clampNonNegative(base.View + delta.View),
+			Digg:    clampNonNegative(base.Digg + delta.Digg),
+			Comment: clampNonNegative(base.Comment + delta.Comment),
+			Favor:   clampNonNegative(base.Favor + delta.Favor),
 		}
 	}
 	return out, nil
+}
+
+func clampNonNegative(v int) int {
+	if v < 0 {
+		return 0
+	}
+	return v
 }
 
 // ApplyTo 把权威计数写回文章聚合。

@@ -3,8 +3,12 @@ package redis_ai_run_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-redis/redis/v8"
 
 	"myblogx/internal/kernel/ctype"
 	redis_service "myblogx/internal/platform/redis"
@@ -122,5 +126,65 @@ func TestRunMetaAndStreamXRANGECatchUpAndTTL(t *testing.T) {
 	expiredEvents, err := redis_ai_run.ReadEventsAfter(deps, ctx, runID, "")
 	if err != nil || len(expiredEvents) != 0 {
 		t.Fatalf("events should expire after 5m, got %+v err=%v", expiredEvents, err)
+	}
+}
+
+type failStandaloneExpireHook struct {
+	sawTxPipeline bool
+}
+
+func (h *failStandaloneExpireHook) BeforeProcess(ctx context.Context, cmd redis.Cmder) (context.Context, error) {
+	if strings.EqualFold(cmd.Name(), "expire") {
+		return ctx, errors.New("injected standalone expire failure")
+	}
+	return ctx, nil
+}
+
+func (h *failStandaloneExpireHook) AfterProcess(context.Context, redis.Cmder) error { return nil }
+
+func (h *failStandaloneExpireHook) BeforeProcessPipeline(ctx context.Context, cmds []redis.Cmder) (context.Context, error) {
+	var hasMulti, hasXAdd, hasExpire bool
+	for _, cmd := range cmds {
+		switch strings.ToLower(cmd.Name()) {
+		case "multi":
+			hasMulti = true
+		case "xadd":
+			hasXAdd = true
+		case "expire":
+			hasExpire = true
+		}
+	}
+	if hasMulti && hasXAdd && hasExpire {
+		h.sawTxPipeline = true
+	}
+	return ctx, nil
+}
+
+func (h *failStandaloneExpireHook) AfterProcessPipeline(context.Context, []redis.Cmder) error {
+	return nil
+}
+
+// TestAppendEventSetsTTLAtomicallyInTxPipeline 覆盖 INV-RUNHUB-004（ADR-0038 约束 4）：
+// AppendEvent 必须在同一 TxPipeline 内原子执行 XADD 与 EXPIRE，禁止吞掉 EXPIRE 错误导致无 TTL 永久泄漏。
+func TestAppendEventSetsTTLAtomicallyInTxPipeline(t *testing.T) {
+	mr := testutil.SetupMiniRedis(t)
+	deps := testOptions()
+	hook := &failStandaloneExpireHook{}
+	deps.Client.AddHook(hook)
+
+	runID := ctype.NewID(56520)
+	_, _, eventsKey := redis_ai_run.KeyNames(ctype.NewID(200), runID)
+	ev, err := redis_ai_run.AppendEvent(deps, context.Background(), runID, "done", json.RawMessage(`{"finished_at":1}`), 5*time.Minute, 500)
+	if err != nil {
+		t.Fatalf("AppendEvent failed: %v", err)
+	}
+	if ev.Cursor == "" {
+		t.Fatal("expected non-empty stream cursor")
+	}
+	if !hook.sawTxPipeline {
+		t.Fatal("expected AppendEvent to run XADD and EXPIRE inside an atomic TxPipeline")
+	}
+	if ttl := mr.TTL(eventsKey); ttl <= 0 {
+		t.Fatalf("expected positive TTL on %s, got %v (unbounded stream key leak)", eventsKey, ttl)
 	}
 }

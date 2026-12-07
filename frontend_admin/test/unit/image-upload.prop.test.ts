@@ -120,6 +120,9 @@ describe("BUG-221: admin imageUploadCore audit-status and QETag properties", () 
 
         const host = getQiniuUploadHost(region);
         expect(host).toMatch(/^https:\/\/upload[a-z0-9-]*\.qiniup\.com$/);
+        expect(getQiniuUploadHost("constructor")).toBe("https://upload.qiniup.com");
+        expect(getQiniuUploadHost("toString")).toBe("https://upload.qiniup.com");
+        expect(getQiniuUploadHost("__proto__")).toBe("https://upload.qiniup.com");
 
         const transport: ImageUploadTransport = {
           createTask: async (req) =>

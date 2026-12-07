@@ -182,6 +182,7 @@ type RunManager struct {
 
 	mu            sync.Mutex
 	activeRuns    map[ctype.ID]*activeRun
+	finishingRuns map[ctype.ID]chan struct{}
 	domActiveRuns map[ctype.ID]struct{}
 	wg            sync.WaitGroup
 }
@@ -245,6 +246,7 @@ func NewRunManager(opts ManagerOptions) *RunManager {
 		shutdownCtx:       shutdownCtx,
 		shutdownCancel:    shutdownCancel,
 		activeRuns:        make(map[ctype.ID]*activeRun),
+		finishingRuns:     make(map[ctype.ID]chan struct{}),
 		domActiveRuns:     make(map[ctype.ID]struct{}),
 	}
 }
@@ -414,10 +416,14 @@ func (m *RunManager) CreateRun(ctx context.Context, userID ctype.ID, isAdmin boo
 	m.mu.Lock()
 	active := m.activeRuns[runID]
 	active.cancel = cancel
+	earlyCanceled := active.canceledByUser.Load()
 	if req.DOMMode && req.DOMSnapshot != nil {
 		active.cacheDOMSnapshot(req.DOMSnapshot)
 	}
 	m.mu.Unlock()
+	if earlyCanceled {
+		cancel()
+	}
 
 	m.hub.OpenRun(runID)
 	m.wg.Add(1)
@@ -506,7 +512,7 @@ func (m *RunManager) Subscribe(
 
 	// 先挂 RunHub 再读 XRANGE，配合游标去重保证「零漏帧、零重复帧、零阻塞 Redis 连接」。
 	sub, unsubscribe := m.hub.Subscribe(runID)
-	defer unsubscribe()
+	defer func() { unsubscribe() }()
 
 	lastCursor := strings.TrimSpace(afterCursor)
 	isResume := lastCursor != ""
@@ -525,17 +531,45 @@ func (m *RunManager) Subscribe(
 		return replayErr
 	}
 
+	resubscribeAfterOverflow := func() (bool, error) {
+		// 消费过慢触发溢出：先重新挂上 RunHub 再非阻塞 XRANGE 补齐，继续推流直到真实终态，
+		// 避免运行态仍活跃时静默关闭 SSE 导致前端把截断回答误判为 done。
+		unsubscribe()
+		sub, unsubscribe = m.hub.Subscribe(runID)
+		seen, replayErr := m.replayMissed(ctx, runID, &lastCursor, false, onEvent)
+		if replayErr != nil || seen {
+			return true, replayErr
+		}
+		latest, metaErr := m.store.GetRunMeta(ctx, runID)
+		if metaErr == nil && latest != nil && latest.Status.IsTerminal() && !m.hub.IsActive(runID) {
+			_, finalErr := m.replayMissed(ctx, runID, &lastCursor, false, onEvent)
+			return true, finalErr
+		}
+		return false, nil
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-sub.Overflowed():
-			// 消费过慢触发溢出：用非阻塞 XRANGE 追齐后结束本轮，由客户端决定是否重连。
-			_, replayErr := m.replayMissed(ctx, runID, &lastCursor, false, onEvent)
-			return replayErr
+			done, replayErr := resubscribeAfterOverflow()
+			if done {
+				return replayErr
+			}
 		case ev, ok := <-sub.Events():
 			if !ok {
-				// 通道关闭说明运行已结束，做一次收尾 XRANGE 确保终态帧未漏。
+				// Publish 溢出时会同时关闭 overflow 与 ch；若 select 先命中 ch 关闭，按溢出路径重挂补齐。
+				select {
+				case <-sub.Overflowed():
+					done, replayErr := resubscribeAfterOverflow()
+					if done {
+						return replayErr
+					}
+					continue
+				default:
+				}
+				// 通道正常关闭说明运行已结束，做一次收尾 XRANGE 确保终态帧未漏。
 				_, replayErr := m.replayMissed(ctx, runID, &lastCursor, false, onEvent)
 				return replayErr
 			}
@@ -555,30 +589,56 @@ func (m *RunManager) Subscribe(
 
 // CancelRun 校验归属并立即取消后台运行态的 ctx（立刻中止上游 LLM 计费）、发射 canceled 终态并释放锁。
 func (m *RunManager) CancelRun(ctx context.Context, userID, runID ctype.ID) error {
-	meta, err := m.VerifyAccess(ctx, userID, runID)
-	if err != nil {
+	if _, err := m.VerifyAccess(ctx, userID, runID); err != nil {
 		return err
+	}
+
+	waitDone := func(ch <-chan struct{}) {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+		case <-time.After(1 * time.Second):
+		}
 	}
 
 	m.mu.Lock()
 	active := m.activeRuns[runID]
-	m.mu.Unlock()
-
 	if active != nil {
 		active.canceledByUser.Store(true)
-		if active.cancel != nil {
-			active.cancel()
+		cancelFn := active.cancel
+		m.mu.Unlock()
+		if cancelFn != nil {
+			cancelFn()
 		}
-		select {
-		case <-active.done:
-		case <-ctx.Done():
-		case <-time.After(1 * time.Second):
-		}
+		waitDone(active.done)
 		return nil
 	}
+	if finishingDone, ok := m.finishingRuns[runID]; ok {
+		m.mu.Unlock()
+		waitDone(finishingDone)
+		return nil
+	}
+	orphanDone := make(chan struct{})
+	m.finishingRuns[runID] = orphanDone
+	m.mu.Unlock()
 
+	defer func() {
+		m.mu.Lock()
+		delete(m.finishingRuns, runID)
+		m.mu.Unlock()
+		close(orphanDone)
+	}()
+
+	// 重新读取最新元数据：防止 VerifyAccess 后 executeRun 刚好落完终态，基于陈旧 running 重复发射 canceled。
+	latestMeta, err := m.store.GetRunMeta(ctx, runID)
+	if err != nil {
+		return apperr.Wrap(apperr.CodeCommonServiceFailed, err)
+	}
+	if latestMeta == nil {
+		return nil
+	}
 	// 已经处于终态时幂等成功，并兜底释放可能残留的用户锁。
-	if meta.Status.IsTerminal() {
+	if latestMeta.Status.IsTerminal() {
 		_ = m.store.ReleaseUserLock(ctx, userID, runID)
 		return nil
 	}
@@ -665,22 +725,30 @@ func (m *RunManager) executeRun(
 			return
 		}
 		active.abortPendingTools()
-		if active.cancel != nil {
-			active.cancel()
+
+		m.mu.Lock()
+		cancelFn := active.cancel
+		delete(m.activeRuns, active.runID)
+		delete(m.domActiveRuns, active.runID)
+		// 释放并发槽位的同时转入 finishingRuns，直到终态帧与 RunMeta 落盘完毕再移除，
+		// 既避免客户端收到 done 后立刻重发撞槽位/用户锁，又阻止并发 CancelRun 误判为孤立运行并双发终态。
+		m.finishingRuns[active.runID] = active.done
+		m.mu.Unlock()
+
+		if cancelFn != nil {
+			cancelFn()
 		}
 		cCtx, cCancel := cleanupCtx()
 		_ = m.store.ReleaseUserLock(cCtx, active.userID, active.runID)
 		cCancel()
-
-		m.mu.Lock()
-		delete(m.activeRuns, active.runID)
-		delete(m.domActiveRuns, active.runID)
-		m.mu.Unlock()
 	}
 
 	defer func() {
 		releaseRunResources()
 		m.hub.CloseRun(active.runID)
+		m.mu.Lock()
+		delete(m.finishingRuns, active.runID)
+		m.mu.Unlock()
 		close(active.done)
 	}()
 

@@ -1408,3 +1408,384 @@ invariants:
       - backend/internal/media/app/service.go:605-625
     counterexample_ref: docs/verification/counterexamples/INV-MEDIA-008-orphan-gc-concurrent-attach-toctou.md
     resolution: "TLC 在深度 9（9397 generated / 4393 distinct，exit=12）证伪：LiveRefs 返回 0 后、Remove 执行前的并发窗口内若旧图被新文章/轮播/收藏/头像或同哈希秒传引用，Remove 仍会删掉对象与图片行。已在 INV-MEDIA-005 显式声明静态重扫前提；后续开启 GC 前建议另立 ADR 引入两阶段标记（先 CAS pass -> orphaned 阻断 Attachable() 与秒传，再复扫真删）。"
+
+  # ── 协议 ③：CountLedger 并账、点赞幂等与 30s SWR / 匿名 SSR 缓存（ADR-0016） ──
+
+  - id: INV-LEDGER-001
+    module: article
+    statement: "PUT /articles/{id}/digg {liked: bool} 按目标态收敛且天然幂等：同态重复请求（已赞再传 true、未赞再传 false）绝不修改关系行、计数增量或发件箱通知，并照常返回当前权威 is_digg 与 digg_count；EventArticleDigg 通知严格仅在真实 false -> true 新增时发射。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "HTTP 入参校验强制 liked 字段必填（binding:\"required\"），空体返回 400 而非静默 false。"
+      - "article_digg_models 唯一索引由软删复活逻辑与 Exists/Add/Remove 原子事务保障。"
+      - "仅在单篇文章、2 名对称用户与最多 2 次真实关系变更的 PR 档界内穷举。"
+    bounds:
+      Users: "{u1, u2} (SYMMETRY UserSym)"
+      MaxDiggOps: 2
+      TTL: 1
+      MaxTime: 1
+    evidence_ref:
+      - docs/verification/tla/count_ledger_cache.tla#IdempotentDiggNoSideEffect
+      - docs/verification/tla/count_ledger_cache.cfg
+      - backend/internal/article/app/interaction.go:176-228
+      - backend/internal/article/app/digg_test.go:31-120
+      - docs/adr/0016-reader-rendering-and-cache-strategy.md
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过（171,468 generated / 17,856 distinct / depth 21）。"
+
+  - id: INV-LEDGER-002
+    module: article
+    statement: "digg_count / favor_count 并账采用 COUNT(关系行) 覆盖整列（recomputeArticleCount），即使经历 :syncing 残留的崩溃重放仍天然幂等；历史持久列漂移（初始 persistedDigg=1 而 diggRel={}）与 ADR-0016 §10 瞬时单次双算均在后续并账静默期收敛为严格等于真实关系行数，零累积漂移。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "外层 cron:sync_article:lock（TTL 30m）保证同一时刻至多一个实例执行 FlushArticleCounters。"
+      - "article_digg_models / user_article_favor_models 软删行带 deleted_at IS NOT NULL，COUNT(*) 仅统计活关系行。"
+      - "瞬时窗口内允许 ADR-0016 §10 接受的单次偏斜（见已证伪条目 INV-LEDGER-007）；仅断言 writes settled 且并账落盘后的自愈终态。"
+    bounds:
+      Users: "{u1, u2} (SYMMETRY UserSym)"
+      InitialPersistedDigg: "{0, 1}"
+      MaxDiggOps: 2
+      MaxFlusherCrashes: 1
+    evidence_ref:
+      - docs/verification/tla/count_ledger_cache.tla#ReconcileOverwriteNoCumulativeDrift
+      - backend/internal/article/adapter/mysql/counter_flush.go:63-98
+      - backend/internal/platform/rediscounter/flusher.go:53-144
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC（含历史漂移初态与 1 次 mid-flush 崩溃重放）0 违例通过。"
+
+  - id: INV-LEDGER-003
+    module: article
+    statement: "所有读面与写响应统一经 CountLedger.Authoritative 合成权威绝对计数（persisted + pending，并已修复负值归零钳位防止 :syncing 窗口泄露 -1）；reportArticleWrite 使用写响应权威绝对值回填渲染态（不做本地 ±1），空响应不 patch 不造脏值，且一律主动失效客户端 SWR 正文键 readerArticleCacheKey(id)、不触碰匿名 SSR 缓存。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "所有文章读面（详情、列表、收藏内容、热门置顶、作者置顶、点赞/收藏写响应）均调用 app.CountLedger。"
+      - "CountLedger.Authoritative 通过 clampNonNegative 将负和钳位至 0（CountLedger.Pending 仍保留原始有符号增量）。"
+      - "页面仅通过 useArticlePageSources.reportArticleWrite 上报写结果，不直接操作缓存单例。"
+    bounds:
+      Users: "{u1, u2} (SYMMETRY UserSym)"
+      MaxDiggOps: 2
+      ClampLedger: true
+      ReportKinds: "{none, authoritative, null_resp}"
+    evidence_ref:
+      - docs/verification/tla/count_ledger_cache.tla#UnifiedReadAuthorityAndWriteBackfill
+      - docs/verification/tla/count_ledger_cache.tla#RawCountLedgerNonNegative
+      - docs/verification/counterexamples/INV-LEDGER-003-prefix-raw-negative.md
+      - backend/internal/article/app/ledger.go:66-100
+      - backend/internal/article/app/ledger_clamp_test.go
+      - backend/internal/article/app/list_counters_authority_test.go:17-54
+      - frontend/app/composables/useArticlePageSources.ts:276-295
+    counterexample_ref: null
+    resolution: "修复前 TLC 在深度 6（1,333 generated / 276 distinct，exit=12）抓出 :syncing 窗口负计数 -1；已通过 TDD 在 ledger.go 补充 clampNonNegative 并新增 ledger_clamp_test.go，修复后 TLC 与 go test -race 全绿。"
+
+  - id: INV-LEDGER-004
+    module: frontend/cache
+    statement: "用户私有字段（is_digg / is_favor / relation）永不进入匿名 SSR 缓存、SSR payload 或客户端 30s 共享 SWR 缓存；独立私有态源 article-private-<id>（server:false、getCachedData:()=>undefined）仅回填本次内存渲染态，绝不写回共享缓存。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "SSR 路径下文章详情与评论强制调用匿名接口并通过 withoutPrivateFields 剥离私有字段。"
+      - "文章正文与评论条目为扁平对象（withoutPrivateFields 为顶层浅拷贝，契约若引入嵌套私有字段须同步升级为深过滤）。"
+      - "useReaderSwrAsyncData 在 mode === 'server' 时强制 activeCache = null。"
+    bounds:
+      FieldSubsetsASSUME: "2^6 = 64 exhaustive subsets"
+      TTL: 1
+      MaxTime: 1
+      MaxSsrEntries: 2
+    evidence_ref:
+      - docs/verification/tla/count_ledger_cache.tla#PrivateFieldsNeverInSharedCache
+      - frontend/app/utils/readerPrivateFields.ts:10-80
+      - frontend/app/composables/useArticlePageSources.ts:103-195
+      - frontend/app/composables/useReaderSwrAsyncData.ts:74-130
+      - frontend/server/utils/ssrAnonymousCache.ts:55-135
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC + 全量 64 组字段子集 ASSUME 0 违例通过。"
+
+  - id: INV-LEDGER-005
+    module: frontend/cache
+    statement: "useReaderSwrAsyncData 仅允许 cause === 'initial' 复用 30s SWR fresh/stale 缓存；手工 refresh()（refresh:manual）、钩子刷新（refresh:hook）与 watch 触发一律返回 undefined、真发 handler 请求，绝不在 fresh 缓存上短路。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "Nuxt useAsyncData 正确透传 context.cause（initial / refresh:manual / refresh:hook / watch）。"
+      - "内部第二波初始化（authorInfo）显式调用 refreshIfNeeded 而非修改 refresh() 语义。"
+    bounds:
+      CauseStateTruthTableASSUME: "4 causes x 3 states = 12 combinations"
+      TTL: 1
+      MaxTime: 1
+    evidence_ref:
+      - docs/verification/tla/count_ledger_cache.tla#ManualRefreshNeverShortCircuitsFresh
+      - frontend/app/composables/useReaderSwrAsyncData.ts:86-120
+      - frontend/app/composables/useReaderSwrAsyncData.ts:170-181
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC + 全部 12 组 (cause, cacheState) ASSUME 0 违例通过。"
+
+  - id: INV-LEDGER-006
+    module: frontend/ssr
+    statement: "匿名 SSR 30s 缓存键仅由 pathname + search 决定（不含 cookie / Authorization / UA），仅在非 dev 环境缓存 GET/HEAD 且位于 SSR 白名单（/ 与 /article/**）的 200 + text/html + 无 Set-Cookie 响应；条目数受 FIFO 上限（生产 500）约束，且 HIT 标记阻止 render:response 顺延 expiresAt。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "Nitro 插件在 render:before 命中时写入 event.context.ssrAnonymousCache = 'hit'，render:response 见到该标记立即返回。"
+      - "生产环境为单进程内存 Map，多实例部署各自独立维持 30s TTL（ADR-0016 既定取舍）。"
+    bounds:
+      EligibilityASSUME: "5 methods x 6 paths x 2 isDev + 4 statuses x 8 bool combos"
+      MaxSsrEntries: 2
+      TTL: 1
+      MaxTime: 1
+    evidence_ref:
+      - docs/verification/tla/count_ledger_cache.tla#SsrAnonymousCacheBoundAndTTL
+      - frontend/server/utils/ssrAnonymousCache.ts:24-191
+      - frontend/server/plugins/ssrAnonymousCache.ts:29-80
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC + 全量路由/方法/响应头 ASSUME 0 违例通过。"
+
+  - id: INV-LEDGER-007
+    module: article
+    statement: "【过强隐式假设】任意无在途 HINCRBY 的时刻，CountLedger 原始公式（persistedDigg + activeDigg）严格瞬时等于关系表真实行数 Cardinality(diggRel)。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "允许 MySQL 关系行提交、Redis HINCRBY 与 rediscounter.Flusher 的 RENAME/COUNT/DEL 任意交错。"
+      - "redis_article.GetBatchCounters 仅 HMGET activeKey，不读取 <active>:syncing。"
+    bounds:
+      Users: "{u1, u2} (SYMMETRY UserSym)"
+      MaxDiggOps: 2
+      ClampLedger: false
+      CounterexampleDepth: 7
+    evidence_ref:
+      - docs/verification/tla/count_ledger_cache.tla#StrictDiggInstantExact
+      - backend/internal/article/adapter/mysql/counter_flush.go:53-62
+      - backend/internal/platform/redis/redis_article/enter.go:97-100
+      - docs/adr/0016-reader-rendering-and-cache-strategy.md
+    counterexample_ref: docs/verification/counterexamples/INV-LEDGER-007-transient-reconcile-skew.md
+    resolution: "TLC 在深度 7（2,903 generated / 550 distinct，exit=12）证伪：跨 MySQL/Redis 并账瞬间存在 ADR-0016 §10 已显式接受的单次双算/偏斜（+1 或 -1），且 GetBatchCounters 忽略 :syncing 会短暂回落。下一轮 COUNT(*) 覆盖即自愈且不累积（见 INV-LEDGER-002）；负值外泄症状已在 ledger.go 钳位修复（见 INV-LEDGER-003）。"
+
+  - id: INV-LEDGER-008
+    module: platform/rediscounter
+    statement: "rediscounter.Flusher 在 ApplyDelta 落库后、DEL syncKey 前发生进程崩溃时，下一轮续跑残留 :syncing 不会对累加型指标（view_count / comment_count）造成永久双算。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "允许进程在 Flusher.Flush 执行完 t.ApplyDelta 后、执行 DEL syncKey 前崩溃重启。"
+      - "view_count / comment_count 无等价关系行，使用非幂等 applyArticleDelta（col += delta）。"
+    bounds:
+      Users: "{u1, u2} (SYMMETRY UserSym)"
+      MaxViews: 1
+      MaxFlusherCrashes: 1
+      CounterexampleDepth: 7
+    evidence_ref:
+      - docs/verification/tla/count_ledger_cache.tla#ViewCountNoCrashReplayDoubleCount
+      - backend/internal/platform/rediscounter/flusher.go:53-62
+      - backend/internal/platform/rediscounter/flusher.go:126-143
+      - backend/internal/article/adapter/mysql/counter_flush.go:103-112
+    counterexample_ref: docs/verification/counterexamples/INV-LEDGER-008-view-crash-replay-double-count.md
+    resolution: "TLC 在深度 7（2,932 generated / 486 distinct，exit=12）证伪：committedViews=1 但崩溃重放后 persistedView=2（永久双算）。因 platform/rediscounter/flusher.go 在 T5 互斥文件所有权之外，本票登记最小反例；后续独立票应在每条 ApplyDelta 成功/回补后立即 HDEL syncKey <id>，并将 RecordView 的 Redis 增量移至事务提交后。"
+
+  # ── 协议 ④：RunHub 异步运行态、XRANGE 补流与 DOM 快照验真（ADR-0038） ──────
+
+  - id: INV-RUNHUB-001
+    module: ai/agent
+    statement: "RunManager.Subscribe 严格先挂内存 RunHub 再以非阻塞 XRANGE 补齐 afterCursor 之后事件，配合严格单调游标去重、batchingEmitter 终态前 Flush，以及缓冲溢出后先重挂 RunHub 再 XRANGE 补齐恢复，保证活跃运行态不因慢消费静默截断、不重复投递、不乱序、不丢终态事件。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "Redis Stream MAXLEN ~ 500 保留最新事件（终态事件恒为最后写入的一条，不会被裁剪）。"
+      - "运行态在当前进程内正常完成或被 CancelRun 终止（后端重启后孤立 running 的活性边界见已证伪条目 INV-RUNHUB-009）。"
+      - "客户端未主动取消 ctx。"
+    bounds:
+      BufCap: "1 (isomorphic to subscriberBufferSize=128 overflow)"
+      MaxDeltas: 2
+      AfterCursors: "{0, Len(stream)}"
+      FixOverflow: true
+    evidence_ref:
+      - docs/verification/tla/agent_runhub.tla#SubscribeHandoffNoTerminalLossNoDup
+      - docs/verification/tla/agent_runhub.cfg
+      - docs/verification/counterexamples/INV-RUNHUB-001-prefix-overflow-truncate.md
+      - backend/internal/ai/agent/manager.go:495-579
+      - backend/internal/ai/agent/hub.go:57-134
+      - backend/internal/ai/agent/manager_t5_regression_test.go
+    counterexample_ref: null
+    resolution: "修复前 TLC 在深度 8（1,112 generated / 506 distinct，exit=12）抓出慢消费溢出后静默 return nil 截断回答（前端误标 done）；已通过 TDD 在 manager.go 实现溢出重挂 RunHub + XRANGE 补齐与闭包 defer 退订，修复后 TLC（18,427 generated / 7,454 distinct / depth 19）与 go test -race 全绿。"
+
+  - id: INV-RUNHUB-002
+    module: ai/agent
+    statement: "同一运行态 run_id 在 Redis Stream 中至多写入 1 条终态事件（done / error / canceled），即使 CancelRun 与 executeRun 释放槽位→写终态→更新 meta 并发交错、VerifyAccess 读到陈旧 running 元数据，或双并发 CancelRun 命中重启后孤立 running 运行态。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "单后端实例部署（ADR-0038 现行前提），m.mu 保护 activeRuns 与 finishingRuns 之间的原子迁移。"
+      - "UpdateRunStatus 成功落盘后 executeRun 才在 defer 中移除 finishingRuns[runID] 并关闭 active.done。"
+      - "snowflake runID 全局唯一且不复用。"
+    bounds:
+      BufCap: 1
+      MaxDeltas: 2
+      FixDualTerminal: true
+    evidence_ref:
+      - docs/verification/tla/agent_runhub.tla#UniqueTerminalEvent
+      - docs/verification/counterexamples/INV-RUNHUB-002-prefix-dual-terminal.md
+      - backend/internal/ai/agent/manager.go:581-637
+      - backend/internal/ai/agent/manager.go:708-790
+      - backend/internal/ai/agent/manager_t5_regression_test.go
+    counterexample_ref: null
+    resolution: "修复前 TLC 在深度 8（550 generated / 253 distinct，exit=12）抓出 <<\"done\", \"canceled\">> 双终态；已通过 TDD 在 manager.go 引入 finishingRuns 原子交接、孤立取消串行占位与最新 GetRunMeta 二次核验（同时保留 done 前释放用户锁与槽位），修复后 TLC 与三条 -race 回归子用例全绿。"
+
+  - id: INV-RUNHUB-003
+    module: platform/redis/redis_ai_run
+    statement: "单用户并发锁 blogx:ai:user_run:<uid> 通过 SET NX EX 130s 获取并经 Lua releaseUserLockScript 原子 compare-and-delete（GET == runID 才 DEL）释放；即使旧运行态 r1 锁过期且新运行态 r2 已接管，r1 延迟执行的释放绝不会误删 r2 的锁。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "Redis 单线程原子执行 Lua 脚本 releaseUserLockScript。"
+      - "不同运行态持有互异的 snowflake runID。"
+    bounds:
+      LockOwnersASSUME: "{none, r1, r2} x {r1, r2} = 6 combinations"
+      MaxLockExpiries: 1
+    evidence_ref:
+      - docs/verification/tla/agent_runhub.tla#UserLockCompareAndDeleteSafe
+      - backend/internal/platform/redis/redis_ai_run/store.go:26-31
+      - backend/internal/platform/redis/redis_ai_run/store.go:61-76
+      - backend/internal/platform/redis/redis_ai_run/store_test.go:19-52
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC（含锁过期被 r2 抢占后 r1 延迟释放交错）+ ASSUME 全表 0 违例通过。"
+
+  - id: INV-RUNHUB-004
+    module: platform/redis/redis_ai_run
+    statement: "运行态事件流键 blogx:ai:run:<id>:events 一旦写入任意事件即必然绑定 5 分钟 TTL（EX 300s），与 CreateRunMeta / UpdateRunStatus 统一通过 Redis TxPipeline 原子执行，绝不出现无 TTL 永久驻留键（ADR-0038 约束 4）。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "调用方传入正数 ttl（RunManager 默认 DefaultRunTTL = 5m）。"
+      - "Redis MULTI/EXEC（TxPipeline）将 XADD 与 EXPIRE 作为同一事务批次提交并返回错误。"
+    bounds:
+      BufCap: 1
+      MaxDeltas: 2
+      FixStreamTTL: true
+    evidence_ref:
+      - docs/verification/tla/agent_runhub.tla#StreamKeyAlwaysHasTTL
+      - docs/verification/counterexamples/INV-RUNHUB-004-prefix-stream-ttl-leak.md
+      - backend/internal/platform/redis/redis_ai_run/store.go:137-176
+      - backend/internal/platform/redis/redis_ai_run/store_test.go:128-190
+    counterexample_ref: null
+    resolution: "修复前 TLC 在深度 4（6 generated / 6 distinct，exit=12）抓出独立 Expire 失败被丢弃导致 streamHasTTL=FALSE；已通过 TDD 在 store.go 改为 TxPipeline 原子 XAdd+Expire 并新增 TestAppendEventSetsTTLAtomicallyInTxPipeline，TLC 与 go test -race 全绿。"
+
+  - id: INV-RUNHUB-005
+    module: ai/agent
+    statement: "4 类第 3 档白名单前端写动作（like_article / bookmark_article / follow_author / create_draft_with_outline）在前后端双端强制 confirm: true（即便 SSE 载荷伪造 confirm: false 仍仅渲染确认卡片、绝不自动执行）；第 2 档自动动作在 executedActionIds 窗口内按 action_id 幂等防重、重连回放绝不重复执行。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "executedActionIds 保留最近 100 条已执行 action_id（useJellyPanel.ts:440），防重覆盖该滑动窗口内重放。"
+      - "本条目覆盖语义白名单 Client Actions 通道；DOM PageAgent 能力矩阵漂移见 INV-RUNHUB-008，第 3 档确认卡跨 Tab 陈旧状态见 INV-RUNHUB-010。"
+    bounds:
+      ClientActionsASSUME: "8 actions x 2 wireConfirm = 16 combinations"
+      MaxAutoDeliveries: "initial + arbitrary duplicates"
+    evidence_ref:
+      - docs/verification/tla/agent_runhub.tla#ClientActionTier3MandatoryConfirmAndDedup
+      - backend/internal/ai/agent/client_actions.go:399-667
+      - frontend/app/composables/useJellyActions.ts:198-233
+      - frontend/app/composables/useJellyActions.ts:345-422
+      - frontend/test/composables/useJellyActions.test.ts:192-258
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC + 全量 16 组 (action, forgedConfirm) ASSUME 0 违例通过。"
+
+  - id: INV-RUNHUB-006
+    module: ai/agent
+    statement: "DOM 工具派发侧（resolveLatestSnapshot）与回执侧（deliverToolResult）对所有非 aborted 调用均强制校验 snapshot_id 非空且严格等于服务端缓存的最新/期望 snapshot_id，陈旧快照一律拒绝；重连回放触发的 aborted=true 回执允许安全释放挂起等待通道且不覆盖 latestSnapshot。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "activeRun.domMu 串行保护 latestSnapshot 与 pendingTools 读写。"
+      - "前端对 replay 标记的 dom_tool_call 帧立即上报 aborted=true。"
+    bounds:
+      SnapshotTableASSUME: "3 latest x 3 req x 2 aborted = 18 combinations"
+    evidence_ref:
+      - docs/verification/tla/agent_runhub.tla#StaleDOMSnapshotAlwaysRejected
+      - backend/internal/ai/agent/dom_tools.go:187-200
+      - backend/internal/ai/agent/manager.go:92-112
+      - backend/internal/ai/agent/dom_agent_test.go
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC + 全量 18 组快照组合 ASSUME 0 违例通过。"
+
+  - id: INV-RUNHUB-007
+    module: ai/agent
+    statement: "CreateRun 与 CancelRun 对 active.cancel 的读写全部受 m.mu 互斥保护（零数据竞争）；若 CancelRun 在 store.CreateRun 落盘后、active.cancel 装配前的窗口内并发到达，CreateRun 装配 cancel 后必须立即触发 cancel() 使 runCtx 处于已取消态。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "store.CreateRun 是 CreateRun 中最后一步可失败操作，成功后必然进入 m.mu 装配 cancel 并启动 executeRun。"
+      - "canceledByUser 使用 atomic.Bool 且在 m.mu 内由 CancelRun 置位。"
+    bounds:
+      BufCap: 1
+      MaxDeltas: 2
+      FixCancelRace: true
+    evidence_ref:
+      - docs/verification/tla/agent_runhub.tla#CreateCancelNoDataRaceAndEarlyCancel
+      - docs/verification/counterexamples/INV-RUNHUB-007-prefix-cancel-data-race.md
+      - backend/internal/ai/agent/manager.go:414-428
+      - backend/internal/ai/agent/manager.go:595-610
+      - backend/internal/ai/agent/manager_t5_regression_test.go
+    counterexample_ref: null
+    resolution: "修复前 TLC 在深度 4（15 generated / 13 distinct，exit=12）与 go test -race 同步抓出 active.cancel 竞态（manager.go:416 vs 569）及早取消漏触发；已通过 TDD 修复并在 -race 下验证通过。"
+
+  - id: INV-RUNHUB-008
+    module: ai/agent
+    statement: "【规约漂移】dom_click 策略严格遵守 ADR-0038（2026-12-01 修订版）：DOMAgentModeReadOnly 对写操作硬拒绝，且点赞/收藏（DOMActionLikeFavorite）强制返回 DOMDecisionConfirm（confirm: true）。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "站点配置 dom_agent_scope = authenticated_users 且采用默认 dom_allowed_actions（含 like_favorite）。"
+      - "PR #557（864c327e）已在前后端与后台设置页同步交付可配置能力矩阵，但未同步修订 ADR-0038 文档。"
+    bounds:
+      DOMModes: "{none, readonly, full}"
+      DefaultAllowedDOMActions: "{like_favorite}"
+      CounterexampleDepth: 0
+    evidence_ref:
+      - docs/verification/tla/agent_runhub.tla#DOMClickMatchesADR0038StrictPolicy
+      - backend/internal/ai/agent/dom_policy.go:552-619
+      - backend/internal/ai/agent/dom_tools.go:308-316
+      - backend/internal/ai/agent/dom_agent_test.go:161-197
+      - docs/adr/0038-ai-agent-multi-model-routing-and-resumable-runs.md
+    counterexample_ref: docs/verification/counterexamples/INV-RUNHUB-008-dom-policy-drift.md
+    resolution: "TLC 静态即刻证伪（exit=151）：EvaluateDOMClickPolicyWithActions 对 readonly 与 full 均返回 DOMDecisionAuto（confirm=false）。因 PR #557 单测（dom_agent_test.go）、jellyDomGuard.ts 与后台 SettingsAiAgent.vue 显式锁定该契约，本票未擅自破坏；需人工拍板在「恢复 confirm:true 与 readonly 隔离」或「追认 PR #557 修订 ADR-0038 与工具描述」间二选一。"
+
+  - id: INV-RUNHUB-009
+    module: ai/agent
+    statement: "后端进程重启后遗留的孤立 running 运行态（meta.Status == 'running' 且 !hub.IsActive(runID)），客户端重新调用 Subscribe 无需显式 CancelRun 即可自动收口退出。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "单后端实例崩溃重启丢失进程内 RunHub 与 activeRuns，Redis meta 仍在 5 分钟 TTL 内保持 running。"
+      - "客户端直接重连 GET /api/ai/agent/runs/:id/stream 而不调用 /cancel。"
+    bounds:
+      BufCap: 1
+      MaxDeltas: 1
+      CounterexampleDepth: 6
+    evidence_ref:
+      - docs/verification/tla/agent_runhub.tla#OrphanRunningRunSubscribeTerminates
+      - backend/internal/ai/agent/manager.go:519-526
+      - docs/adr/0038-ai-agent-multi-model-routing-and-resumable-runs.md
+    counterexample_ref: docs/verification/counterexamples/INV-RUNHUB-009-orphan-subscribe-hang.md
+    resolution: "TLC 在深度 6（117 generated / 71 distinct，exit=12）证伪：Subscribe 仅判断 meta.Status.IsTerminal() && !hub.IsActive(runID)，孤立 running 会阻塞在 sub.Events() 至客户端 ctx.Done()。无数据损坏/越权，用户点击停止（CancelRun）可立即收口；后续可在单实例下结合 activeRuns/finishingRuns 判定优雅补发终态。"
+
+  - id: INV-RUNHUB-010
+    module: frontend/composables
+    statement: "第 3 档写操作确认卡片（含非幂等的 create_draft_with_outline）在 Tab A 确认执行并广播 action_executed 后，Tab B 即使本地 card.status 仍停留在 pending，点击确认也绝不二次调用写接口。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "Tab A 确认成功后调用 markActionExecuted(actionId) 并通过 BroadcastChannel 同步至 Tab B 的 executedActionIds。"
+      - "Tab B 本地消息对象中的 card.status 尚未更新为 'confirmed'。"
+    bounds:
+      BufCap: 1
+      MaxDeltas: 1
+      FixConfirmDedup: false
+      CounterexampleDepth: 10
+    evidence_ref:
+      - docs/verification/tla/agent_runhub.tla#WriteCardCrossTabAtMostOnce
+      - frontend/app/composables/useJellyActions.ts:425-428
+      - frontend/app/composables/useJellyPanel.ts:436-456
+    counterexample_ref: docs/verification/counterexamples/INV-RUNHUB-010-confirm-card-crosstab-dup.md
+    resolution: "TLC 在深度 10（1,397 generated / 659 distinct，exit=12）证伪：executeConfirmationCard 仅检查 card.status === 'confirmed' 而未检查 isAlreadyExecuted(card.actionId)，writeCardCount 达 2。建议后续前端独立 1 行修复为 `if (card.status === 'confirmed' || isAlreadyExecuted(card.actionId))` 并将 agent_runhub.cfg 中 FixConfirmDedup 切为 TRUE。"

@@ -232,3 +232,49 @@ func TestZeroBillingMeansNormal(t *testing.T) {
 		t.Fatalf("默认档位应预占一次，实际 calls=%d", gate.calls)
 	}
 }
+
+// INV-QUOTA-004 回归（ADR-0028 决策 1）：阅读页伴读（article_companion）与全站智能体对话
+// （agent_chat）必须共享同一个 agent_chat 计数桶，禁止直调 chargeCall / BuyActionQuota 时
+// 落入独立 article_companion 桶造成 2 倍日额度泄露；CallMeta.Scene 日志维度仍保持原值。
+func TestArticleCompanionSharesAgentChatQuotaBucket(t *testing.T) {
+	gate := &fakeGate{allowed: true}
+	installGate(t, gate)
+
+	aiConf := conf.AI{DailyLimits: conf.DailyLimits{AgentChat: 8}}
+	uid := ctype.NewID(11)
+
+	ctx := metaCtx(CallMeta{Scene: SceneArticleCompanion, UserID: uid})
+	if _, err := chargeCall(ctx, aiConf); err != nil {
+		t.Fatalf("chargeCall(article_companion) 应放行: %v", err)
+	}
+	if gate.scene != SceneAgentChat {
+		t.Fatalf("chargeCall(article_companion) 应计入共享桶 %q，实际 %q", SceneAgentChat, gate.scene)
+	}
+	if CallMetaFrom(ctx).Scene != SceneArticleCompanion {
+		t.Fatalf("日志维度 Scene 不得被改写，期望 %q，实际 %q", SceneArticleCompanion, CallMetaFrom(ctx).Scene)
+	}
+
+	gate.scene = ""
+	if _, err := BuyActionQuota(context.Background(), aiConf, SceneArticleCompanion, uid, false); err != nil {
+		t.Fatalf("BuyActionQuota(article_companion) 应放行: %v", err)
+	}
+	if gate.scene != SceneAgentChat {
+		t.Fatalf("BuyActionQuota(article_companion) 应计入共享桶 %q，实际 %q", SceneAgentChat, gate.scene)
+	}
+}
+
+// INV-QUOTA-007 边界记录：SceneAgentRouter 未在 SceneDailyLimit 中映射，返回 0（不限）。
+// 在 RunManager 预扣上下文（BillingPrecharged）内安全；但若直接以 BillingNormal 调用则跳过计数。
+func TestAgentRouterDirectBillingNormalIsUnmeteredBoundary(t *testing.T) {
+	gate := &fakeGate{allowed: true}
+	installGate(t, gate)
+
+	aiConf := conf.AI{DailyLimits: limitsAll(5)}
+	if got := SceneDailyLimit(aiConf, SceneAgentRouter); got != 0 {
+		t.Fatalf("边界记录：SceneAgentRouter 当前映射为 %d（若已改为受限，请同步更新 INV-QUOTA-007）", got)
+	}
+	lease, err := chargeCall(metaCtx(CallMeta{Scene: SceneAgentRouter, UserID: ctype.NewID(12)}), aiConf)
+	if err != nil || lease != nil || gate.calls != 0 {
+		t.Fatalf("边界记录：直调 BillingNormal agent_router 当前跳过额度端口，got lease=%v err=%v calls=%d", lease, err, gate.calls)
+	}
+}

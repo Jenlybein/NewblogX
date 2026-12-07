@@ -264,7 +264,94 @@ node scripts/perf/backend-load.mjs --base http://127.0.0.1 --seed 560 --concurre
 
 ## 赛道 4：读者站 Nuxt SSR 首屏渲染与客户端水合（T19 / #579）
 
-_待 T19 落地后补充 Playwright 性能探测对比。_
+### 4.1 测量口径、环境与物理下限声明
+
+- **实测环境**：`windows/amd64`、`Node.js v22.23.2`、`Nuxt 4.4.2`（`Nitro 2.13.3` / `Vite 7.3.1` / `Vue 3.5.32`）、`Playwright 1.64.1`（真实无头 Chromium，`1440×900`，`zh-CN`）。
+- **复现口径**：
+  - 本地生产构建（`cd frontend && pnpm build`）启动 `.output/server/index.mjs`（`node-server` 预设），指向本地 loopback 确定性模拟 API（`127.0.0.1`，响应刻意注入 `is_digg: true / is_favor: true / relation: 2` 用于验收 SSR 匿名清洗），在**优化前**与**优化后**执行完全同口径采集：
+    1. **Markdown 微基准**：代表性非公式长文（4,992 B，含未标注语言代码块、显式 `go`/`ts` 代码块、表格、提示块、内联 SVG 与 `$5`/`$10` 价格文本）与公式文章（1,698 B，含行内 `$…$` 与块级 `$$…$$ \tag` / `\begin{align*}`），热态 40 次取中位 / P95；
+    2. **客户端构建产物审计**：统计 `.output/public/_nuxt/` 及 SSR HTML `<link>` / `<script>` 首屏预加载 JS / CSS / 字体原始与 gzip 字节；
+    3. **Nitro SSR 直测**：0 ms 回源（15 次独立 URL `MISS` + 30 次 `HIT`）、8 路并发冷击穿、模拟真实上游延迟瀑布（`article=25ms`、`comments=75ms`、`author_info=25ms`、`score=20ms`，10 次 `MISS`）；
+    4. **ADR-0016 官方 Playwright 六场景套件**（[`scripts/perf/measure.mjs`](../../scripts/perf/measure.mjs) 复用 `lib/runner.mjs` 与 `lib/report.mjs`，冷/热各 3 次）+ 浏览器水合控制台与网络审计（对齐 [`scripts/perf/probes/hydration-probe.mjs`](../../scripts/perf/probes/hydration-probe.mjs)）。
+- **物理下限说明**：
+  - 路由切页 `out-in` 过渡固定占 `var(--motion-fast)`（120 ms，[ADR-0016](../adr/0016-reader-rendering-and-cache-strategy.md) 约束 22 与 `motion-foundation.test.ts` 锁定），叠加文章路由异步 chunk 拉取与 `.article-hero.motion-reveal` 首帧显现，站内切页可见存在约 270–320 ms 的可观测下限；
+  - 首页自托管首屏字体除 4 份预加载 woff2（Inter + Sora 400/600/700 = **93,108 B < 100 KB**，达标）外，历史引入的碎玻璃字标字体 `playfair-display-latin-700-italic.woff2`（23,196 B，`test/design/fonts.test.ts` 锁定 `--font-wordmark` 唯一消费方）会使首页实际字体总计 **116,304 B**（文章页保持 **93,108 B** 达标）；本票严格守住现行字体设计门禁，仅将其列入 §4.7 候选提议。
+
+### 4.2 已落地优化（零违反 ADR-0016）
+
+| 优化项 | 核心文件 | 根因与零语义变更机制 |
+| --- | --- | --- |
+| **F1**：文章页匿名评论第 1 页进 SSR payload，消除水合二次取数与 Hydration Mismatch | [`useArticlePageSources.ts`](../../frontend/app/composables/useArticlePageSources.ts) | 镜像 `useHomePageSources.ts`：SSR 同步捕获 `nuxtApp.payload.data`，经 `withoutPrivateFieldsFromItems` 剥离 `is_digg`/`relation` 后写入匿名第 1 页评论；客户端首屏 `hydration` 消费一次并预热 30s SWR，**评论水合请求从 1 次降为 0 次**且消除 30s 缓存窗内水合失配；登录态补取（`refreshArticlePrivate`）顺带刷新当前页评论私有态，手工 `refreshCurrentPage()` 仍真发请求 |
+| **F2**：打破 `commentsPager → authorWave` 隐藏 SSR 瀑布 | [`useArticlePageSources.ts`](../../frontend/app/composables/useArticlePageSources.ts) | 在 `await usePagedResourceCache(...)` 之前提前启动 `authorWave`，正文一到达立即发起 `getArticleAuthorInfo`，不再苦等慢评论接口 |
+| **F3**：`hljs` 去重别名 + 按需懒加载 KaTeX JS/CSS + SSR 仅提取大纲快速路径 | [`markdownMathSyntax.ts`](../../frontend/app/utils/markdownMathSyntax.ts)、[`articleMarkdownCore.ts`](../../frontend/app/utils/articleMarkdownCore.ts)、[`useLazyArticleMarkdown.ts`](../../frontend/app/composables/useLazyArticleMarkdown.ts)、`frontend/app/pages/article/[id].vue` | (a) 23 次重复 `hljs.registerLanguage` 改为 13 套独立语法 + `hljs.registerAliases`，减少 ~43% `highlightAuto` 语法扫描；(b) 零 KaTeX 依赖的 `hasMathExpression`（带 `fast-check` 零漏判属性测试）门控动态 `import("./markdownMath")` 与动态 `import("katex/dist/katex.min.css?url")`，无公式文章彻底零下载 ~261 KB KaTeX JS 与 29 KB CSS；(c) SSR 阶段因 `MarkdownShadowPreview` 仅输出空占位 `<div>`，改走 `extractArticleHeadings` 跳过 `hljs` / `KaTeX` / `jsdom` 消毒，产出的目录锚点逐项等价 |
+| **F4**：匿名 SSR 缓存按容量清理 + 同 URL 并发回源单飞合并 | [`server/utils/ssrAnonymousCache.ts`](../../frontend/server/utils/ssrAnonymousCache.ts)、[`server/plugins/ssrAnonymousCache.ts`](../../frontend/server/plugins/ssrAnonymousCache.ts) | 保持 30s TTL、500 条上限、纯 `pathname + search` 键与 200+HTML+无 `Set-Cookie` 判据不变；写路径仅在达到 `maxEntries` 时触发过期扫描；新增零陈旧窗口 `createSsrInFlightCoalescer`，30s 到期瞬间并发命中同一 URL 合并为 1 次 SSR 与 1 轮上游请求，异常或不可缓存响应通过 `res.once("close"/"finish")` 兜底释放等待者 |
+| **F5**：根壳层与页面非关键纯客户端 UI / 弹窗按需拆包 | [`app.vue`](../../frontend/app/app.vue)、[`index.vue`](../../frontend/app/pages/index.vue)、`frontend/app/pages/article/[id].vue`、[`nuxt.config.ts`](../../frontend/nuxt.config.ts) | 将 `JellyAiPanel`（带 `localStorage` 会话续传检测 + 首次打开锁存）、`CursorCharm`（`deco.charm.enable` 门控）、首页互斥画布 `HomePixelTrail` / `HomeInkFluid`（`<ClientOnly>` + `defineAsyncComponent`）与文章页三枚默认关闭弹窗（`ArticleScoreModal`、`CommentComposerSheet`、`FavoriteFolderModal`）全部拆为异步 chunk；`vite.optimizeDeps.include` 收窄为 `highlight.js/lib/core` |
+
+### 4.3 Markdown 渲染微基准与 SSR 大纲提取对比（热态中位 / P95）
+
+| 基准项 | 优化前中位 (`ms/op`) | 优化后中位 (`ms/op`) | 提速 / 降幅 | 优化前 → 优化后 P95 (`ms`) | 吞吐变化 (`ops/s`) | 说明 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `renderArticleMarkdown` · 非公式长文（4,992 B，含未标语言代码块与 SVG） | 15.956 | **13.309** | **-16.6%（1.20×）** | 18.591 → **15.420** | 62.7 → **75.1** | `hljs.registerAliases` + 无 `$$` / 无 `<u>` / 无 `:::` 快速路径；输出字节恒为 11,886 B |
+| `renderArticleMarkdown` · 纯未标注语言代码块（`highlightAuto` 密集） | 4.748 | **3.463** | **-27.1%（1.37×）** | 7.301 → **5.823** | 210.6 → **288.8** | 消除 10 份重复语法注册（23 → 13） |
+| `renderArticleMarkdown` · 数学公式长文（1,698 B → 63,420 B KaTeX+MathML） | 44.497 | **45.088** | 持平（P95 **-6.2%**） | 52.971 → **49.671** | 22.5 → **22.2** | 完整 KaTeX 0.16 + MathML 消毒语义逐字节一致（主耗时在 `jsdom` DOMPurify） |
+| **SSR 专用大纲提取** `extractArticleHeadings` · 非公式长文 | 15.956 *(全量渲染)* | **0.537** | **-96.6%（29.7×）** | — | 62.7 → **1,862** | 服务端免跑 `hljs` + `jsdom`，10 条目录锚点逐项一致 |
+| **SSR 专用大纲提取** `extractArticleHeadings` · 公式长文 | 44.497 *(全量渲染)* | **0.210** | **-99.5%（211.9×）** | — | 22.5 → **4,762** | 服务端免跑 `KaTeX` + `jsdom`，6 条目录锚点逐项一致 |
+
+### 4.4 客户端构建包体与首屏预加载字节对比（`.output/public/_nuxt/`）
+
+| 指标 | 优化前 | 优化后 | 降幅 / 变化 |
+| --- | ---: | ---: | ---: |
+| 根入口阻塞 JS chunk（最大首屏 JS） | 1,147,172 B（gzip 376,214 B） | **404,677 B**（gzip **128,102 B**） | **-64.7% raw（-742.5 KB） / -65.9% gzip** |
+| 根入口 CSS（`entry.*.css`） | 151,966 B（gzip 22,505 B） | **130,983 B**（gzip **19,714 B**） | **-13.8% raw / -12.4% gzip** |
+| KaTeX 运行时 JS 归属 | 混在 1.15 MB 根入口 chunk | 独立异步 chunk（261,313 B / gzip 77,166 B） | 首页与无公式文章 **0 B 下载** |
+| 首页 `/` SSR 预加载 JS 总计 | 1,592,402 B（gzip 535,987 B） | **916,960 B**（gzip **315,313 B**） | **-42.4% raw（-675.4 KB） / -41.2% gzip** |
+| 首页 `/` SSR 预加载 CSS 总计 | 193,539 B（gzip 33,018 B） | **143,677 B**（gzip **22,306 B**） | **-25.8% raw / -32.4% gzip** |
+| 文章页 `/article/1001` SSR 预加载 JS 总计 | 1,678,466 B（gzip 561,504 B） | **1,003,007 B**（gzip **345,888 B**） | **-40.2% raw（-675.5 KB） / -38.4% gzip** |
+| 文章页 `/article/1001` SSR 预加载 CSS 总计 | 209,497 B（gzip 36,677 B） | **143,127 B**（gzip **21,965 B**） | **-31.7% raw / -40.1% gzip** |
+| Nitro 服务端产出总计（`.output/server/`） | 21.8 MB（gzip 4.44 MB） | **20.9 MB**（gzip **4.28 MB**） | **-4.1%** |
+
+### 4.5 Nitro 匿名 SSR 耗时、缓存击穿与取数瀑布对比
+
+| 场景（本地 `.output/server/index.mjs`） | 优化前 | 优化后 | 降幅 / 倍数 |
+| --- | ---: | ---: | ---: |
+| 首页 `/` · `x-ssr-cache: MISS` 中位 / P95（0 ms 回源） | 26.40 / 41.77 ms | **27.44 / 39.82 ms** | P95 **-4.7%**；HTML 128,686 → 128,437 B |
+| 首页 `/` · `x-ssr-cache: HIT` 中位 / P95（30/30 命中） | 2.89 / 5.15 ms | **2.34 / 3.88 ms** | **-19.0%**（P95 **-24.7%**） |
+| 文章页（无公式）`/article/1001` · `MISS` 中位 / P95（0 ms 回源） | 41.24 / 47.51 ms | **26.84 / 30.63 ms** | **-34.9%（1.54×）**；HTML 106,339 → **100,245 B** |
+| 文章页（含公式）`/article/1002` · `MISS` 中位 / P95（0 ms 回源） | 55.03 / 81.34 ms | **35.05 / 51.04 ms** | **-36.3%（1.57×）**；HTML 105,601 → **99,506 B** |
+| 文章页 · `x-ssr-cache: HIT` 中位（30/30 命中） | 2.88–3.02 ms | **2.88–3.08 ms** | 稳定 ~3 ms（零上游调用） |
+| **模拟上游瀑布**（`article=25ms, comments=75ms, author=25ms, score=20ms`） | 中位 **134.30 ms** / P95 **138.02 ms** | 中位 **97.41 ms** / P95 **106.22 ms** | **-27.5%（-36.9 ms）** / P95 **-23.0%** |
+| **8 路并发冷击穿**（同 URL 未缓存瞬间并发 8 请求） | 总耗时 **316.96 ms** · **8 MISS** · **72 次上游请求** | 总耗时 **88.72 ms** · **1 MISS + 7 HIT** · **9 次上游请求** | **3.57× 提速（-72.0%）** · 上游请求 **-87.5%** |
+
+### 4.6 Playwright 真实 Chromium 六场景与水合审计（ADR-0016 同口径）
+
+| 场景 / 审计指标 | 模式 | 优化前 | 优化后 | 预算 / 变化说明 |
+| --- | --- | ---: | ---: | --- |
+| ① `firstScreen.home` 内容可见（中位 / 最差） | 冷 / 热 | 140 / 184 ms · 42 / 42 ms | **158 / 170 ms** · **36 / 47 ms** | `< 800 ms` **PASS**；冷态下载字节 2,202,565 → **1,413,957 B（-35.8%）**，JS 下载 **-41.6%**，`katex.min.css` `true → false` |
+| ① `firstScreen.article` 内容可见（中位 / 最差） | 冷 / 热 | 375 / 395 ms · 158 / 162 ms | **335 / 360 ms** · **135 / 138 ms** | `< 800 ms` **PASS**（冷 **-10.7%**、热 **-14.6%**）；冷态下载字节 2,290,415 → **1,795,748 B（-21.6%）**；水合 API **3 → 2 次** |
+| ② `transition.homeToArticle` 切页可见（中位 / 最差） | 冷 / 热 | 287 / 306 ms · 298 / 389 ms | 314 / 347 ms · 316 / **329 ms** | 热最差 **-15.4%**；受 120 ms `out-in` 过渡与 `.article-hero.motion-reveal` 物理下限约束（见 §4.1） |
+| ③ `fonts` 冷态下载字节（文章页 / 首页） | 冷 | 文章 93,108 B / 首页 116,304 B（Noto = 0 B） | 文章 **93,108 B** / 首页 116,304 B（Noto = **0 B**） | 预加载 4 份 woff2 与文章页 **PASS `< 102,400 B`**；首页因 `playfair-display` 23,196 B 见 §4.7 候选 |
+| ④ `backCache.articleToHome` 返回首页 | 冷 / 热 | 0 请求 / 0 ms（SPA 返回） | **0 请求 / 0 ms**（SPA 返回） | **PASS**（30s 客户端 SWR 命中） |
+| ⑤ `firstScreen.userProfile`（SPA 参考） | 冷 / 热 | 290 / 291 ms · 93 / 104 ms | **214 / 216 ms** · **82 / 87 ms** | 冷 **-26.2%**、下载字节 **-32.9%**（2,283,446 → 1,531,402 B） |
+| ⑥ `redirect.articles` 服务端重定向 | 冷 / 热 | `301 → /search` | **`301 → /search`** | **PASS**（渲染边界零退化） |
+| **水合审计：文章页无公式 `/article/1001`** | 冷 | **Hydration mismatch 报错** · `GET /api/comments` = 1 · `katex.min.css` = `true` | **0 Hydration mismatch** · `GET /api/comments` = **0** · `katex.min.css` = **`false`** | 评论二次取数与水合失配双清零，JS **-22.2%**、CSS **-30.2%** |
+| **水合审计：文章页含公式 `/article/1002`** | 冷 | **Hydration mismatch 报错** · `GET /api/comments` = 1 · Shadow `.katex` = 5 / `.katex-display` = 2 | **0 Hydration mismatch** · `GET /api/comments` = **0** · Shadow `.katex` = **5** / `.katex-display` = **2** | 按需动态加载 KaTeX JS + CSS，数学渲染零回归 |
+
+### 4.7 ADR-0016 硬约束核验与独立提议 ADR 候选（仅登记，未突破边界）
+
+- **ADR-0016 现行硬约束逐项核验**：
+  - [x] SSR 白名单维持 `/` 与 `/article/**`（`/articles` 服务端 301 → `/search`，其余 SPA，`rendering-boundary.test.ts` 全绿）；
+  - [x] 匿名 SSR 输出零用户私有态（注入 `is_digg / is_favor / relation` 后 HTML 与 `__NUXT_DATA__` 检出均为 **0**，`ssr-anonymity.test.ts` 与 `reader-private-state.test.ts` 全绿）；
+  - [x] 分享卡片 `og:title` / `og:description` / `og:type=article` / `canonical` / JSON-LD 完整服务端输出；
+  - [x] 预加载 4 份 woff2 与文章页首屏字体 **93,108 B < 100 KB**，零 CJK Webfont（`fonts.test.ts` 29/29 全绿）；
+  - [x] 手工 `refresh()` / `refreshCurrentPage()` 仍真发请求，`reportArticleWrite` 权威回填与 30s SWR 主动失效不变；
+  - [x] Nitro 钩子匿名 SSR 缓存保持 30s TTL、500 上限、`pathname + search` 键与 `x-ssr-cache: HIT/MISS`（`ssr-anonymous-cache.test.ts` 18/18 全绿），无 CDN / ISR / per-user 键。
+- **需修订 ADR-0016 边界的高收益候选提案（本票不擅自突破）**：
+
+| 候选提案 | 突破的 ADR-0016 边界 | 建议方案 | 预估收益 | 风险与取舍 |
+| --- | --- | --- | --- | --- |
+| **提议 A**：首页字标 `Playfair Display` 子集化 | 修订 [ADR-0016](../adr/0016-reader-rendering-and-cache-strategy.md)「不做构建期字体子集化」与 `fonts.test.ts` 资产检查 | 仅对固定 9 字符品牌字标 `"JellyBin."` 生成静态子集 woff2（非动态中文，字符集永久不变） | 首页冷态字体从 **116,304 B 降至 ~95 KB**，重新满足 `< 100 KB` 预算 | 品牌英文名变更时需重生成静态子集；不涉及任何 CJK 字体 |
+| **提议 B**：文章页首屏 `article-hero` 取消初始 `opacity: 0` 进场 | 调整文章页 `motion-reveal` 视觉呈现 | 仿照票 443 首页正文/侧栏做法，文章 `h1` 标题区默认 `opacity: 1` 起步 | `transition.homeToArticle` 切页可见可再降 **~50–80 ms**，稳定压进 `< 300 ms` 预算 | 失去文章标题区入场淡入动效 |
+| **提议 C**：匿名 SSR 缓存按内容写事件主动失效 + 适当延长 TTL / 边缘 CDN | 突破 30s 固定 TTL、进程内 Map 与「不做 CDN / 跨进程失效」 | 后台发布/撤稿/修图审通过 webhook 触发 Nitro 缓存按文章 URL 精准 purge，配合 60–300s TTL 或前端 CDN `s-maxage` + `stale-while-revalidate` | 热点文章与爬虫突发下 SSR 命中率从 ~70% 提升至 **> 95%**，显著降低 3.6G 生产机 CPU | 需处理多实例广播失效与撤稿强一致 SLA，运维复杂度上升 |
 
 ## 赛道 5：异步 CDC 与日志管道（T20 / #580）
 

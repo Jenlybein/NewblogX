@@ -13,7 +13,7 @@ import {
 } from "~/utils/outlineState";
 import type { OutlineTreeRow } from "~/utils/outlineTree";
 import { splitHighlight, stripHighlight } from "~/utils/highlight";
-import { markdownMath, normalizeMathBlocks, renderMath } from "~/utils/markdownMath";
+import { hasMathExpression, markdownMath, normalizeMathBlocks, renderMath } from "~/utils/markdownMath";
 import {
   computeQetag,
   getQiniuUploadHost,
@@ -288,6 +288,10 @@ describe("BUG-181: markdownMath KaTeX 0.16 fuzz resilience and rendering propert
         const html = md.render(normalized);
         expect(typeof html).toBe("string");
         expect(html.toLowerCase()).not.toContain("<script>");
+        // 零漏判不变量：只要 markdownMath 产出了 KaTeX / math-error，hasMathExpression 必须为 true。
+        if (html.includes('class="katex"') || html.includes("katex-display") || html.includes("math-error")) {
+          expect(hasMathExpression(src)).toBe(true);
+        }
       }),
       propParams({ numRuns: 60 }),
     );

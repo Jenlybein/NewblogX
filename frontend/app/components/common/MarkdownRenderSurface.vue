@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import StudioMarkdownShadowPreview from "~/components/studio/MarkdownShadowPreview.vue";
-import { useArticleMarkdown } from "~/composables/useArticleMarkdown";
+import { useLazyArticleMarkdown } from "~/composables/useLazyArticleMarkdown";
 import type { ArticleHeadingAnchor } from "~/composables/useArticleMarkdown";
 import { themeRootClass } from "~/utils/themeClass";
 import type { MarkdownThemeMode } from "~/utils/markdownTheme";
@@ -47,7 +47,7 @@ const previewRef = ref<{
   getSelectionSnapshot: () => ShadowSelectionSnapshot | null;
 } | null>(null);
 
-const { renderedHtml, headings } = useArticleMarkdown(computed(() => props.source || ""));
+const { renderedHtml, headings } = useLazyArticleMarkdown(computed(() => props.source || ""));
 
 /**
  * 明暗跟随站点根类 —— 这也是 tokens.css 自己切换第二份取值的同一个类。

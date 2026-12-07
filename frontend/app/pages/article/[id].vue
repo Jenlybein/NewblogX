@@ -6,14 +6,11 @@ import { useDialog, useMessage } from "naive-ui";
 import ArticleActionsBar from "~/components/article/ArticleActionsBar.vue";
 import ArticlePageSkeleton from "~/components/article/ArticlePageSkeleton.vue";
 import ArticleOutlineAside from "~/components/article/ArticleOutlineAside.vue";
-import ArticleScoreModal from "~/components/article/ArticleScoreModal.vue";
 import { getArticleScoreSummary } from "~/services/ai";
 import { useSiteStore } from "~/stores/site";
 import ArticleTocAnchor from "~/components/article/ArticleTocAnchor.vue";
 import AppAvatar from "~/components/common/AppAvatar.vue";
-import CommentComposerSheet from "~/components/comment/CommentComposerSheet.vue";
 import CommentThread from "~/components/comment/CommentThread.vue";
-import FavoriteFolderModal from "~/components/favorite/FavoriteFolderModal.vue";
 import { useArticleDigg } from "~/composables/useArticleDigg";
 import { useArticleComments } from "~/composables/useArticleComments";
 import { useArticleOutlineContext } from "~/composables/useArticleOutlineContext";
@@ -41,12 +38,15 @@ import { brandAbsoluteAssetUrl, brandDescription, brandFullName } from "~/utils/
 import { confirmDestructive } from "~/utils/confirmDestructive";
 import { articleJsonLd, breadcrumbJsonLd, canonicalArticleUrl, siteOrigin } from "~/utils/seo";
 import { errorMessage } from "~/utils/errorMessage";
+import { hasMathExpression } from "~/utils/markdownMathSyntax";
 import type { ShadowSelectionSnapshot } from "~/utils/shadowSelection";
-import katexCssUrl from "katex/dist/katex.min.css?url";
 
 const route = useRoute();
 const router = useRouter();
 const ArticleMarkdownRenderer = defineAsyncComponent(() => import("~/components/common/MarkdownRenderSurface.vue"));
+const ArticleScoreModal = defineAsyncComponent(() => import("~/components/article/ArticleScoreModal.vue"));
+const CommentComposerSheet = defineAsyncComponent(() => import("~/components/comment/CommentComposerSheet.vue"));
+const FavoriteFolderModal = defineAsyncComponent(() => import("~/components/favorite/FavoriteFolderModal.vue"));
 const articleId = computed(() => route.params.id as string);
 const authStore = useAuthStore();
 const uiStore = useUiStore();
@@ -70,8 +70,17 @@ const selectionSnapshot = ref<ShadowSelectionSnapshot | null>(null);
 
 const ARTICLE_LIKE_DEBOUNCE_MS = 600;
 const favoriteModalOpen = ref(false);
+const favoriteModalMounted = ref(false);
 const articleScoreModalOpen = ref(false);
+const articleScoreModalMounted = ref(false);
 const siteStore = useSiteStore();
+
+watch(favoriteModalOpen, (open) => {
+  if (open) favoriteModalMounted.value = true;
+});
+watch(articleScoreModalOpen, (open) => {
+  if (open) articleScoreModalMounted.value = true;
+});
 
 /**
  * 站点是否开着「文章质量评分」（2026-11-28）。
@@ -262,6 +271,10 @@ const { jumpToDraftChat } = useDraftChatJump();
 // 评论输入面板（决定清单 §4）：内嵌输入框退役，改成一枚「去发表评论」按钮 + 底部滑出面板。
 // 登录前置由 `openCommentSheet` 统一收口，未登录只弹登录框、不打接口、不展开面板。
 const commentSheetOpen = ref(false);
+const commentSheetMounted = ref(false);
+watch(commentSheetOpen, (open) => {
+  if (open) commentSheetMounted.value = true;
+});
 
 async function openCommentSheet() {
   if (!(await requireLogin())) {
@@ -352,8 +365,18 @@ function handleDeleteComment(commentId: string, rootId?: string) {
 }
 
 // 正文主题由 MarkdownShadowPreview 内置（token 驱动，明暗自动跟随站点根类）；
-// katex 只保留基线布局样式（分数/根号/字体），配色由自有主题覆盖。
-const articleSupportStyleHrefs = [katexCssUrl];
+// katex 只保留基线布局样式（分数/根号/字体），按需动态加载：无数学公式的文章不下载 katex.min.css。
+const resolvedKatexCssUrl = ref("");
+let katexCssLoader: Promise<string> | null = null;
+function ensureKatexCssUrl() {
+  if (resolvedKatexCssUrl.value) return;
+  if (!katexCssLoader) {
+    katexCssLoader = import("katex/dist/katex.min.css?url").then((mod) => {
+      resolvedKatexCssUrl.value = mod.default;
+      return mod.default;
+    });
+  }
+}
 
 /**
  * 给读者渲染的正文（ADR-0034）。
@@ -367,6 +390,19 @@ const articleSupportStyleHrefs = [katexCssUrl];
  */
 const articleContentForReaders = computed(
   () => article.value?.content_display || article.value?.content || "",
+);
+const articleHasMath = computed(() => hasMathExpression(articleContentForReaders.value));
+watch(
+  articleHasMath,
+  (hasMath) => {
+    if (hasMath && import.meta.client) {
+      ensureKatexCssUrl();
+    }
+  },
+  { immediate: true },
+);
+const articleSupportStyleHrefs = computed(() =>
+  articleHasMath.value && resolvedKatexCssUrl.value ? [resolvedKatexCssUrl.value] : [],
 );
 const { activeHeadingId, progressPercent } = useReadingProgress(
   computed(() => articleHeadings.value.map((heading) => heading.id)),
@@ -471,7 +507,7 @@ function handleScrollToTop() {
   window.scrollTo({ top: 0, behavior: prefersReducedMotion.value ? "auto" : "smooth" });
 }
 
-const commentSheetRef = ref<InstanceType<typeof CommentComposerSheet> | null>(null);
+const commentSheetRef = ref<{ clear: () => void } | null>(null);
 const authorFollowPending = ref(false);
 
 /** 互动条的「评论」：直接开输入面板（未登录先弹登录框），不再滚动 + 聚焦。 */
@@ -1061,6 +1097,7 @@ useHead(() => {
     />
 
     <ArticleScoreModal
+      v-if="articleScoreModalMounted"
       v-model:show="articleScoreModalOpen"
       title="文章质量评分摘要"
       :loading="articleScoreSummaryPending"
@@ -1071,6 +1108,7 @@ useHead(() => {
     <!-- 底部评论输入面板（决定清单 §4）：宽 min(92vw,640px)、居中、无暗色遮罩、
          点面板外 / Esc / × 都可关闭；提交成功后面板自动收起。 -->
     <CommentComposerSheet
+      v-if="commentSheetMounted"
       ref="commentSheetRef"
       v-model:show="commentSheetOpen"
       :loading="commentSubmitting || commentsPending"
@@ -1080,6 +1118,7 @@ useHead(() => {
       @submit="handleCommentSubmit" />
 
     <FavoriteFolderModal
+      v-if="favoriteModalMounted"
       v-model:show="favoriteModalOpen"
       :article-id="String(articleId)"
       :article-title="article?.title || '当前文章'"

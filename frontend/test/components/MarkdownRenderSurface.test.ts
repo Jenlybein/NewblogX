@@ -125,4 +125,21 @@ describe("MarkdownRenderSurface", () => {
     expect(html).toContain("viewBox");
     expect(html).toContain("width");
   });
+
+  it("含数学公式时按需异步加载 KaTeX 并渲染完整 katex-display 与 MathML", async () => {
+    const wrapper = mount(MarkdownRenderSurface, {
+      props: {
+        source: "# 公式节\n\n行内 $E = mc^2$ 与块级：\n\n$$\ny = \\sigma(x) \\tag{1}\n$$",
+      },
+    });
+
+    await vi.waitFor(() => {
+      const html = wrapper.get('[data-test="shadow-preview-stub"]').attributes("data-html");
+      expect(html).toContain('class="katex"');
+      expect(html).toContain("katex-display");
+      expect(html).toContain("<math");
+      expect(html).not.toContain("math-pending");
+      expect(html).not.toContain("math-error");
+    });
+  });
 });

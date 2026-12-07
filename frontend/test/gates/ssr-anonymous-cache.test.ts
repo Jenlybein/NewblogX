@@ -13,6 +13,7 @@ import {
   SSR_ANONYMOUS_CACHE_TTL_MS,
   anonymousCacheKey,
   createSsrAnonymousCacheStore,
+  createSsrInFlightCoalescer,
   isCacheableSsrPath,
   isCacheableSsrRequest,
   isStorableAnonymousSsrResponse,
@@ -240,6 +241,76 @@ describe("匿名 SSR 缓存：只存匿名且可共享的响应", () => {
 
     store.clear();
     expect(store.read(key)).toBeNull();
+  });
+
+  it("达到上限时优先清理过期条目再淘汰最老条目，内存表永不超过 maxEntries", () => {
+    let now = 1_000;
+    const store = createSsrAnonymousCacheStore({ ttlMs: 1_000, maxEntries: 2, now: () => now });
+    const entry = {
+      statusCode: 200,
+      headers: { "content-type": "text/html;charset=utf-8" },
+      body: "<html>ok</html>",
+    };
+
+    store.write("/article/1", entry);
+    now = 1_500;
+    store.write("/article/2", entry);
+    // `/article/1` 到期，写入 `/article/3` 时应先清过期条目而不是误删未过期的 `/article/2`。
+    now = 2_000;
+    store.write("/article/3", entry);
+    expect(store.read("/article/1")).toBeNull();
+    expect(store.read("/article/2")?.body).toBe("<html>ok</html>");
+    expect(store.read("/article/3")?.body).toBe("<html>ok</html>");
+    expect(store.size()).toBe(2);
+
+    // 均未过期时，再写入新键按最老顺序淘汰 `/article/2`。
+    store.write("/article/4", entry);
+    expect(store.read("/article/2")).toBeNull();
+    expect(store.read("/article/3")?.body).toBe("<html>ok</html>");
+    expect(store.read("/article/4")?.body).toBe("<html>ok</html>");
+    expect(store.size()).toBe(2);
+  });
+
+  it("并发回源单飞合并：同 URL 在飞请求只渲染一次，异常或不可缓存响应立即释放等待者且不泄漏", async () => {
+    const coalescer = createSsrInFlightCoalescer<{ body: string }>();
+
+    const leader = coalescer.claim("/article/a1");
+    const follower1 = coalescer.claim("/article/a1");
+    const follower2 = coalescer.claim("/article/a1");
+    const otherUrl = coalescer.claim("/article/a2");
+
+    expect(leader.role).toBe("leader");
+    expect(follower1.role).toBe("follower");
+    expect(follower2.role).toBe("follower");
+    expect(otherUrl.role).toBe("leader");
+    expect(coalescer.size()).toBe(2);
+
+    if (leader.role === "leader") {
+      leader.settle({ body: "<html>shared</html>" });
+      // 幂等：重复 settle 不影响结果。
+      leader.settle(null);
+    }
+    if (follower1.role === "follower" && follower2.role === "follower") {
+      expect(await follower1.promise).toEqual({ body: "<html>shared</html>" });
+      expect(await follower2.promise).toEqual({ body: "<html>shared</html>" });
+    }
+    expect(coalescer.size()).toBe(1);
+
+    // 不可缓存 / 异常场景：leader settle(null) 释放等待者，随后可重新成为 leader。
+    const otherFollower = coalescer.claim("/article/a2");
+    expect(otherFollower.role).toBe("follower");
+    if (otherUrl.role === "leader") {
+      otherUrl.settle(null);
+    }
+    if (otherFollower.role === "follower") {
+      expect(await otherFollower.promise).toBeNull();
+    }
+    expect(coalescer.size()).toBe(0);
+
+    const nextLeader = coalescer.claim("/article/a2");
+    expect(nextLeader.role).toBe("leader");
+    if (nextLeader.role === "leader") nextLeader.settle(null);
+    expect(coalescer.size()).toBe(0);
   });
 });
 

@@ -1,5 +1,4 @@
 import { mount } from "@vue/test-utils";
-import { defineComponent, h } from "vue";
 import { describe, expect, it, vi } from "vitest";
 
 import StudioWritePublishDialog from "~/components/studio/StudioWritePublishDialog.vue";
@@ -16,101 +15,15 @@ import StudioWritePublishDialog from "~/components/studio/StudioWritePublishDial
  * 不接收 `input-props`，也没有 role=switch 的开关，无法验证 id 落到真实控件上。
  */
 
-vi.mock("naive-ui", () => {
-  const NModal = defineComponent({
-    name: "NModal",
-    props: { show: { type: Boolean, default: false } },
-    setup(props, { slots }) {
-      return () => (props.show ? h("div", { "data-test": "modal" }, slots.default?.()) : null);
-    },
-  });
-
-  const NCard = defineComponent({
-    name: "NCard",
-    setup(_, { slots }) {
-      return () => h("section", { "data-test": "card" }, [slots.default?.(), slots.footer?.()]);
-    },
-  });
-
-  const NButton = defineComponent({
-    name: "NButton",
-    props: {
-      disabled: { type: Boolean, default: false },
-      loading: { type: Boolean, default: false },
-    },
-    emits: ["click"],
-    setup(props, { slots, emit }) {
-      return () =>
-        h("button", { disabled: props.disabled, onClick: () => emit("click") }, slots.default?.());
-    },
-  });
-
-  // NInput 把 input-props 原样摊到内层 input / textarea 上，才能断言 label 的 for 真的命中控件。
-  const NInput = defineComponent({
-    name: "NInput",
-    inheritAttrs: false,
-    props: {
-      value: { type: String, default: "" },
-      type: { type: String, default: "text" },
-      placeholder: { type: String, default: "" },
-      inputProps: { type: Object, default: () => ({}) },
-    },
-    emits: ["update:value"],
-    setup(props, { attrs, emit }) {
-      return () =>
-        h(
-          props.type === "textarea" ? "textarea" : "input",
-          {
-            ...attrs,
-            ...props.inputProps,
-            value: props.value,
-            placeholder: props.placeholder,
-            onInput: (event: Event) => emit("update:value", (event.target as HTMLInputElement).value),
-          },
-        );
-    },
-  });
-
-  const NSwitch = defineComponent({
-    name: "NSwitch",
-    inheritAttrs: false,
-    props: { value: { type: Boolean, default: false } },
-    emits: ["update:value"],
-    setup(_, { attrs }) {
-      return () => h("div", { ...attrs, role: "switch" });
-    },
-  });
-
-  const NAlert = defineComponent({
-    name: "NAlert",
-    setup(_, { slots }) {
-      return () => h("div", { "data-test": "alert" }, [slots.header?.(), slots.default?.()]);
-    },
-  });
-
-  const NPopover = defineComponent({
-    name: "NPopover",
-    setup(_, { slots }) {
-      return () => h("div", { "data-test": "popover" }, [slots.trigger?.(), slots.default?.()]);
-    },
-  });
-
-  const NTag = defineComponent({
-    name: "NTag",
-    setup(_, { slots }) {
-      return () => h("span", { "data-test": "tag" }, slots.default?.());
-    },
-  });
-
-  const NSelect = defineComponent({
-    name: "NSelect",
-    setup() {
-      return () => h("div", { "data-test": "select" });
-    },
-  });
-
-  return { NModal, NCard, NButton, NInput, NSwitch, NAlert, NPopover, NTag, NSelect };
-});
+vi.mock("naive-ui", async () =>
+  (await import("../helpers/naiveStubs")).createNaiveStubs({
+    modalTestId: "modal",
+    cardTestId: "card",
+    emitButtonClick: true,
+    inputForwardProps: true,
+    switchRole: "switch",
+  }),
+);
 
 const baseProps = {
   show: true,

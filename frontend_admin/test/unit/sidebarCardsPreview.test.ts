@@ -2,14 +2,14 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import type { SiteSidebarCardItem } from "~/types/api";
 import type { SidebarCardDraft } from "~/utils/sidebarCardsAdmin";
+import type { SidebarCardView } from "~/utils/sidebarCardViews";
 import {
   SIDEBAR_PREVIEW_WIDTH_PX,
   sidebarCardsPreviewItems,
   sidebarCardsPreviewViews,
 } from "~/utils/sidebarCardsPreview";
-import { sidebarCardViews } from "../../../frontend/app/utils/sidebarCards";
-import { SIDEBAR_CARDS_RENDER_CONTRACT } from "../../../frontend/test/fixtures/sidebarCardsContract";
 
 /**
  * 后台右栏预览的纯函数层。
@@ -21,6 +21,9 @@ import { SIDEBAR_CARDS_RENDER_CONTRACT } from "../../../frontend/test/fixtures/s
 const projectDir = process.cwd();
 const repoRoot = join(projectDir, "..");
 const previewComponent = join(projectDir, "app/components/settings/SidebarCardsPreview.vue");
+const sidebarCardsRenderContract = JSON.parse(
+  readFileSync(join(repoRoot, "scripts/fixtures/sidebar-cards-contract.json"), "utf8"),
+) as { cards: SiteSidebarCardItem[]; expected: SidebarCardView[] };
 
 function draft(
   key: string,
@@ -162,15 +165,10 @@ describe("右栏预览：草稿改动即时反映在模型里（不需要保存�
   });
 });
 
-describe("右栏预览：与读者站同一张契约表、同一份渲染函数", () => {
-  it("后台预览出口与读者站出口对同一份卡片数据逐项相等", () => {
-    const cards = SIDEBAR_CARDS_RENDER_CONTRACT.cards;
-    const preview = sidebarCardsPreviewViews(cards);
-    const reader = sidebarCardViews(cards);
-
-    expect(preview).toEqual(reader);
-    // 同一张逐字契约表：谁改了字段映射，谁自己的用例先红。
-    expect(preview).toEqual(SIDEBAR_CARDS_RENDER_CONTRACT.expected);
+describe("右栏预览：与读者站共用同一份纯 JSON 契约表", () => {
+  it("后台预览出口与跨端契约表逐项相等（读者站由 sidebarCardsContract.test.ts 锁同一份表）", () => {
+    const preview = sidebarCardsPreviewViews(sidebarCardsRenderContract.cards);
+    expect(preview).toEqual(sidebarCardsRenderContract.expected);
   });
 });
 

@@ -273,17 +273,6 @@ const levelOptions = ['trace', 'debug', 'info', 'warn', 'error'].map(v => ({ lab
   max-width: 100%;
 }
 
-.settings-footer {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.settings-dirty-hint {
-  color: var(--color-ink-muted);
-  font-size: 0.75rem;
-}
-
 .log-process-strip {
   border: 1px solid var(--color-line-faint);
   border-radius: var(--radius-lg);

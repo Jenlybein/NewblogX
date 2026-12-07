@@ -31,29 +31,9 @@ const routerReplace = vi.hoisted(() => vi.fn());
 vi.mock("~/services/follow", () => followService);
 vi.mock("~/composables/useDraftChatJump", () => ({ useDraftChatJump: () => draftJump }));
 
-vi.mock("naive-ui", async () => {
-  const { defineComponent, h } = await import("vue");
-
-  return {
-    NButton: defineComponent({
-      name: "NButton",
-      props: { disabled: { type: Boolean, default: false }, quaternary: { type: Boolean, default: false } },
-      setup(props, { slots }) {
-        return () => h("button", { disabled: props.disabled || undefined }, slots.default?.());
-      },
-    }),
-    // 卡片里的「更多」菜单：本页用例不点它（那是卡片自己的用例），但要有实现。
-    NDropdown: defineComponent({
-      name: "NDropdown",
-      props: { options: { type: Array, default: () => [] } },
-      setup(_props, { slots }) {
-        return () => h("div", { class: "dropdown-stub" }, slots.default?.());
-      },
-    }),
-    useMessage: () => message,
-    useDialog: () => dialog,
-  };
-});
+vi.mock("naive-ui", async () =>
+  (await import("../helpers/naiveStubs")).createNaiveStubs({ message, dialog }),
+);
 
 function relationItem(overrides: Record<string, unknown> = {}) {
   return {

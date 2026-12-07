@@ -11,7 +11,7 @@
 // scripts/check.sh 的 gates 段自动发现并执行。
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -541,19 +541,33 @@ test("BUG-259 gates-canary 按路径改动自动触发且 §11 临时抬阈值�
   assert.match(verify, /lines: 100,/);
 });
 
-test("BUG-262 CI 后台 lint/typecheck/test 与 nightly 均安装读者站依赖", () => {
+test("BUG-262 后台零跨包 import 读者站且 CI 后台 job 不再安装读者站依赖", () => {
   const ci = readUtf8(".github", "workflows", "ci.yml");
-  for (const jobId of ["frontend-lint", "frontend-typecheck", "frontend-test"]) {
+  for (const jobId of ["frontend-lint", "frontend-typecheck", "frontend-test", "contract-types"]) {
     const job = extractWorkflowJob(ci, jobId);
-    assert.match(
+    assert.doesNotMatch(
       job,
-      /if:\s*matrix\.app == 'frontend_admin'[\s\S]*?working-directory:\s*frontend\b/,
-      `${jobId} 缺少 frontend_admin 安装读者站依赖步骤`,
+      /working-directory:\s*frontend\b/,
+      `${jobId} 不应再为 frontend_admin 安装读者站依赖`,
     );
   }
-  const nightly = readUtf8(".github", "workflows", "nightly-verification.yml");
-  const fp = extractWorkflowJob(nightly, "frontend-property");
-  assert.match(fp, /if:\s*matrix\.app == 'frontend_admin'[\s\S]*?working-directory:\s*frontend\b/);
+
+  const vitestCfg = readUtf8("frontend_admin", "vitest.config.ts");
+  assert.doesNotMatch(vitestCfg, /\.\.\/frontend\b/, "frontend_admin/vitest.config.ts 不应残留 ../frontend 别名");
+
+  const importRe = /^\s*(?:import|export)\b[^'"\n]*['"](?:\.\.\/)+frontend(?:\/|['"])/mu;
+  const walk = (relDir) => {
+    const out = [];
+    for (const ent of readdirSync(join(repoRoot, relDir), { withFileTypes: true })) {
+      const rel = `${relDir}/${ent.name}`;
+      if (ent.isDirectory()) out.push(...walk(rel));
+      else if (/\.(?:ts|mts|js|mjs|vue)$/u.test(ent.name)) out.push(rel);
+    }
+    return out;
+  };
+  for (const rel of [...walk("frontend_admin/app"), ...walk("frontend_admin/test")]) {
+    assert.doesNotMatch(readUtf8(rel), importRe, `发现跨包 import 读者站：${rel}`);
+  }
 });
 
 test("BUG-267 contract-structures minimumEntries 为正且不超过当前 swagger 规模", () => {

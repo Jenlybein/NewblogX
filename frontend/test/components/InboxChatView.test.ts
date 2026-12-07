@@ -1,5 +1,4 @@
 import { mount } from "@vue/test-utils";
-import { defineComponent, h } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import InboxChatView from "~/components/inbox/InboxChatView.vue";
@@ -63,40 +62,14 @@ const inbox = vi.hoisted(() => ({
   removeChatMessage: vi.fn(async (_id: string) => {}),
 }));
 
-vi.mock("naive-ui", () => {
-  const NButton = defineComponent({
-    name: "NButton",
-    props: { disabled: { type: Boolean, default: false } },
-    emits: ["click"],
-    setup(props, { slots, emit }) {
-      return () =>
-        h("button", { type: "button", disabled: props.disabled, onClick: () => emit("click") }, slots.default?.());
-    },
-  });
-
-  const NInput = defineComponent({
-    name: "NInput",
-    props: { value: { type: String, default: "" }, placeholder: { type: String, default: "" } },
-    emits: ["update:value"],
-    setup(props, { emit }) {
-      return () =>
-        h("textarea", {
-          value: props.value,
-          placeholder: props.placeholder,
-          onInput: (event: Event) => emit("update:value", (event.target as HTMLTextAreaElement).value),
-        });
-    },
-  });
-
-  const NTag = defineComponent({
-    name: "NTag",
-    setup(_, { slots }) {
-      return () => h("span", slots.default?.());
-    },
-  });
-
-  return { NButton, NInput, NTag, useDialog: () => dialog, useMessage: () => message };
-});
+vi.mock("naive-ui", async () =>
+  (await import("../helpers/naiveStubs")).createNaiveStubs({
+    dialog,
+    message,
+    emitButtonClick: true,
+    inputTag: "textarea",
+  }),
+);
 
 vi.mock("~/composables/useInboxCenter", () => ({
   useInboxCenter: () => ({

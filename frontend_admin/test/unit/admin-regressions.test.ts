@@ -102,6 +102,16 @@ describe("BUG-208: admin production app has zero cross-package imports into read
       expect(hits, `cross-app import in ${file}`).toEqual([]);
     }
   });
+
+  it("scans frontend_admin/test sources clean of ../frontend module imports", () => {
+    const testDir = join(process.cwd(), "test");
+    const lineImportRe = /^\s*(?:import|export)\b[^'"\n]*['"](?:\.\.\/)+frontend(?:\/|['"])/mu;
+    const files = collectFiles(testDir, [".ts", ".mts", ".js", ".mjs", ".vue"]);
+    expect(files.length).toBeGreaterThan(20);
+    for (const file of files) {
+      expect(readFileSync(file, "utf8"), `cross-app import in ${file}`).not.toMatch(lineImportRe);
+    }
+  });
 });
 
 describe("BUG-215: admin CSS stylesheets contain no PostCSS-breaking // line comments", () => {

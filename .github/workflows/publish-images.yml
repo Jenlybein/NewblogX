@@ -1,0 +1,236 @@
+name: Publish Production Images
+
+# 主分支合并后按服务路径预构建 linux/amd64 生产镜像并推送至参数化的标准 OCI 仓库（ADR-0041）。
+# 注意：本 workflow 故意不设 ci.yml 那样的 squash-merge precheck 跳过 —— PR 阶段不推镜像，
+# squash merge 合入 main 正是触发生产镜像发布的唯一自动入口。
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "skills/**"
+      - "deploy/docker/api/**"
+      - "frontend/**"
+      - "deploy/docker/web/**"
+      - "frontend_admin/**"
+      - "deploy/docker/admin/**"
+  workflow_dispatch:
+    inputs:
+      build_server:
+        description: "构建并推送 blogx-server（后端 Go API）"
+        type: boolean
+        default: true
+      build_web:
+        description: "构建并推送 blogx-web（读者站 Nuxt SSR）"
+        type: boolean
+        default: true
+      build_admin:
+        description: "构建并推送 blogx-admin（管理后台 Nuxt SPA）"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# 禁止中途取消在途发布：避免连续两次 main 合并（例如一次改后端、一次改前端）时，
+# 后一次取消前一次导致漏建镜像，或旧 run 晚完成覆盖滚动 production 标签。
+concurrency:
+  group: publish-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    name: detect changed services
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.detect.outputs.matrix }}
+      has_any: ${{ steps.detect.outputs.has_any }}
+      short_sha: ${{ steps.detect.outputs.short_sha }}
+    steps:
+      - name: 检出仓库历史（计算 push 路径差异）
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/checkout@v4
+        with:
+          # 需要完整历史以覆盖多提交 push 与非 squash 合并提交的 github.event.before
+          fetch-depth: 0
+
+      - name: 按服务路径计算待发布镜像矩阵
+        id: detect
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          INPUT_BUILD_SERVER: ${{ inputs.build_server }}
+          INPUT_BUILD_WEB: ${{ inputs.build_web }}
+          INPUT_BUILD_ADMIN: ${{ inputs.build_admin }}
+        run: |
+          set -euo pipefail
+
+          short_sha="$(printf '%s' "$HEAD_SHA" | cut -c1-7)"
+          if [ -z "$short_sha" ]; then
+            echo "✗ 无法计算短提交哈希（HEAD_SHA 为空）" >&2
+            exit 1
+          fi
+
+          build_server=false
+          build_web=false
+          build_admin=false
+
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            [ "${INPUT_BUILD_SERVER:-false}" = "true" ] && build_server=true
+            [ "${INPUT_BUILD_WEB:-false}" = "true" ] && build_web=true
+            [ "${INPUT_BUILD_ADMIN:-false}" = "true" ] && build_admin=true
+            echo "手动触发：server=${build_server} web=${build_web} admin=${build_admin}"
+          else
+            zero_sha="0000000000000000000000000000000000000000"
+            if [ -z "${BEFORE_SHA:-}" ] || [ "${BEFORE_SHA}" = "$zero_sha" ]; then
+              echo "初始分支推送（BEFORE_SHA 为空或全零），按 ${HEAD_SHA} 全量文件判定"
+              changed="$(git -c core.quotepath=false diff-tree --no-commit-id --name-only -r --root --no-renames "$HEAD_SHA")"
+            elif ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              echo "BEFORE_SHA=${BEFORE_SHA} 不在当前历史中（可能经过强推），保守构建全部三个服务"
+              changed=""
+              build_server=true
+              build_web=true
+              build_admin=true
+            else
+              changed="$(git -c core.quotepath=false diff --name-only --no-renames "$BEFORE_SHA" "$HEAD_SHA")"
+            fi
+
+            if [ -n "$changed" ]; then
+              while IFS= read -r path; do
+                [ -z "$path" ] && continue
+                case "$path" in
+                  backend/docs/swagger.json)
+                    # 同时触发读者站与管理后台，确保兼容 ADR-0039（T12）构建期派生 openapi.d.ts
+                    build_server=true
+                    build_web=true
+                    build_admin=true
+                    ;;
+                  backend/*|skills/*|deploy/docker/api/*)
+                    # skills/ 经 deploy/docker/api/Dockerfile `COPY skills /app/skills` 打进后端镜像
+                    build_server=true
+                    ;;
+                  frontend/*|deploy/docker/web/*)
+                    build_web=true
+                    ;;
+                  frontend_admin/*|deploy/docker/admin/*)
+                    build_admin=true
+                    ;;
+                esac
+              done <<< "$changed"
+            fi
+            echo "路径过滤结果（${short_sha}）：server=${build_server} web=${build_web} admin=${build_admin}"
+          fi
+
+          entries=()
+          if [ "$build_server" = "true" ]; then
+            entries+=('{"image":"blogx-server","dockerfile":"deploy/docker/api/Dockerfile"}')
+          fi
+          if [ "$build_web" = "true" ]; then
+            entries+=('{"image":"blogx-web","dockerfile":"deploy/docker/web/Dockerfile"}')
+          fi
+          if [ "$build_admin" = "true" ]; then
+            entries+=('{"image":"blogx-admin","dockerfile":"deploy/docker/admin/Dockerfile"}')
+          fi
+
+          if [ "${#entries[@]}" -eq 0 ]; then
+            echo "没有命中需要构建的服务"
+            echo "has_any=false" >> "$GITHUB_OUTPUT"
+            echo 'matrix={"include":[]}' >> "$GITHUB_OUTPUT"
+          else
+            joined="$(IFS=,; printf '%s' "${entries[*]}")"
+            echo "has_any=true" >> "$GITHUB_OUTPUT"
+            echo "matrix={\"include\":[${joined}]}" >> "$GITHUB_OUTPUT"
+          fi
+          echo "short_sha=${short_sha}" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: publish (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.has_any == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
+    steps:
+      - name: 校验 OCI 镜像仓库 Secrets（缺参立即报错）
+        id: validate-secrets
+        env:
+          BLOGX_REGISTRY_HOST: ${{ secrets.BLOGX_REGISTRY_HOST }}
+          BLOGX_REGISTRY_NAMESPACE: ${{ secrets.BLOGX_REGISTRY_NAMESPACE }}
+          BLOGX_REGISTRY_USERNAME: ${{ secrets.BLOGX_REGISTRY_USERNAME }}
+          BLOGX_REGISTRY_PASSWORD: ${{ secrets.BLOGX_REGISTRY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          missing=()
+          [ -z "${BLOGX_REGISTRY_HOST:-}" ] && missing+=("BLOGX_REGISTRY_HOST")
+          [ -z "${BLOGX_REGISTRY_NAMESPACE:-}" ] && missing+=("BLOGX_REGISTRY_NAMESPACE")
+          [ -z "${BLOGX_REGISTRY_USERNAME:-}" ] && missing+=("BLOGX_REGISTRY_USERNAME")
+          [ -z "${BLOGX_REGISTRY_PASSWORD:-}" ] && missing+=("BLOGX_REGISTRY_PASSWORD")
+
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "✗ 缺少必填的 GitHub Repository Secrets，已中止镜像发布（禁止静默跳过）：" >&2
+            for name in "${missing[@]}"; do
+              echo "  - ${name}" >&2
+            done
+            echo "" >&2
+            echo "请在仓库 Settings → Secrets and variables → Actions 中补齐上述缺失项。" >&2
+            echo "完整 4 项说明与配置示例（默认腾讯云 TCR，一行切换阿里云 ACR）见：" >&2
+            echo "  - README.md §11.4（更新版本 · CI 预构建镜像）" >&2
+            echo "  - docs/adr/0041-ci-prebuilt-production-images-via-oci-registry.md" >&2
+            exit 1
+          fi
+
+          # 去掉偶发首尾斜杠，并拦截误填协议头、路径、换行或空白字符
+          host="${BLOGX_REGISTRY_HOST%/}"
+          namespace="${BLOGX_REGISTRY_NAMESPACE#/}"
+          namespace="${namespace%/}"
+
+          if [ "${host#*$'\n'}" != "$host" ] || printf '%s' "$host" | grep -qE '://|[[:space:]]|/'; then
+            echo "✗ BLOGX_REGISTRY_HOST 格式无效：请仅填写主机名（可选 :port），不要包含 http(s)://、路径或空白字符。" >&2
+            exit 1
+          fi
+          if [ -z "$host" ]; then
+            echo "✗ BLOGX_REGISTRY_HOST 规范化后为空，请检查配置。" >&2
+            exit 1
+          fi
+          if [ -z "$namespace" ] || [ "${namespace#*$'\n'}" != "$namespace" ] || printf '%s' "$namespace" | grep -qE '[[:space:]]'; then
+            echo "✗ BLOGX_REGISTRY_NAMESPACE 格式无效：不能为空或包含空白字符。" >&2
+            exit 1
+          fi
+
+          # 通过同 job 的 GITHUB_ENV 传递，避免把 Secret 写入跨 job outputs
+          {
+            echo "OCI_REGISTRY_HOST=${host}"
+            echo "OCI_REGISTRY_NAMESPACE=${namespace}"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+
+      - name: 安装 Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: 登录 OCI 镜像仓库
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.OCI_REGISTRY_HOST }}
+          username: ${{ secrets.BLOGX_REGISTRY_USERNAME }}
+          password: ${{ secrets.BLOGX_REGISTRY_PASSWORD }}
+
+      - name: 构建并推送 ${{ matrix.image }}（linux/amd64）
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          # 关闭 attestation provenance：避免产出 unknown/unknown 多清单索引，兼容国内个人版 OCI 仓库
+          provenance: false
+          tags: |
+            ${{ env.OCI_REGISTRY_HOST }}/${{ env.OCI_REGISTRY_NAMESPACE }}/${{ matrix.image }}:sha-${{ needs.changes.outputs.short_sha }}
+            ${{ env.OCI_REGISTRY_HOST }}/${{ env.OCI_REGISTRY_NAMESPACE }}/${{ matrix.image }}:production
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}

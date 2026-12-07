@@ -3,10 +3,10 @@
 > **这份文档是什么**：父 Spec [#560](https://github.com/Jenlybein/NewblogX/issues/560)（2026-12-07 `/grill-with-docs` 四轮访谈 Q1–Q26）敲定的四阶段工程总纲与目录契约。  
 > **什么时候翻它**：启动阶段①–④任意子 PR、维护 `invariants.yaml` / `bug-ledger.yaml` / `benchmarks.md` / `tla/`，或核对减码/提速口径与验收门槛时。
 
-关联提议 ADR：
+关联 ADR：
 - [ADR-0039：两端 `openapi.d.ts` 改构建期派生](../adr/0039-build-time-openapi-ts-types.md)（`提议`）
 - [ADR-0040：分层形式化验证、历史缺陷属性测试与双档门禁](../adr/0040-formal-verification-and-dual-tier-property-testing.md)（`提议`）
-- [ADR-0041：生产镜像改由 CI 预构建推送国内 OCI 仓库](../adr/0041-ci-prebuilt-production-images-via-oci-registry.md)（`提议`）
+- [ADR-0041：生产镜像改由 CI 预构建推送国内 OCI 仓库](../adr/0041-ci-prebuilt-production-images-via-oci-registry.md)（`已交付`）
 
 ---
 

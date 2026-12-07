@@ -1,0 +1,2 @@
+go test fuzz v1
+string("ＶＰＮ与冰\u200b毒和办、假、证")

@@ -1,0 +1,2 @@
+go test fuzz v1
+string("安全套接层 / fork 炸弹 / 瑞士军刀 / 冰毒科普 vs 冰毒")

@@ -1073,3 +1073,338 @@ invariants:
       - backend/internal/ai/quota_test.go:267-280
     counterexample_ref: docs/verification/counterexamples/INV-QUOTA-007-direct-router-unmetered.md
     resolution: "TLC 在深度 2（12 generated / 8 distinct，exit=12）证伪，且已补 Go 边界测试。现网唯一调用点 graph_runner.go:341 继承自 RunManager 注入的 BillingPrecharged，无现网泄露；为避免擅改 SceneDailyLimit 对外契约，当期如实登记，后续若需防误用可将 SceneAgentRouter 同步映射至 DailyLimits.AgentChat 与 SceneAgentChat 桶。"
+
+  # ── 协议 ②：事务型发件箱、中继重试与死信重投（ADR-0008 / #564） ───────
+
+  - id: INV-OUTBOX-001
+    module: platform/cdc/outboxrelay
+    statement: "业务写与发件箱事件落库在同一数据库事务中原子提交或回滚（事件行存在当且仅当业务已提交）；被进程角色 SkipEventNames 跳过的事件（如 river 角色跳过 chat.message.sent / chat.message.read）保持 pending 且 attempts = 0，不被错误领取或吞掉。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "MySQL InnoDB 事务提供原子性，outboxWriter 持有 WithinTx 传入的同一 *gorm.DB 事务句柄。"
+      - "main 角色映射按进程是否持有 WS 连接池正确配置 SkipEventNames。"
+      - "reapExhausted 与 claimable 共享相同的 SkipEventNames 过滤语义。"
+    bounds:
+      Workers: "{w1, w2}"
+      MaxAttempts: 2
+      LeaseDuration: 1
+      MaxTime: 2
+    evidence_ref:
+      - docs/verification/tla/outbox_dlq.tla#SameTxAtomicity
+      - docs/verification/tla/outbox_dlq.cfg
+      - backend/internal/article/adapter/mysql/outbox.go:38-64
+      - backend/internal/platform/cdc/outboxrelay/relay.go:146-157
+      - backend/internal/platform/cdc/outboxrelay/relay_integration_test.go:436-486
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过。"
+
+  - id: INV-OUTBOX-002
+    module: platform/cdc/dlq
+    statement: "cdc_dead_letter 严格只有 pending / resolved 两态（无 replaying / gave_up 中间态，ADR-0008 §1）；ErrUnsupported（含 image_ref_river 行快照 payload 与未注册 stream）及 ErrSkipped 绝不修改 status 与 retry_count，且回放审计日志（Emit）不虚增 retry_count。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "死信状态仅通过 deadletter.SaveBatch / MarkResolved / BumpRetry 三处写入口变更。"
+      - "image_ref_river 新增/更新类死信 payload 命中 isRowBased() 并返回包装后的 deadletter.ErrUnsupported。"
+    bounds:
+      Workers: "{w1, w2}"
+      ReplayOutcomeMatrix: "4 exhaustive ASSUME branches (success/skipped/unsupported/failed)"
+      MaxAttempts: 2
+      MaxTime: 2
+    evidence_ref:
+      - docs/verification/tla/outbox_dlq.tla#DlqTwoStateNoIntermediate
+      - docs/verification/tla/outbox_dlq.cfg
+      - backend/internal/platform/cdc/deadletter/status.go:48-53
+      - backend/internal/platform/cdc/dlq/service.go:151-265
+      - backend/internal/platform/cdc/imageref/replay.go:71-74
+      - backend/internal/platform/cdc/dlq/service_safety_test.go:67-111
+      - docs/adr/0008-dead-letter-replay.md
+    counterexample_ref: null
+    resolution: "修复前 dlq.Service.emit 对 skipped/unsupported 误记 record.RetryCount+1（TLC 深度 2 捕获）；当期已改为仅 success/failed 自增，PR 档 TLC 与单测全绿。"
+
+  - id: INV-OUTBOX-003
+    module: platform/cdc/outboxrelay
+    statement: "任何耗尽重试（attempts >= MaxAttempts）且不再持有有效租约的事件行，绝不会永久滞留在 failed 或租约过期的 processing 中而不入死信；进入 dead 必与 cdc_dead_letter 写入（status = pending）在同一数据库事务内原子生效（无孤立 dead 行）。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "claim() 使用 WHERE id = ? AND attempts = ? AND attempts < MaxAttempts 条件 CAS。"
+      - "Sweep() 周期性运行并先执行 reapExhausted（Dispatch 在 !claimed 且 attempts >= MaxAttempts 时亦尝试收割）。"
+      - "MySQL InnoDB 支持嵌套事务/保存点，markFailed 耗尽分支与 reapExhaustedRow 将 status=dead 与 deadletter.SaveBatch 包在同一事务中。"
+    bounds:
+      Workers: "{w1, w2}"
+      MaxAttempts: 2
+      LeaseDuration: 1
+      MaxTime: 2
+    evidence_ref:
+      - docs/verification/tla/outbox_dlq.tla#NoStrandedExhaustedOrMissingDlq
+      - docs/verification/tla/outbox_dlq.cfg
+      - docs/verification/counterexamples/INV-OUTBOX-003-stranded-exhausted-and-missing-dlq.md
+      - backend/internal/platform/cdc/outboxrelay/relay.go:300-367
+      - backend/internal/platform/cdc/outboxrelay/relay.go:530-628
+      - backend/internal/platform/cdc/outboxrelay/relay_safety_test.go:54-100
+    counterexample_ref: null
+    resolution: "修复前 TLC 证伪三处高危缺陷：陈旧 row.Attempts 滞留 failed（深度 8）、末次尝试崩溃卡死 processing（深度 10）、dead 与 SaveBatch 非原子（深度 8）；当期均已零 DDL 修复，PR 档 TLC 与单测 0 违例通过。"
+
+  - id: INV-OUTBOX-004
+    module: platform/cdc/outboxrelay
+    statement: "租约过期并被其他 worker 接管（乃至经历死信人工重投 attempts 归零后再次被领取）的慢 worker，其迟到的 markDone / markFailed / markScheduled 受 (status='processing', attempts, updated_at) 租约围栏拦截，绝不覆盖新租约或已终结状态；RescheduleError 不消耗重试预算且短路后续订阅者，notifySubscriber 仅在文章已发布且公开可见时发送「已发布!」通知。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "LeaseDuration 严格大于 MySQL datetime(3) 毫秒粒度（生产默认 2m = 120,000ms），且系统时钟在租约周期内单调前进，保证重投后新租约的 updated_at 严格大于僵尸 worker 的 leaseAt。"
+      - "claim() 写入的 leaseAt 统一经 Truncate(time.Millisecond) 对齐 datetime(3) 精度，避免 MySQL 舍入失配。"
+    bounds:
+      Workers: "{w1, w2}"
+      MaxAttempts: 2
+      LeaseDuration: 1
+      MaxTime: 2
+      RescheduleCap: 1
+    evidence_ref:
+      - docs/verification/tla/outbox_dlq.tla#LeaseFencingNoStaleOverwrite
+      - docs/verification/tla/outbox_dlq.cfg
+      - docs/verification/counterexamples/INV-OUTBOX-004-stale-lease-overwrite.md
+      - backend/internal/platform/cdc/outboxrelay/relay.go:555-628
+      - backend/internal/platform/cdc/outboxrelay/reschedule.go:38-55
+      - backend/app/outbox_wiring.go:169-175
+      - backend/internal/platform/cdc/outboxrelay/relay_safety_test.go:104-228
+      - backend/app/outbox_notify_test.go:230-280
+    counterexample_ref: null
+    resolution: "修复前 TLC 证伪无围栏迟到覆写（深度 8）与 Reschedule 误发「已发布!」通知（深度 5）；当期已补齐 (status, attempts, updated_at) 围栏（含防 Replay ABA）、Reschedule 短路与发布可见性校验，PR 档 TLC 与单测全绿。"
+
+  - id: INV-OUTBOX-005
+    module: platform/cdc/dlq
+    statement: "outbox_relay 人工重投以 WHERE id = ? AND status = 'dead' 幂等重置为 pending (attempts = 0)，每轮死信周期最多成功重置一次（其余并发重投返回 ErrSkipped）；并发重投中一方 MarkResolved 成功后，另一方失败回调 BumpRetry 受 AND status <> 'resolved' 保护，绝不将 resolved 翻回 pending 或抹去错误码（除非事件再次耗尽重试由 SaveBatch 重开）。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "人工重投在 RetentionDead（默认 30 天）物理清理 dead 发件箱行之前发起（超期清理边界见已证伪条目 INV-OUTBOX-006）。"
+      - "MarkResolved 与 BumpRetry 均使用 ANSI SQL CASE WHEN 保证 retry_count 单调递增，不丢并发计数。"
+    bounds:
+      Workers: "{w1, w2}"
+      MaxAttempts: 2
+      LeaseDuration: 1
+      MaxTime: 2
+      ReplayCapPerCycle: 1
+    evidence_ref:
+      - docs/verification/tla/outbox_dlq.tla#ReplayIdempotentAndResolvedTerminal
+      - docs/verification/tla/outbox_dlq.cfg
+      - docs/verification/counterexamples/INV-OUTBOX-005-dlq-bumpretry-reopens-resolved.md
+      - backend/internal/platform/cdc/outboxrelay/replay.go:46-77
+      - backend/internal/platform/cdc/deadletter/status.go:92-127
+      - backend/internal/platform/cdc/deadletter/enter.go:63-79
+      - backend/internal/platform/cdc/dlq/service_safety_test.go:25-65
+    counterexample_ref: null
+    resolution: "修复前 deadletter.BumpRetry 缺少 AND status <> 'resolved'，TLC 在深度 14（8174 generated / 1740 distinct）证伪并发失败将 resolved 翻回 pending；当期已零 DDL 补齐条件更新与单调 retry_count，PR 档 TLC 与单测全绿。"
+
+  - id: INV-OUTBOX-006
+    module: platform/cdc/outboxrelay
+    statement: "【过强隐式假设】超过 RetentionDead（默认 30 天）且已被 Cleanup 物理删除的 dead 发件箱行，其对应的 pending cdc_dead_letter 记录仍可通过 outboxrelay.Replayer 人工重投补救或推进至 resolved。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "AllowDeadCleanup = TRUE，允许 Relay.Cleanup 在人工重投前物理删除过期 dead 发件箱行。"
+      - "维持 ADR-0008 零 DDL 两态死信契约（无 expired/gave_up 状态）。"
+    bounds:
+      Workers: "{w1, w2}"
+      MaxAttempts: 2
+      LeaseDuration: 1
+      MaxTime: 2
+      AllowDeadCleanup: true
+      CounterexampleDepth: 12
+    evidence_ref:
+      - docs/verification/tla/outbox_dlq.tla#PurgedDeadOutboxStillReplayable
+      - backend/internal/platform/cdc/outboxrelay/relay.go:360-392
+      - backend/internal/platform/cdc/outboxrelay/replay.go:56-76
+      - backend/internal/platform/cdc/outboxrelay/relay_safety_test.go:253-266
+    counterexample_ref: docs/verification/counterexamples/INV-OUTBOX-006-purged-dead-outbox-replay-stuck.md
+    resolution: "TLC 在深度 12（1967 generated / 476 distinct，exit=12）证伪：Cleanup 硬删 dead 行后，Replayer.Replay 条件更新 RowsAffected=0 返回 ErrSkipped（提示“业务侧已经处理过”），导致 cdc_dead_letter 永久滞留 pending。已在 INV-OUTBOX-005 显式声明须在 RetentionDead 内重投；后续如需消除滞留与误导提示，须另立 ADR 评估行缺失时返回 ErrUnsupported 或联动 Cleanup 跳过仍有 pending 死信的行。"
+
+  # ── 协议 ⑥：图片七态审核终局、早到回调与引用账本/孤儿图 GC（ADR-0034 / #564） ──
+
+  - id: INV-MEDIA-001
+    module: media
+    statement: "图片审核状态 block 为不可逆终局态（everBlocked => status = block），任何并发通道（同步 CensorNow / 七牛回调 / 暂存回调 / 超时扫描 / 人工放行）任意交错均不可将其翻回 pass 或 review；并发双 block 竞争下违规计分副作用（+20）最多触发 1 次。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "所有审核状态变更统一经 media/app.Service.applyTransition 执行，且底层使用 WHERE id = ? AND status = ? 条件 CAS（CompareAndUpdateStatus）。"
+      - "仅 CAS 返回 RowsAffected > 0 的唯一赢家执行违规计分与对象删除副作用。"
+      - "MySQL 单行 UPDATE 具备原子性与行锁串行化保证。"
+    bounds:
+      Statuses: 7
+      Sources: 5
+      CanTransitionTriples: 245
+      ConcurrentCallbacks: 2
+      SyncCensorVerdicts: "{pass, block}"
+    evidence_ref:
+      - docs/verification/tla/media_audit_imageref.tla#BlockIsTerminalAndSingleViolation
+      - docs/verification/tla/media_audit_imageref.cfg
+      - docs/verification/counterexamples/INV-MEDIA-001-concurrent-pass-overwrites-block.md
+      - backend/internal/media/domain/image.go:289-302
+      - backend/internal/media/domain/audit.go:34-71
+      - backend/internal/media/adapter/mysql/image.go:146-156
+      - backend/internal/media/app/service.go:568-600
+      - backend/internal/media/app/audit.go:42-88
+      - backend/internal/media/app/audit_concurrency_test.go:49-208
+      - backend/internal/media/adapter/mysql/audit_cas_test.go:18-47
+    counterexample_ref: null
+    resolution: "修复前 applyTransition 仅做内存 CanTransition 检查后无条件 UPDATE，TLC 在深度 6（709 generated / 425 distinct）证伪并发 pass 覆盖终局 block 且双 block 重复记分；当期已零 DDL 改为 CompareAndUpdateStatus 有界 CAS 重读循环，PR 档 TLC 与并发单测全绿。"
+
+  - id: INV-MEDIA-002
+    module: media
+    statement: "同步机审（api）、七牛回调（callback / callback-pending）、超时转人工（timeout）三条自动通道严格服从严重度格 block(3) > review(2) > pass(1) 单调升级：全量 245 组 (cur, next, source) 转移与并发交错下，无人工放行时已落库结论永不降级；timeout 仅推进 pending -> review 并通过 EndAt 截止时间避免被大量新 pending 图饿死。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "media/domain.Status.CanTransition 为全仓唯一转移判定函数。"
+      - "deleted 与 orphaned 不再接受自动通道覆盖。"
+      - "SweepAuditTimeout 下推 EndAt = time.Unix(beforeUnix, 0) 到 Repo.List。"
+    bounds:
+      CanTransitionTriples: "7 * 7 * 5 = 245 exhaustive ASSUME checks"
+      ConcurrentChannels: "api + 2 callbacks + timeout + manual"
+    evidence_ref:
+      - docs/verification/tla/media_audit_imageref.tla#ThreeChannelsStrictestWins
+      - docs/verification/tla/media_audit_imageref.cfg
+      - docs/verification/counterexamples/INV-MEDIA-001-concurrent-pass-overwrites-block.md
+      - backend/internal/media/domain/audit.go:34-85
+      - backend/internal/media/app/audit.go:95-123
+      - backend/internal/media/app/audit_state_machine_test.go:33-121
+      - backend/internal/media/app/audit_concurrency_test.go:318-371
+    counterexample_ref: null
+    resolution: "CAS 修复消除并发自动降级（修复前 TLC 深度 6 证伪），并同步修复 SweepAuditTimeout 漏传 EndAt 导致的 id DESC 饥饿缺陷；PR 档 TLC 与全量 245 组 ASSUME 0 违例通过。"
+
+  - id: INV-MEDIA-003
+    module: media
+    statement: "persist() 为 image_models 唯一入库点，审核开启（AuditEnabled=true）时新图初始状态为 pending，且在暂存回调与同步 CensorNow 落地前绝不将上传任务标为 ready；审核闸门生效（AuditEnabled && AuditGateEnabled）时 resolveUploadURL 仅对 status = pass 返回非空可见地址，block / deleted / orphaned / unknown 在任何闸门配置下均返回空串。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "六大上传入口统一走 POST /api/images/upload-tasks -> media/app.Service.persist()（ADR-0034 决策 1）。"
+      - "GetStatus 按 task.ImageID 重读图行当前 status 而非任务快照（ADR-0034 决策 12）。"
+      - "CAS 失配时 applyTransition 同步刷新内存 image.Status，使 persist() 返回快照反映并发落库的 block/review。"
+    bounds:
+      ResolveUploadURLTable: "2 * 2 * 7 = 28 exhaustive ASSUME combinations"
+      ConcurrentChannels: "persist + api + 2 callbacks + timeout + manual"
+    evidence_ref:
+      - docs/verification/tla/media_audit_imageref.tla#NoVisibleURLBeforePass
+      - docs/verification/tla/media_audit_imageref.cfg
+      - backend/internal/media/app/service.go:100-146
+      - backend/internal/media/app/service.go:444-505
+      - backend/internal/media/adapter/mysql/visibility.go:33-69
+      - backend/internal/media/app/audit_state_machine_test.go:136-252
+      - backend/internal/media/app/get_status_audit_test.go:16-49
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 与 28 组 resolveUploadURL ASSUME 真值表 0 违例通过。"
+
+  - id: INV-MEDIA-004
+    module: platform/redis/redis_image
+    statement: "早到审核回调写入 Redis 暂存键 image:audit:<objectKey> 时经原子 Lua 脚本按 block > review > pass 取最严（迟到的宽松结论绝不覆盖更严结论）；HandleAuditCallback 在 Store 后执行 Dekker 写后回查（FindByObjectKey），与 persist()（Create -> GETDEL Consume）任意并发交错均不丢唤醒。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "Redis Lua 脚本（storeStrictestAuditStatusScript）与 GETDEL 均在服务端单命令原子执行。"
+      - "MySQL 已提交的 Create 行对随后的 FindByObjectKey 线性可见（非滞后只读副本）。"
+      - "早到回调与 persist() 间隔不超过 auditStatusTTL（24h）。"
+    bounds:
+      ConcurrentCallbacks: 2
+      CallbackVerdicts: "cb1={block}, cb2={pass, review}"
+      SyncCensorVerdicts: "{pass, block}"
+    evidence_ref:
+      - docs/verification/tla/media_audit_imageref.tla#EarlyCallbackNoOverwriteNoLostWakeup
+      - docs/verification/tla/media_audit_imageref.cfg
+      - docs/verification/counterexamples/INV-MEDIA-004-early-callback-overwrite-and-lost-wakeup.md
+      - backend/internal/platform/redis/redis_image/enter.go:110-156
+      - backend/internal/media/app/service.go:522-558
+      - backend/internal/platform/redis/redis_image/audit_store_test.go:25-70
+      - backend/internal/media/app/audit_concurrency_test.go:228-310
+    counterexample_ref: null
+    resolution: "修复前 TLC 证伪两处高危缺陷：plain SET 导致 pass 覆盖 block（深度 5）、Create+Consume 夹在 FindByObjectKey(miss) 与 Store 间导致丢唤醒（深度 6）；当期已以原子 Lua 脚本与 Dekker 写后回查零 DDL 修复，PR 档 TLC、miniredis 与并发单测全绿。"
+
+  - id: INV-MEDIA-005
+    module: media
+    statement: "在仅限已登记 4 张引用源表（article_models / user_models / banner_models / favorite_models）、仅计未软删存活引用（deleted_at IS NULL）且无重扫后并发绑定的前提下，即使 imageref CDC 引用账本任意滞后或漏记，OrphanPurger 因真删前重扫 LiveRefs 且仅清理超过 14 天冷静期的 CleanableStatuses={pass, orphaned}，绝不误删在用图；image_gc.enabled = false 时零删除。"
+    tier: tla
+    status: 已证明
+    assumptions:
+      - "引用落在已覆盖的 4 张表内（未覆盖表缺口见已证伪条目 INV-MEDIA-006）。"
+      - "不依赖软删文章引用保护（软删口径冲突见已证伪条目 INV-MEDIA-007）。"
+      - "OrphanPurger 的 LiveRefs 重扫与 Remove 之间无并发业务写重新绑定该旧图（TOCTOU 窗口见已证伪条目 INV-MEDIA-008）。"
+      - "LiveRefs 与 imageref 共用 ExtractObjectKey 同一 URL 反解实现且存储前缀一致。"
+    bounds:
+      CoveredTables: 4
+      GraceDays: "14 (abstracted as pastGrace boolean)"
+      CleanableStatuses: "{pass, orphaned}"
+      LedgerLag: "arbitrary (ledgerRef in BOOLEAN independent of coveredLive)"
+    evidence_ref:
+      - docs/verification/tla/media_audit_imageref.tla#GcSafeUnderLedgerLagCoveredStatic
+      - docs/verification/tla/media_audit_imageref.cfg
+      - backend/internal/media/app/orphan.go:44-124
+      - backend/internal/media/app/orphan_purge.go:66-170
+      - backend/internal/media/adapter/mysql/orphan.go:137-187
+      - backend/internal/media/adapter/mysql/orphan_test.go:207-259
+    counterexample_ref: null
+    resolution: "PR 档有界 TLC 确定性穷举 0 违例通过；已将未覆盖表、软删文章与并发 TOCTOU 三项现实边界拆分为独立已证伪条目 INV-MEDIA-006/007/008。"
+
+  - id: INV-MEDIA-006
+    module: platform/cdc/imageref
+    statement: "【过强隐式假设】开启孤儿图 GC（image_gc.enabled = true）后，OrphanPurger 绝不误删 ADR-0034 统一上传入口产出的任何在用图片（含合集封面 collection_models.cover、项目封面 project_models.cover 与私信图片 chat_msg_models.content）。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "image_gc.enabled = true（当前生产默认 false）。"
+      - "图片已通过审核（pass）、超过 14 天冷静期，且仅被 collection_models / project_models / chat_msg_models 引用。"
+    bounds:
+      CoveredTables: "{article_models, user_models, banner_models, favorite_models}"
+      UncoveredTables: "{collection_models, project_models, chat_msg_models}"
+      CounterexampleDepth: 8
+    evidence_ref:
+      - docs/verification/tla/media_audit_imageref.tla#GcNeverDeletesUncoveredLiveRef
+      - backend/internal/platform/cdc/imageref/river.go:56-58
+      - backend/internal/media/adapter/mysql/orphan.go:155-184
+      - backend/internal/kernel/enum/image_ref_enum/enter.go:10-15
+      - backend/internal/platform/mysql/ddl/schema.sql:238-253
+      - backend/internal/platform/mysql/ddl/schema.sql:313-327
+      - backend/internal/platform/mysql/ddl/schema.sql:566-580
+      - backend/internal/media/adapter/mysql/audit_cas_test.go:112-137
+    counterexample_ref: docs/verification/counterexamples/INV-MEDIA-006-orphan-gc-uncovered-tables.md
+    resolution: "TLC 在深度 8（4120 generated / 2129 distinct，exit=12）证伪：imageref 与 OrphanStore.LiveRefs 仅覆盖 4 张表，超过冷静期的合集封面、项目封面与私信图会被误删。因补齐涉及跨模块扩展 kernel/enum/image_ref_enum、CDC 监听白名单（schema.sql:565 注明 project_models 不接 CDC）及私信载荷解析，未在本票强行修改；须另立 ADR 补齐全部引用源并回填账本前，严禁线上开启 image_gc.enabled = true。"
+
+  - id: INV-MEDIA-007
+    module: platform/cdc/imageref
+    statement: "【过强隐式假设】回收站中已软删（deleted_at IS NOT NULL）的可恢复文章所引用的图片受 OrphanStore.DeletedArticleRefs 保护，在 imageref CDC 正常工作后仍不会被 OrphanPurger 误删。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "image_gc.enabled = true（当前生产默认 false）。"
+      - "imageref.River 正常消费 article_models 软删 binlog UPDATE 事件。"
+    bounds:
+      CounterexampleDepth: 9
+    evidence_ref:
+      - docs/verification/tla/media_audit_imageref.tla#GcProtectsSoftDeletedArticleRefs
+      - backend/internal/platform/cdc/imageref/article_refs.go:24-31
+      - backend/internal/platform/cdc/imageref/orphan_refs.go:20-21
+      - backend/internal/media/adapter/mysql/orphan.go:156-163
+      - backend/internal/media/adapter/mysql/orphan.go:208-235
+      - backend/internal/media/adapter/mysql/audit_cas_test.go:52-92
+    counterexample_ref: docs/verification/counterexamples/INV-MEDIA-007-soft-delete-defeats-gc-guard.md
+    resolution: "TLC 在深度 9（9400 generated / 4395 distinct，exit=12）证伪：imageref.RebuildArticleRefsByRow 在文章软删时立即物理删除 image_ref_models 行，导致 DeletedArticleRefs 返回 0，而 LiveRefs 走 GORM 默认 deleted_at IS NULL 同样忽略软删文章，双闸同时失效。属跨模块软删口径冲突，须另立 ADR 决定由 DeletedArticleRefs 直接 Unscoped 重扫软删文章表，或改为物理删除才清文章账本行，完成后方可开启 image_gc.enabled = true。"
+
+  - id: INV-MEDIA-008
+    module: media
+    statement: "【过强隐式假设】OrphanPurger 在批量 LiveRefs 重扫与 Service.Remove 之间允许并发业务写（含同哈希秒传复用）重新引用已过冷静期的 pass 图时，绝不误删新绑定的在用图。"
+    tier: tla
+    status: 已证伪
+    assumptions:
+      - "image_gc.enabled = true（当前生产默认 false）。"
+      - "OrphanPurger.Purge 在 LiveRefs 重扫与 Remove 之间不持有跨表写锁，也不先将图片置为不可附着状态。"
+    bounds:
+      CounterexampleDepth: 9
+    evidence_ref:
+      - docs/verification/tla/media_audit_imageref.tla#GcSafeUnderConcurrentAttachToctou
+      - backend/internal/media/app/orphan_purge.go:95-135
+      - backend/internal/media/app/service.go:224-229
+      - backend/internal/media/app/service.go:605-625
+    counterexample_ref: docs/verification/counterexamples/INV-MEDIA-008-orphan-gc-concurrent-attach-toctou.md
+    resolution: "TLC 在深度 9（9397 generated / 4393 distinct，exit=12）证伪：LiveRefs 返回 0 后、Remove 执行前的并发窗口内若旧图被新文章/轮播/收藏/头像或同哈希秒传引用，Remove 仍会删掉对象与图片行。已在 INV-MEDIA-005 显式声明静态重扫前提；后续开启 GC 前建议另立 ADR 引入两阶段标记（先 CAS pass -> orphaned 阻断 Attachable() 与秒传，再复扫真删）。"

@@ -5,6 +5,7 @@ import (
 	"context"
 	"myblogx/internal/kernel/ctype"
 	"net/http"
+	"sync"
 	"time"
 
 	"myblogx/internal/apperr"
@@ -14,6 +15,7 @@ import (
 
 // Repo 是内存图片仓储。
 type Repo struct {
+	mu     sync.Mutex
 	byID   map[domain.ImageID]domain.Image
 	byHash map[string]domain.ImageID
 	next   uint64
@@ -33,6 +35,8 @@ func NewRepo() *Repo {
 
 // FindByHash 实现 domain.Repository。
 func (r *Repo) FindByHash(_ context.Context, hash string) (domain.Image, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	id, ok := r.byHash[hash]
 	if !ok {
 		return domain.Image{}, false, nil
@@ -42,6 +46,8 @@ func (r *Repo) FindByHash(_ context.Context, hash string) (domain.Image, bool, e
 
 // FindByObjectKey 实现 domain.Repository。
 func (r *Repo) FindByObjectKey(_ context.Context, key string) (domain.Image, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	for _, img := range r.byID {
 		if img.ObjectKey == key {
 			return img, true, nil
@@ -52,11 +58,15 @@ func (r *Repo) FindByObjectKey(_ context.Context, key string) (domain.Image, boo
 
 // FindByID 实现 domain.Repository。
 func (r *Repo) FindByID(_ context.Context, id domain.ImageID) (domain.Image, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	return r.byID[id], nil
 }
 
 // FindByIDs 实现 domain.Repository。
 func (r *Repo) FindByIDs(_ context.Context, ids []domain.ImageID) ([]domain.Image, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	out := make([]domain.Image, 0, len(ids))
 	for _, id := range ids {
 		if img, ok := r.byID[id]; ok {
@@ -68,6 +78,8 @@ func (r *Repo) FindByIDs(_ context.Context, ids []domain.ImageID) ([]domain.Imag
 
 // Create 实现 domain.Repository。
 func (r *Repo) Create(_ context.Context, img *domain.Image) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.next++
 	img.ID = ctype.NewID(r.next)
 	r.byID[img.ID] = *img
@@ -77,14 +89,31 @@ func (r *Repo) Create(_ context.Context, img *domain.Image) error {
 
 // UpdateStatus 实现 domain.Repository。
 func (r *Repo) UpdateStatus(_ context.Context, id domain.ImageID, status domain.Status) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	img := r.byID[id]
 	img.Status = status
 	r.byID[id] = img
 	return nil
 }
 
-// List 实现 domain.Repository（按状态筛选，贴近真实 MySQL 行为）。
+// CompareAndUpdateStatus 实现 domain.Repository（原子 CAS）。
+func (r *Repo) CompareAndUpdateStatus(_ context.Context, id domain.ImageID, from, to domain.Status) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	img, ok := r.byID[id]
+	if !ok || img.Status != from {
+		return false, nil
+	}
+	img.Status = to
+	r.byID[id] = img
+	return true, nil
+}
+
+// List 实现 domain.Repository（按状态与时间上限筛选，贴近真实 MySQL 行为）。
 func (r *Repo) List(_ context.Context, q domain.Query) ([]domain.Image, int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	allowed := map[domain.Status]bool{}
 	if len(q.Statuses) > 0 {
 		for _, s := range q.Statuses {
@@ -98,6 +127,12 @@ func (r *Repo) List(_ context.Context, q domain.Query) ([]domain.Image, int64, e
 		if len(allowed) > 0 && !allowed[img.Status] {
 			continue
 		}
+		if q.StartAt != nil && img.CreatedAt.Before(*q.StartAt) {
+			continue
+		}
+		if q.EndAt != nil && !img.CreatedAt.Before(*q.EndAt) {
+			continue
+		}
 		out = append(out, img)
 	}
 	return out, int64(len(out)), nil
@@ -105,6 +140,8 @@ func (r *Repo) List(_ context.Context, q domain.Query) ([]domain.Image, int64, e
 
 // SoftDeleteMany 实现 domain.Repository。
 func (r *Repo) SoftDeleteMany(_ context.Context, ids []domain.ImageID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	for _, id := range ids {
 		delete(r.byID, id)
 	}
@@ -124,6 +161,8 @@ func (r *Repo) DeleteWithRefs(ctx context.Context, ids []domain.ImageID) error {
 
 // Has 判断图片行是否还在。用例用它断言"行删没删"，而不需要看内部 map。
 func (r *Repo) Has(id domain.ImageID) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	_, ok := r.byID[id]
 	return ok
 }
@@ -166,20 +205,43 @@ func (s *TaskStore) Lock(_ context.Context, _ uint64, _ time.Duration) (func(), 
 	return func() {}, true, nil
 }
 
-// AuditStore 是内存审核暂存。
-type AuditStore struct{ byKey map[string]string }
+// AuditStore 是内存审核暂存（与生产 Redis Lua 同口径：block > review > pass 取最严）。
+type AuditStore struct {
+	mu    sync.Mutex
+	byKey map[string]string
+}
 
 // NewAuditStore 构造。
 func NewAuditStore() *AuditStore { return &AuditStore{byKey: map[string]string{}} }
 
-// Store 实现 domain.AuditStore。
+func auditStatusRank(status string) int {
+	switch status {
+	case "pass":
+		return 1
+	case "review":
+		return 2
+	case "block":
+		return 3
+	default:
+		return 0
+	}
+}
+
+// Store 实现 domain.AuditStore（严格按严重度格升级，不降级覆盖）。
 func (s *AuditStore) Store(_ context.Context, key, status string, _ time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cur, ok := s.byKey[key]; ok && auditStatusRank(status) <= auditStatusRank(cur) {
+		return nil
+	}
 	s.byKey[key] = status
 	return nil
 }
 
 // Consume 实现 domain.AuditStore。
 func (s *AuditStore) Consume(_ context.Context, key string) (string, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	v, ok := s.byKey[key]
 	delete(s.byKey, key)
 	return v, ok, nil

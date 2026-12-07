@@ -248,6 +248,10 @@ func (s *Service) emit(record deadletter.Record, out Result, errMsg string) {
 		level = "warn"
 		errorCode = "DLQ_REPLAY_FAILED"
 	}
+	retryCount := record.RetryCount
+	if out.Result == ResultSuccess || out.Result == ResultFailed {
+		retryCount++
+	}
 	s.opts.Emit(writer.ReplayEventInput{
 		Level:        level,
 		Message:      "死信重投: " + out.Result,
@@ -259,7 +263,7 @@ func (s *Service) emit(record deadletter.Record, out Result, errMsg string) {
 		SourceTable:  record.SourceTable,
 		Action:       record.Action,
 		TargetKey:    record.TargetKey,
-		RetryCount:   record.RetryCount + 1,
+		RetryCount:   retryCount,
 		Result:       out.Result,
 	})
 }

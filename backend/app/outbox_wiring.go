@@ -167,6 +167,10 @@ func notifySubscriber(infra *Infra) outboxrelay.Subscriber {
 		var content string
 		switch e.EventName {
 		case articleapp.EventArticlePublished:
+			if article.PublishStatus != int(enum.ArticleStatusPublished) ||
+				article.Visibility != string(enum.ArticleVisibilityVisible) {
+				return nil
+			}
 			content = fmt.Sprintf("您的文章《%s》已发布!", article.Title)
 		case articleapp.EventArticleFilterDrafted:
 			content = fmt.Sprintf(

@@ -143,6 +143,17 @@ func (r *Repo) UpdateStatus(ctx context.Context, id domain.ImageID, status domai
 		Update("status", uint(status)).Error
 }
 
+// CompareAndUpdateStatus 实现 domain.Repository（WHERE id = ? AND status = ? 条件更新）。
+func (r *Repo) CompareAndUpdateStatus(ctx context.Context, id domain.ImageID, from, to domain.Status) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&imageRow{}).
+		Where("id = ? AND status = ?", id.Uint64(), uint(from)).
+		Update("status", uint(to))
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected > 0, nil
+}
+
 // List 实现 domain.Repository。
 func (r *Repo) List(ctx context.Context, q domain.Query) ([]domain.Image, int64, error) {
 	q = q.Normalize()

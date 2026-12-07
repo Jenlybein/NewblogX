@@ -9,6 +9,7 @@ import (
 
 	articleapp "myblogx/internal/article/app"
 	"myblogx/internal/kernel/ctype"
+	"myblogx/internal/kernel/enum"
 	"myblogx/internal/kernel/enum/article_review_enum"
 	notificationapp "myblogx/internal/notification/app"
 	notificationapptest "myblogx/internal/notification/apptest"
@@ -223,6 +224,57 @@ func TestRejectNoticeUsesLatestRejection(t *testing.T) {
 	}
 	if strings.Contains(sent[0].Content, "第一轮：排版太乱") {
 		t.Fatalf("通知不该带上一轮的原因，实际 %q", sent[0].Content)
+	}
+}
+
+// TestPublishedNoticeSkipsUnvisibleOrNonPublishedArticle 对应 INV-OUTBOX-004：
+// article.published 通知订阅者仅在文章处于「已发布且公开可见」时发送“已发布!”，
+// 防止 pending_review / examining / draft / rejected 收到错误“已发布!”通知。
+func TestPublishedNoticeSkipsUnvisibleOrNonPublishedArticle(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     enum.ArticleStatus
+		visibility enum.ArticleVisibilityStatus
+		wantSent   int
+	}{
+		{name: "已发布且公开可见", status: enum.ArticleStatusPublished, visibility: enum.ArticleVisibilityVisible, wantSent: 1},
+		{name: "已发布但待可见", status: enum.ArticleStatusPublished, visibility: enum.ArticleVisibilityPendingReview, wantSent: 0},
+		{name: "已退回草稿", status: enum.ArticleStatusDraft, visibility: enum.ArticleVisibilityVisible, wantSent: 0},
+		{name: "进入审核中", status: enum.ArticleStatusExamining, visibility: enum.ArticleVisibilityVisible, wantSent: 0},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testutil.SetupSQLite(t, &schema.ArticleRow{}, &schema.ArticleMessageRow{}, &schema.OutboxRow{})
+			articleID := ctype.NewID(uint64(305000000000000001 + i*2))
+			authorID := ctype.NewID(uint64(305000000000000002 + i*2))
+			if err := db.Create(&schema.ArticleRow{
+				BaseRow:          schema.BaseRow{ID: articleID},
+				Title:            "测试发布通知",
+				AuthorID:         authorID,
+				PublishStatus:    tc.status,
+				VisibilityStatus: tc.visibility,
+			}).Error; err != nil {
+				t.Fatalf("写入文章失败: %v", err)
+			}
+
+			messages := notificationapptest.NewMessages()
+			restore := swapNotificationService(notificationapp.New(messages, nil, nil, nil, nil, nil, nil))
+			t.Cleanup(restore)
+
+			infra := &Infra{DB: db, Logger: testutil.Logger()}
+			sub := notifySubscriber(infra)
+			if err := sub(context.Background(), outboxrelay.Event{
+				EventName:     articleapp.EventArticlePublished,
+				AggregateType: "article",
+				AggregateID:   articleID,
+			}); err != nil {
+				t.Fatalf("notifySubscriber 返回错误: %v", err)
+			}
+			if got := len(messages.All()); got != tc.wantSent {
+				t.Fatalf("通知条数: got=%d want=%d (msgs=%+v)", got, tc.wantSent, messages.All())
+			}
+		})
 	}
 }
 

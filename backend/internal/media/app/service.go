@@ -538,7 +538,21 @@ func (s *Service) HandleAuditCallback(ctx context.Context, body []byte) error {
 		if s.audits == nil {
 			return nil
 		}
-		return s.audits.Store(ctx, objectKey, status.String(), auditStatusTTL)
+		if err := s.audits.Store(ctx, objectKey, status.String(), auditStatusTTL); err != nil {
+			return err
+		}
+		// Dekker 写后回查：若 persist() 在首次未命中与 Store 之间完成了 Create + Consume，
+		// 此处必定能看见已入库的图片行，立刻消费暂存键并经 CAS 推进，消除丢唤醒（INV-MEDIA-004）。
+		latest, found, err := s.repo.FindByObjectKey(ctx, objectKey)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return nil
+		}
+		s.applyPendingAudit(ctx, &latest)
+		_, err = s.applyTransition(ctx, &latest, status, domain.AuditSourceCallback)
+		return err
 	}
 	_, err = s.applyTransition(ctx, &image, status, domain.AuditSourceCallback)
 	return err
@@ -552,14 +566,37 @@ func (s *Service) HandleAuditCallback(ctx context.Context, body []byte) error {
 //     - block：上报违规计分 + 按开关删除对象；
 //     - review：在存储侧禁用对象；
 //     - manual pass：在存储侧解禁对象。
+const maxStatusCASAttempts = 4
+
 func (s *Service) applyTransition(ctx context.Context, image *domain.Image, next domain.Status, source domain.AuditSource) (bool, error) {
-	if image == nil || !image.Status.CanTransition(next, source) {
+	if image == nil {
 		return false, nil
 	}
-	if err := s.repo.UpdateStatus(ctx, image.ID, next); err != nil {
-		return false, err
+	updated := false
+	for attempt := 0; attempt < maxStatusCASAttempts; attempt++ {
+		if !image.Status.CanTransition(next, source) {
+			return false, nil
+		}
+		ok, err := s.repo.CompareAndUpdateStatus(ctx, image.ID, image.Status, next)
+		if err != nil {
+			return false, err
+		}
+		if ok {
+			image.Status = next
+			updated = true
+			break
+		}
+		// 并发下其他通道已推进状态：重读当前行并按严重度格重新判定，
+		// 同时刷新 image.Status，避免调用方返回陈旧快照（如暴露已被 block 的 URL）。
+		latest, err := s.repo.FindByID(ctx, image.ID)
+		if err != nil {
+			return false, err
+		}
+		image.Status = latest.Status
 	}
-	image.Status = next
+	if !updated {
+		return false, nil
+	}
 
 	switch next {
 	case domain.StatusBlocked:

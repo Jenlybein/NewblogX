@@ -65,6 +65,10 @@ func ResolveSectionSecrets(name SectionName, incoming, current *RuntimeConfig) {
 	}
 }
 
+// errSecretPlaceholderNotAllowed 兜底拦截未经过 ResolveSensitive 回滚的占位符，
+// 确保 SensitivePlaceholder（"******"）永不作为真实密钥落库。
+var errSecretPlaceholderNotAllowed = errors.New("config: unresolved sensitive placeholder cannot be persisted")
+
 // sealSectionForStore 返回某段"要落库的那一份"：已登记的密钥字段换成密文，其余原样。
 //
 // 在副本上操作而不是就地改：调用方传进来的是要进缓存的明文，就地改会让缓存里也变成密文。
@@ -75,6 +79,9 @@ func sealSectionForStore(box *secretbox.Box, entry sectionEntry, cfg RuntimeConf
 	sealedCfg := cfg
 	for _, sf := range entry.Secrets {
 		field := sf.Ptr(&sealedCfg)
+		if *field == SensitivePlaceholder {
+			return nil, apperr.Wrap(apperr.CodeRuntimeConfigDecodeFailed, errSecretPlaceholderNotAllowed)
+		}
 		sealed, err := box.Seal(*field)
 		if err != nil {
 			return nil, secretStoreError(err)

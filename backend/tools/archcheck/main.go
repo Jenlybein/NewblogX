@@ -16,6 +16,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"sort"
@@ -51,6 +52,9 @@ type Rule struct {
 	//     甚至直接决定 M6 能不能删 models —— 所以必须一并检查。
 	ProductionOnly bool
 	Check          func(fset *token.FileSet, file *ast.File, rel string) []Violation
+	// CheckTyped 可选：需要包级 go/types 类型信息时由 Run 注入 types.Info；
+	// 直接调用 Check（如单文件规则自检）时由规则自行做单文件类型检查。
+	CheckTyped func(fset *token.FileSet, file *ast.File, rel string, info *types.Info) []Violation
 }
 
 // Config 控制检查行为。
@@ -153,9 +157,27 @@ func normalizeTarget(t string) string {
 	return t
 }
 
+// parsedFile 保存 Run 阶段已解析的单文件上下文，供单文件 AST 规则与包级类型规则共用。
+type parsedFile struct {
+	dir    string
+	rel    string
+	isTest bool
+	file   *ast.File
+}
+
 // Run 遍历目标路径，收集所有违反。
 func Run(cfg Config, targets []string) ([]Violation, error) {
 	fset := token.NewFileSet()
+	activeRules := selectedRules(cfg)
+	needTypes := false
+	for _, r := range activeRules {
+		if r.CheckTyped != nil {
+			needTypes = true
+			break
+		}
+	}
+
+	var parsed []parsedFile
 	var all []Violation
 
 	for _, target := range targets {
@@ -198,16 +220,64 @@ func Run(cfg Config, targets []string) ([]Violation, error) {
 			rel = filepath.ToSlash(rel)
 
 			isTest := strings.HasSuffix(path, "_test.go")
-			for _, rule := range selectedRules(cfg) {
+			for _, rule := range activeRules {
 				if isTest && rule.ProductionOnly {
 					continue
 				}
+				if rule.CheckTyped != nil {
+					continue
+				}
 				all = append(all, rule.Check(fset, file, rel)...)
+			}
+			if needTypes && !hasBuildIgnore(file) {
+				parsed = append(parsed, parsedFile{
+					dir:    filepath.Dir(path),
+					rel:    rel,
+					isTest: isTest,
+					file:   file,
+				})
 			}
 			return nil
 		})
 		if err != nil {
 			return nil, err
+		}
+	}
+
+	if needTypes && len(parsed) > 0 {
+		tc := newModuleTypeChecker(cfg.Root, fset)
+		type groupKey struct {
+			dir     string
+			pkgName string
+		}
+		groups := make(map[groupKey][]parsedFile)
+		var order []groupKey
+		for _, pf := range parsed {
+			key := groupKey{dir: pf.dir, pkgName: pf.file.Name.Name}
+			if _, ok := groups[key]; !ok {
+				order = append(order, key)
+			}
+			groups[key] = append(groups[key], pf)
+		}
+		for _, key := range order {
+			items := groups[key]
+			astFiles := make([]*ast.File, len(items))
+			for i, it := range items {
+				astFiles[i] = it.file
+			}
+			pkgPath := tc.packageImportPath(key.dir)
+			if strings.HasSuffix(key.pkgName, "_test") {
+				pkgPath += "_test"
+			}
+			info := tc.checkBodies(pkgPath, astFiles)
+			for _, it := range items {
+				for _, rule := range activeRules {
+					if rule.CheckTyped == nil || (it.isTest && rule.ProductionOnly) {
+						continue
+					}
+					all = append(all, rule.CheckTyped(fset, it.file, it.rel, info)...)
+				}
+			}
 		}
 	}
 

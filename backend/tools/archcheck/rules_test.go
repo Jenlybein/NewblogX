@@ -602,7 +602,7 @@ func TestAllRulesHaveSelfCheck(t *testing.T) {
 	covered := map[string]bool{
 		"R1": true, "R2": true, "R3": true, "R4": true,
 		"R5": true, "R6": true, "R7": true, "R8": true, "R9": true,
-		"R10": true, "R11": true, "R12": true,
+		"R10": true, "R11": true, "R12": true, "R13": true,
 	}
 	for _, r := range rules() {
 		if !covered[r.ID] {
@@ -801,6 +801,180 @@ func TestHandle(t *testing.T) {
 	}
 	if !containsRule(inTest, "R10") {
 		t.Errorf("R10 必须检查测试文件（它决定 M6 能否删 models），实际违规=%v", inTest)
+	}
+}
+
+// TestR13_ID禁止字典序比较 验证对 ctype.ID 直接使用 < / <= / > / >= 会被拦下，
+// 而显式走 Uint64()、等值比较 == / != 以及普通 string / uint64 比较不误报（A3 / #566）。
+func TestR13_ID禁止字典序比较(t *testing.T) {
+	cases := []case_{
+		{
+			name: "直接对 ctype.ID 使用四种顺序比较符",
+			rel:  "internal/article/app/sort.go",
+			src: `package app
+
+import "myblogx/internal/kernel/ctype"
+
+func cmp(a, b ctype.ID) (bool, bool, bool, bool) {
+	return a < b, a <= b, a > b, a >= b
+}
+`,
+			ruleID:   "R13",
+			wantHits: 4,
+		},
+		{
+			name: "Uint64() 数值比较与等值比较放行",
+			rel:  "internal/article/app/sort.go",
+			src: `package app
+
+import "myblogx/internal/kernel/ctype"
+
+func ok(a, b ctype.ID) (bool, bool, bool, bool) {
+	return a.Uint64() < b.Uint64(), a.Uint64() >= b.Uint64(), a == b, a != b
+}
+`,
+			ruleID:   "R13",
+			wantHits: 0,
+		},
+		{
+			name: "类型别名与 import 别名同样拦下",
+			rel:  "internal/article/domain/order.go",
+			src: `package domain
+
+import ct "myblogx/internal/kernel/ctype"
+
+type ArticleID = ct.ID
+
+func less(a, b ArticleID) bool {
+	return a < b
+}
+`,
+			ruleID:   "R13",
+			wantHits: 1,
+		},
+		{
+			name: "ctype.ID 与无类型字符串字面量比大小同样拦下",
+			rel:  "internal/article/app/bound.go",
+			src: `package app
+
+import "myblogx/internal/kernel/ctype"
+
+func check(a ctype.ID) (bool, bool) {
+	return a < "10", "9" > a
+}
+`,
+			ruleID:   "R13",
+			wantHits: 2,
+		},
+		{
+			name: "带外部/标准库入参的函数返回 ctype.ID 仍可识别",
+			rel:  "internal/article/app/ctx_id.go",
+			src: `package app
+
+import (
+	"context"
+	"myblogx/internal/kernel/ctype"
+)
+
+func load(ctx context.Context) ctype.ID { return ctype.NewID(1) }
+
+func bad(ctx context.Context, other ctype.ID) bool {
+	return load(ctx) < other
+}
+`,
+			ruleID:   "R13",
+			wantHits: 1,
+		},
+		{
+			name: "普通 string 与 uint64 比较不误报",
+			rel:  "internal/article/app/plain.go",
+			src: `package app
+
+func plain(s1, s2 string, n1, n2 uint64) (bool, bool) {
+	return s1 < s2, n1 > n2
+}
+`,
+			ruleID:   "R13",
+			wantHits: 0,
+		},
+	}
+	for _, c := range cases {
+		runOne(t, c)
+	}
+}
+
+// TestR13_跨包与测试文件类型解析 验证 Run 通过包级类型检查能抓到跨包方法/字段返回的 ctype.ID
+// （覆盖 struct 嵌套、外部包方法返回 ctype.ID 以及内部/外部 _test.go 场景）。
+func TestR13_跨包与测试文件类型解析(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "go.mod", "module myblogx\n\ngo 1.25\n")
+	writeFile(t, dir, "internal/article/domain/review/task.go", `package review
+
+import (
+	"time"
+	"myblogx/internal/kernel/ctype"
+)
+
+type Task struct {
+	id        ctype.ID
+	createdAt time.Time
+}
+
+func (t Task) ID() ctype.ID         { return t.id }
+func (t Task) CreatedAt() time.Time { return t.createdAt }
+`)
+	writeFile(t, dir, "internal/article/app/view.go", `package app
+
+import "myblogx/internal/article/domain/review"
+
+type View struct {
+	Task review.Task
+}
+`)
+	writeFile(t, dir, "internal/article/app/sort.go", `package app
+
+func lessBad(out []View, i, j int) bool {
+	return out[i].Task.ID() < out[j].Task.ID()
+}
+
+func lessGood(out []View, i, j int) bool {
+	return out[i].Task.ID().Uint64() < out[j].Task.ID().Uint64()
+}
+`)
+	writeFile(t, dir, "internal/article/app/sort_test.go", `package app
+
+import "testing"
+
+func TestBad(t *testing.T) {
+	var out []View
+	_ = out[0].Task.ID() > out[1].Task.ID()
+}
+`)
+	writeFile(t, dir, "internal/article/app/ext_test.go", `package app_test
+
+import (
+	"testing"
+	"myblogx/internal/article/app"
+)
+
+func TestExtBad(t *testing.T) {
+	var out []app.View
+	_ = out[0].Task.ID() <= out[1].Task.ID()
+}
+`)
+
+	vs, err := Run(Config{
+		Root:          dir,
+		Mode:          "warn",
+		MaxViolations: -1,
+		SkipTests:     false,
+		RuleFilter:    "id-no-lex-compare",
+	}, []string{"."})
+	if err != nil {
+		t.Fatalf("Run 失败: %v", err)
+	}
+	if len(vs) != 3 {
+		t.Fatalf("期望命中 3 处跨包/测试 ctype.ID 字典序比较，实际 %d: %+v", len(vs), vs)
 	}
 }
 

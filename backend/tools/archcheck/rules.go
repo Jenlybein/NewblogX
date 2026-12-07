@@ -27,6 +27,7 @@ func rules() []Rule {
 		ruleModuleNoModels(),
 		ruleModuleNoCrossAdapter(),
 		ruleIDMustBeCtype(),
+		ruleIDNoLexCompare(),
 	}
 }
 

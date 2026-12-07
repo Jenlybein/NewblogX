@@ -34,7 +34,7 @@ func NormalizeIDs(ids []ctype.ID) []ctype.ID {
 		result = append(result, id)
 	}
 	sort.Slice(result, func(i, j int) bool {
-		return result[i] < result[j]
+		return result[i].Uint64() < result[j].Uint64()
 	})
 	return result
 }

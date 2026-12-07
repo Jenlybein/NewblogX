@@ -70,6 +70,6 @@ func (r *RiskRepo) All() []risk.Record {
 	for _, record := range r.records {
 		out = append(out, *record)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ArticleID < out[j].ArticleID })
+	sort.Slice(out, func(i, j int) bool { return out[i].ArticleID.Uint64() < out[j].ArticleID.Uint64() })
 	return out
 }

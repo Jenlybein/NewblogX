@@ -45,15 +45,37 @@ type RuntimeConfig struct {
 	Captcha conf.Captcha
 }
 
-// clone 返回一份深拷贝副本，避免调用方修改切片或 map 字段时污染进程内缓存。
+func cloneStrings(src []string) []string {
+	if src == nil {
+		return nil
+	}
+	dst := make([]string, len(src))
+	copy(dst, src)
+	return dst
+}
+
+func cloneAIProvider(src *conf.AIProvider) *conf.AIProvider {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if src.Fields != nil {
+		cp.Fields = make(map[string]string, len(src.Fields))
+		for fk, fv := range src.Fields {
+			cp.Fields[fk] = fv
+		}
+	}
+	return &cp
+}
+
+// clone 返回一份深拷贝副本，避免调用方修改切片、map 或指针字段时污染进程内缓存。
 func (c RuntimeConfig) clone() RuntimeConfig {
 	out := c
+	out.AI.QuickPrompts = cloneStrings(c.AI.QuickPrompts)
 	if c.AI.SceneSkills != nil {
 		out.AI.SceneSkills = make(map[string][]string, len(c.AI.SceneSkills))
 		for k, v := range c.AI.SceneSkills {
-			if v != nil {
-				out.AI.SceneSkills[k] = append([]string(nil), v...)
-			}
+			out.AI.SceneSkills[k] = cloneStrings(v)
 		}
 	}
 	if c.AI.Profiles != nil {
@@ -68,43 +90,26 @@ func (c RuntimeConfig) clone() RuntimeConfig {
 			out.AI.SceneRoutes[k] = v
 		}
 	}
-	if c.AI.Agent.EnabledTools != nil {
-		out.AI.Agent.EnabledTools = append([]string(nil), c.AI.Agent.EnabledTools...)
-	}
-	if c.AI.Agent.EnabledClientActions != nil {
-		out.AI.Agent.EnabledClientActions = append([]string(nil), c.AI.Agent.EnabledClientActions...)
-	}
-	if c.AI.Agent.DOMAllowedActions != nil {
-		out.AI.Agent.DOMAllowedActions = append([]string(nil), c.AI.Agent.DOMAllowedActions...)
-	}
+	out.AI.Agent.EnabledTools = cloneStrings(c.AI.Agent.EnabledTools)
+	out.AI.Agent.EnabledClientActions = cloneStrings(c.AI.Agent.EnabledClientActions)
+	out.AI.Agent.DOMAllowedActions = cloneStrings(c.AI.Agent.DOMAllowedActions)
+	out.AI.Active = cloneAIProvider(c.AI.Active)
 	if c.AI.Providers != nil {
 		out.AI.Providers = make(map[string]*conf.AIProvider, len(c.AI.Providers))
 		for k, v := range c.AI.Providers {
 			if v == nil {
 				continue
 			}
-			cp := *v
-			if v.Fields != nil {
-				cp.Fields = make(map[string]string, len(v.Fields))
-				for fk, fv := range v.Fields {
-					cp.Fields[fk] = fv
-				}
-			}
-			out.AI.Providers[k] = &cp
+			out.AI.Providers[k] = cloneAIProvider(v)
 		}
 	}
-	if c.Storage.Whitelist != nil {
-		out.Storage.Whitelist = append([]string(nil), c.Storage.Whitelist...)
-	}
+	out.Storage.Whitelist = cloneStrings(c.Storage.Whitelist)
 	if c.ContentFilter.Words != nil {
-		out.ContentFilter.Words = append([]conf.ContentFilterWord(nil), c.ContentFilter.Words...)
+		out.ContentFilter.Words = make([]conf.ContentFilterWord, len(c.ContentFilter.Words))
+		copy(out.ContentFilter.Words, c.ContentFilter.Words)
 	}
-	if c.ContentFilter.Whitelist != nil {
-		out.ContentFilter.Whitelist = append([]string(nil), c.ContentFilter.Whitelist...)
-	}
-	if c.ContentFilter.WhitelistPhrases != nil {
-		out.ContentFilter.WhitelistPhrases = append([]string(nil), c.ContentFilter.WhitelistPhrases...)
-	}
+	out.ContentFilter.Whitelist = cloneStrings(c.ContentFilter.Whitelist)
+	out.ContentFilter.WhitelistPhrases = cloneStrings(c.ContentFilter.WhitelistPhrases)
 	return out
 }
 
@@ -454,7 +459,7 @@ func (s *RuntimeConfigService) setCache(cfg *RuntimeConfig) {
 		s.cache = nil
 		return
 	}
-	cp := *cfg
+	cp := cfg.clone()
 	s.cache = &cp
 }
 
@@ -501,11 +506,12 @@ func (s *RuntimeConfigService) Mutate(sections []SectionName, fn func(*RuntimeCo
 	defer s.writeMu.Unlock()
 
 	s.mu.RLock()
-	draft := s.snapshotLocked().clone()
+	base := s.snapshotLocked().clone()
 	box := s.sealer
 	logApplier := s.logApplier
 	s.mu.RUnlock()
 
+	draft := base.clone()
 	if err := fn(&draft); err != nil {
 		return err
 	}
@@ -538,13 +544,21 @@ func (s *RuntimeConfigService) Mutate(sections []SectionName, fn func(*RuntimeCo
 		return err
 	}
 
+	// 仅把本次声明并已落库的段同步进缓存，避免回调误改未声明段导致内存与数据库漂移。
+	committed := base.clone()
+	for _, entry := range entries {
+		if !entry.Apply(&committed, entry.Extract(&draft)) {
+			panic(fmt.Sprintf("运行时配置：段 %s 的写入结果类型与注册表不一致", entry.Name))
+		}
+	}
+
 	s.mu.Lock()
-	cp := draft.clone()
+	cp := committed.clone()
 	s.cache = &cp
 	s.mu.Unlock()
 
 	if hasLog && logApplier != nil {
-		logApplier(draft.Log)
+		logApplier(committed.Log)
 	}
 	return nil
 }

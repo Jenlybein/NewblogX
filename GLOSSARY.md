@@ -273,6 +273,26 @@ _Avoid_: 用 SQLite 跑 MySQL 的 SQL（`ON CONFLICT`、锁、JSON 函数行为�
 位置：两端 `vitest.config.ts`、CI `frontend-test`；`passWithNoTests` 必须为 `false`。
 _Avoid_: 追求整体覆盖率数字（只会养出垃圾测试）。
 
+**不变量台账（Invariant Ledger）**：
+记录全仓隐式不变量与验证结论的三态机器可读清单（`已证明` / `已证伪` / `不可判定`），按类别映射到 TLA+/TLC 模型检验、演绎证明加属性/模糊反例搜索、或 `archcheck`/编译期约束。
+位置：`docs/verification/invariants.yaml`（[ADR-0040](./docs/adr/0040-formal-verification-and-dual-tier-property-testing.md) 提议）。
+_Avoid_: 把普通单测包装成「形式化证明」；省略模型前置假设与状态空间边界。
+
+**历史缺陷台账（Bug Ledger）**：
+基于 v2 全部 git 提交（含混带修复的 `feat`/`refactor`）、GitHub 已关闭缺陷 Issue/PR 与 `AGENTS.md` 线上事故去重汇总的回归清单（不含未关闭的 open Issue），每条区分「可属性化」与「不可属性化（附理由）」并绑定对应测试或门禁 canary。
+位置：`docs/verification/bug-ledger.yaml`（[ADR-0040](./docs/adr/0040-formal-verification-and-dual-tier-property-testing.md) 提议）。
+_Avoid_: 仅按 `label:bug` 过滤 GitHub Issue（本仓该标签为 0）；给布局/水合/打包/运维类缺陷硬套「假属性测试」。
+
+**双档验证（PR 有界 / Nightly 深度）**：
+属性测试、Fuzz 与 TLA+/TLC 模型检验的两档执行口径：PR 门禁跑固定 seed 有界迭代、`testdata/fuzz` 语料回放与有界状态空间检验（增量目标 ≤ 30s、100% 可复现）；夜间定时任务跑高样本随机 seed 与长时 fuzz，命中反例后固化回语料库。
+位置：`docs/verification/`、`scripts/gates/gates.json`（[ADR-0040](./docs/adr/0040-formal-verification-and-dual-tier-property-testing.md) 提议）。
+_Avoid_: 在 PR 门禁跑无界随机 seed 导致偶发红灯或拖慢 CI。
+
+**减码双口径（全仓文本行 / 手写生产代码行）**：
+评估代码库瘦身时并行汇报的两个净行数指标：主口径为全仓 git 追踪文本行（含测试与生成契约，排除 `.xdb` 等二进制文件），辅口径单列手写生产代码净行数（`backend` Go 非测试 + 双端非测试非生成 + `scripts/`）。
+位置：`docs/verification/README.md`。
+_Avoid_: 把二进制 `.xdb` 算进行数；靠压低覆盖率门槛或删除真实断言凑减码比例。
+
 **有界异步日志管道**：
 日志写入模型：`Emit` 只投递（O(1)）→ 双限额有界队列 → 单写协程批量写 ClickHouse → 失败落 WAL，恢复后重放。
 位置：`backend/internal/platform/log/`（`emit.go`、`event.go`）；本地兜底目录 `logs/wal`。
